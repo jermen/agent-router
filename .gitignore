@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+.env
+
+# Machine-local bindings and run state never belong in the repository.
+bindings.local.yaml
+/state/
