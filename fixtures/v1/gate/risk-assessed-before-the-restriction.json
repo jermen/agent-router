@@ -1,0 +1,22 @@
+{
+  "why": "The operator tightened the policy after the risk was assessed. That assessment is of another policy than the one in force, and lacks the approval the policy now asks for.",
+  "journey": "execute-accepted-restricted",
+  "patch": {
+    "candidate": [
+      {
+        "op": "replace",
+        "path": "/risk/effective/policy_version",
+        "value": "3/1"
+      },
+      {
+        "op": "replace",
+        "path": "/risk/effective/requires_human_approval",
+        "value": false
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied",
+    "stale_evidence"
+  ]
+}

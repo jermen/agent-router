@@ -1,0 +1,12 @@
+{
+  "why": "A profile is a part of the allowed capabilities, never more.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/profiles/1/capabilities/-",
+      "value": "deploy"
+    }
+  ],
+  "error": "a capability outside allowed_capabilities"
+}

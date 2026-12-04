@@ -1,0 +1,21 @@
+description: 'The same task while the operator tightens the trusted policy and takes that back: version
+  4 asks a person to approve medium risk, version 5 says what version 3 said. The context and the plan
+  were made under what version 4 left, named 3/1/4. The risk is assessed and the gate decides once the
+  run has its accepted policy again.'
+request: TaskRequest/execute-jira-with-instructions.json
+identity: RunIdentity/root-execute.json
+context: TaskContext/jira-and-openviking-under-restriction.json
+result: TaskResult/execute-accepted-restored.json
+project: ProjectConfig/infra.yaml
+trusted_policy: TrustedPolicy/acme.yaml
+registry: ModelRegistry/three-manufacturers.yaml
+bindings: LocalBindings/gateway.yaml
+project_policy: ProjectPolicy/infra-narrowing.yaml
+later_policies:
+- TrustedPolicy/acme-approval-from-medium.yaml
+- TrustedPolicy/acme-approval-restored.yaml
+changed_paths:
+- modules/network/staging/sg.tf
+- docs/network.md
+expect:
+  blockers: []

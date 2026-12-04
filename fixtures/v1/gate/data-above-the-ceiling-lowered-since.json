@@ -1,0 +1,16 @@
+{
+  "why": "The later trusted policy lowers the tenant's ceiling below the sensitivity of the data the run's models were given.",
+  "journey": "execute-accepted-restricted",
+  "patch": {
+    "later_policies": [
+      {
+        "op": "replace",
+        "path": "/0/max_sensitivity",
+        "value": "public"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "why": "The inputs that were not the run's are named once, in the order the gate looks at them, so one refusal has one form.",
+  "base": "execute-blocked-foreign-inputs.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/foreign_inputs",
+      "value": [
+        "project_config",
+        "registry"
+      ]
+    }
+  ],
+  "error": "in the order the gate looks at them"
+}

@@ -89,6 +89,35 @@
       "title": "Mode",
       "type": "string"
     },
+    "ProfileCapabilities": {
+      "additionalProperties": false,
+      "description": "What the child runtimes of one tool profile may be given.\n\nThe profile of a role is portable; the endpoints that serve it are local\n(``EndpointBinding.profiles``). The operator sets each profile's ceiling in\nthe trusted policy and a repository can narrow it for its own project, so\ntwo projects on one machine can give their reviewers different reach.",
+      "properties": {
+        "capabilities": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "planner",
+            "reviewer",
+            "worker"
+          ],
+          "title": "Profile",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile",
+        "capabilities"
+      ],
+      "title": "ProfileCapabilities",
+      "type": "object"
+    },
     "ProjectGrant": {
       "additionalProperties": false,
       "description": "Which principals may select a project, and what the project may read.\n\nSelecting a project grants nothing more. ``jira_projects`` and\n``openviking_roots`` are the ceiling for the context sources a repository's\nown configuration can name, so two projects behind the same credentials still\nread only what the operator gave each of them.",
@@ -262,6 +291,14 @@
     },
     "max_sensitivity": {
       "$ref": "#/$defs/Sensitivity"
+    },
+    "profiles": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProfileCapabilities"
+      },
+      "title": "Profiles",
+      "type": "array"
     },
     "review_from": {
       "$ref": "#/$defs/RiskLevel"

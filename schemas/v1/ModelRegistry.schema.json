@@ -236,7 +236,7 @@
     },
     "Qualification": {
       "additionalProperties": false,
-      "description": "Measured fitness for a role, up to a risk level, with its evidence.",
+      "description": "Measured fitness for a role, up to a risk level, with its evidence.\n\n``max_risk`` is how strong the model is in that role: a reviewer of a run\nmust be qualified as a reviewer up to the run's risk, so the weakest\nacceptable reviewer of a risk level is defined here, per model, by the\noperator. ``task_classes`` limits the qualification to kinds of work; without\nany it covers every kind. A limited qualification counts only for work whose\nclass is known to be one of them. ``tier`` orders models of one role for\nrouting and decides nothing by itself.",
       "properties": {
         "evidence": {
           "anyOf": [

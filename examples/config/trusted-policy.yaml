@@ -1,0 +1,58 @@
+# Example trusted policy: the ceiling for one tenant, owned by the operator.
+# A repository's own policy can only narrow it.
+contract_version: '1'
+tenant: home
+version: '2'
+grants:
+- project: example
+  principals:
+  - me
+  jira_projects:
+  - EX
+allowed_modes:
+- plan
+- execute
+allowed_manufacturers:
+- anthropic
+- openai
+allowed_providers:
+- anthropic
+- openai
+allowed_capabilities:
+- read-repo
+- edit-files
+# What the child runtimes of each role may be given. A repository can narrow
+# a profile for its own project and never add to it.
+profiles:
+- profile: planner
+  capabilities:
+  - read-repo
+- profile: reviewer
+  capabilities:
+  - read-repo
+- profile: worker
+  capabilities:
+  - read-repo
+  - edit-files
+max_sensitivity: confidential
+budget:
+  max_cost_usd: '5.00'
+  max_agent_runs: 12
+  max_parallel: 3
+limits:
+  max_nodes: 12
+  max_depth: 5
+  max_fan_out: 4
+  max_retries: 2
+  max_lineage_depth: 1
+review_from: medium
+human_approval_from: high
+risk_floors:
+- id: ci-and-policy
+  min_risk: high
+  reason: Pipeline definitions and router policy decide what the gate checks
+  paths:
+  - .gitlab-ci.yml
+  - ci/**
+  - .github/workflows/**
+  - .agent-router/**

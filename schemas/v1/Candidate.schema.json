@@ -430,7 +430,7 @@
           "type": "string"
         },
         "policy_version": {
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$",
           "title": "Policy Version",
           "type": "string"
         },
@@ -1075,7 +1075,7 @@
           "type": "integer"
         },
         "policy_version": {
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$",
           "title": "Policy Version",
           "type": "string"
         }
@@ -1242,6 +1242,19 @@
           "minLength": 1,
           "title": "Reason",
           "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
         },
         "rule": {
           "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",

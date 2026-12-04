@@ -30,25 +30,16 @@ models:
   - role: planner
     max_risk: critical
     tier: 4
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   - role: implementer
     max_risk: high
     tier: 4
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   - role: reviewer
     max_risk: high
     tier: 4
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   cost:
@@ -88,17 +79,11 @@ models:
   - role: classifier
     max_risk: critical
     tier: 3
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   - role: investigator
     max_risk: high
     tier: 3
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   cost:
@@ -136,33 +121,21 @@ models:
   - role: implementer
     max_risk: high
     tier: 4
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   - role: integrator
     max_risk: high
     tier: 4
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   - role: reviewer
     max_risk: high
     tier: 4
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   - role: investigator
     max_risk: high
     tier: 4
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
   cost:
@@ -203,11 +176,15 @@ models:
   - role: implementer
     max_risk: low
     tier: 2
-    task_classes:
-    - terraform
-    - docs
     evidence: evals/2026-12/report.md
     qualified_on: '2026-12-01'
+  - role: investigator
+    max_risk: low
+    tier: 2
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+    task_classes:
+    - docs
   cost:
     kind: metered
     input_usd_per_mtok: '0.60'

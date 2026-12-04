@@ -1,0 +1,19 @@
+description: The same task on a machine that loses its Codex login after the work was done. The context
+  was built while the login was there; the gate decides on the machine as it is, does not hand over work
+  of a model whose login is not at hand, and names it.
+request: TaskRequest/execute-jira-with-instructions.json
+identity: RunIdentity/root-execute.json
+context: TaskContext/jira-and-openviking.json
+result: TaskResult/execute-blocked-login-lost.json
+project: ProjectConfig/infra.yaml
+trusted_policy: TrustedPolicy/acme.yaml
+registry: ModelRegistry/three-manufacturers.yaml
+bindings: LocalBindings/gateway.yaml
+project_policy: ProjectPolicy/infra-narrowing.yaml
+later_bindings: LocalBindings/gateway-without-codex.yaml
+changed_paths:
+- modules/network/staging/sg.tf
+- docs/network.md
+expect:
+  blockers:
+  - policy_denied

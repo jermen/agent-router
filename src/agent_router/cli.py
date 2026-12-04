@@ -1,9 +1,10 @@
-"""Small troubleshooting CLI. For now it exposes the contract harness."""
+"""Small troubleshooting CLI: the contract harness and the configuration of an installation."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -11,7 +12,14 @@ import yaml
 from pydantic import ValidationError
 
 from . import __version__
-from .contracts import CONTRACTS, harness
+from .config import (
+    ConfigError,
+    ConfigStore,
+    Configuration,
+    Refused,
+    readiness_problems,
+)
+from .contracts import CONTRACTS, Mode, Principal, Sensitivity, UseMode, harness
 
 
 def _contracts_export(args: argparse.Namespace) -> int:
@@ -80,6 +88,101 @@ def _contracts_check(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def _config_dir(args: argparse.Namespace) -> Path:
+    if args.dir:
+        return Path(args.dir)
+    home = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(os.environ.get("AGENT_ROUTER_CONFIG_DIR") or Path(home) / "agent-router")
+
+
+def _open(args: argparse.Namespace) -> ConfigStore | None:
+    """The configuration as a router would load it, without recording anything."""
+    try:
+        return ConfigStore(_config_dir(args), preview=True)
+    except ConfigError as error:
+        for problem in error.problems:
+            print(f"FAIL {problem}", file=sys.stderr)
+        print(f"configuration refused, {len(error.problems)} problem(s)")
+        return None
+
+
+def _config_check(args: argparse.Namespace) -> int:
+    store = _open(args)
+    if store is None:
+        return 1
+    snapshot = store.current
+    print(f"registry        version {snapshot.registry.version}")
+    print(f"trusted policy  version {snapshot.trusted.version}  tenant {snapshot.trusted.tenant}")
+    unusable = snapshot.unusable()
+    for entry in snapshot.registry.models:
+        modes = ",".join(
+            terms.mode.value for terms in entry.use_modes if terms.status == "verified"
+        )
+        if not entry.enabled:
+            state = "disabled"
+        elif entry.id in unusable:
+            state = f"not usable here ({unusable[entry.id]})"
+        else:
+            state = "usable"
+        print(
+            f"  {entry.id:<24} {entry.manufacturer}/{entry.provider:<12} "
+            f"{entry.runtime_adapter:<18} {entry.auth.mode:<20} {modes or '-':<32} {state}"
+        )
+    problems = readiness_problems(snapshot) if args.readiness else []
+    for problem in problems:
+        print(f"FAIL {problem}", file=sys.stderr)
+    print(f"configuration valid, {len(problems)} readiness problem(s)")
+    return 1 if problems else 0
+
+
+def _config_project(args: argparse.Namespace) -> int:
+    store = _open(args)
+    if store is None:
+        return 1
+    snapshot = store.current
+    people = [i for i in snapshot.bindings.identities if args.principal in (None, i.principal)]
+    if len(people) != 1:
+        print("name one of the bound principals with --principal", file=sys.stderr)
+        return 2
+    principal = Principal(id=people[0].principal, tenant=people[0].tenant, auth="local_process")
+    try:
+        workspace = str(Path(args.workspace).absolute())
+    except OSError:
+        # The directory this process was started in is gone. The path stays as
+        # it was given, and the workspace is refused like any that is not there.
+        workspace = args.workspace
+    try:
+        run = Configuration(store).authorize(
+            principal,
+            project=args.project,
+            mode=Mode(args.mode),
+            cwd=workspace,
+            record=False,
+        )
+    except Refused as refused:
+        for problem in refused.problems:
+            print(f"FAIL {problem}", file=sys.stderr)
+        print(f"refused: {refused.code.value}: {refused}")
+        return 1
+    versions = run.versions
+    print(f"workspace       {run.workspace.repository} at {run.workspace.base_revision}")
+    print(
+        f"versions        registry {versions.registry}, trusted policy {versions.trusted_policy}, "
+        f"project {versions.project_config}, project policy {versions.project_policy}"
+    )
+    policy = run.policy
+    print(f"modes           {', '.join(mode.value for mode in policy.allowed_modes)}")
+    print(f"providers       {', '.join(policy.allowed_providers)}")
+    print(f"max sensitivity {policy.max_sensitivity.value}")
+    eligibility = run.eligibility(Sensitivity(args.sensitivity), UseMode(args.use_mode))
+    print(f"models for {args.sensitivity} data, {args.use_mode}:")
+    for model in eligibility.eligible_models:
+        print(f"  {model:<24} eligible")
+    for excluded in eligibility.excluded:
+        print(f"  {excluded.model:<24} excluded ({excluded.reason})")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-router", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
@@ -101,6 +204,35 @@ def build_parser() -> argparse.ArgumentParser:
     check = actions.add_parser("check", help="run every fixture, scenario and journey")
     check.add_argument("--root", default=".", help="repository root")
     check.set_defaults(run=_contracts_check)
+
+    config = commands.add_parser("config", help="the configuration of this installation")
+    actions = config.add_subparsers(dest="action", required=True)
+    directory = (
+        "configuration directory (default: $AGENT_ROUTER_CONFIG_DIR or ~/.config/agent-router)"
+    )
+
+    checked = actions.add_parser("check", help="load the configuration as the router would")
+    checked.add_argument("--dir", help=directory)
+    checked.add_argument(
+        "--readiness",
+        action="store_true",
+        help="also check what the machine must provide: credentials and login homes",
+    )
+    checked.set_defaults(run=_config_check)
+
+    project = actions.add_parser("project", help="what a run in a workspace would be pinned to")
+    project.add_argument("project", help="project to select")
+    project.add_argument("--dir", help=directory)
+    project.add_argument("--workspace", default=".", help="directory inside the repository")
+    project.add_argument("--principal", help="bound principal, when the bindings name several")
+    project.add_argument("--mode", choices=[mode.value for mode in Mode], default="plan")
+    project.add_argument(
+        "--sensitivity", choices=[s.value for s in Sensitivity], default="internal"
+    )
+    project.add_argument(
+        "--use-mode", choices=[m.value for m in UseMode], default="personal_interactive"
+    )
+    project.set_defaults(run=_config_project)
     return parser
 
 

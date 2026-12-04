@@ -6,15 +6,21 @@ decide anything: a record cannot vouch for which checks its project requires, wh
 was allowed to run them, or whether its reviewer was qualified. These functions
 decide from the records together with trusted inputs the router holds: the run
 identity, the project configuration read at the pinned base revision, the
-effective policy, the pinned registry, the local bindings, the eligibility
-decision, the budget the caller stated, the requirements of the task and the
-paths the diff changes.
+policy the run was accepted under and what is in force of it, the pinned
+registry and the operator's registry of the moment, the logins the machine can
+use, the eligibility decision and the sensitivity it was taken for, the budget
+the caller stated, the requirements of the task and the paths the diff changes.
 
 They are the executable definition for the tickets that implement routing
 (``dispatch_blocker``), external checks (``push_blockers``) and the gate
 (``decide``). Each of them first checks that the inputs are the ones the run
 pinned and belong together (``pin_blockers``). ``decide`` is about the hand-over
 only. Merging and deploying are decided outside the router.
+
+A decision is made under what holds when it is made, for everything the run
+recorded, and it names what that was: the policy by its name, the registry of
+the moment and the logins that were missing where they are not the pins'
+(``GateDecision``). Whoever has what it names reaches the same decision again.
 """
 
 from __future__ import annotations
@@ -30,15 +36,25 @@ from .base import (
     Mode,
     RiskLevel,
     Role,
+    Sensitivity,
     UseMode,
+    accepted_part,
     glob_matches,
     risk_rank,
 )
+from .dispatch import DispatchRefusal, DispatchTerms
 from .evidence import GateEvidence
 from .identity import RunIdentity
 from .project import CheckDef, EffectivePolicy, LocalBindings, ProjectConfig, RepositoryDef
 from .registry import ModelRegistry
-from .result import Blocker, BlockerCode, Candidate, GateDecision
+from .result import (
+    FOREIGN_INPUT_BLOCKERS,
+    Blocker,
+    BlockerCode,
+    Candidate,
+    GateDecision,
+    GateInput,
+)
 from .risk import RiskAssessment
 from .run import ROUTER_NODES, AgentRun
 from .task import TaskContext, TaskRequest
@@ -46,24 +62,40 @@ from .task import TaskContext, TaskRequest
 
 @dataclass(frozen=True)
 class GateInputs:
-    """Trusted facts about a run. None of them comes from a model or from the patch."""
+    """Trusted facts about a run. None of them comes from a model or from the patch.
+
+    Two of them come in pairs, what the run was pinned to and what holds when
+    the question is asked: the policy and the registry. The pins say what the
+    run could ever do, the present can only take from that, and a decision is
+    made under both. Every fact here is named by a version, kept with the run
+    or recorded in the decision, so the same inputs can be put together again
+    later (ADR 0009, "One name, one policy").
+    """
 
     identity: RunIdentity
     #: Project configuration as committed at ``identity.workspace.base_revision``.
     project: ProjectConfig
+    #: The policy in force: the accepted one, or what a later trusted policy left of it.
     policy: EffectivePolicy
+    #: The registry the run pinned.
     registry: ModelRegistry
-    #: Bindings of the machine the run executes on: which native logins exist here.
-    bindings: LocalBindings
+    #: Models of the pinned registry whose native login the machine cannot use now.
+    unbound: frozenset[str]
     #: Models the run's eligibility decision allowed to receive its data.
     eligible_models: frozenset[str]
+    #: The sensitivity of the data that decision was taken for: what the models were given.
+    sensitivity: Sensitivity
     #: The amount the caller stated in the request, if any. Stating one is the
-    #: consent a fallback from a subscription to a metered model needs.
+    #: consent a fallback from a subscription to a model that may bill needs.
     stated_budget: Decimal | None
     #: Digests of everything a review must have been given (``TaskContext.requirements``).
     requirements: frozenset[str]
     #: Repository-relative paths the final diff changes, as the router reads them from it.
     changed_paths: frozenset[str]
+    #: The policy the run was accepted under, where ``policy`` is a restricted one.
+    accepted: EffectivePolicy | None = None
+    #: The operator's registry of the moment, where it is another than the pinned one.
+    in_force: ModelRegistry | None = None
 
     @classmethod
     def for_run(
@@ -76,16 +108,20 @@ class GateInputs:
         policy: EffectivePolicy,
         registry: ModelRegistry,
         bindings: LocalBindings,
+        accepted: EffectivePolicy | None = None,
+        in_force: ModelRegistry | None = None,
         changed_paths: Iterable[str] = (),
     ) -> Self:
         """The inputs of one run, derived in one place from the documents the router holds.
 
-        What the caller stated, who may receive the data and what a review must
-        cover are read from the request and the context here, so that no caller
-        derives them a second way. Raises ``ValueError`` when the request, the
-        identity and the context are not of one run. Whether the configuration,
-        policy and registry are the ones the run pinned is part of every
-        decision (``pin_blockers``).
+        What the caller stated, who may receive the data, how sensitive it is
+        and what a review must cover are read from the request and the context
+        here, and which logins the machine has from its bindings, so that no
+        caller derives them a second way. Raises ``ValueError`` when the
+        request, the identity and the context are not of one run, or when a
+        restricted policy comes without the accepted policy it is named after.
+        Whether the configuration, policy and registry are the ones the run
+        pinned is part of every decision (``pin_blockers``).
         """
         fingerprint = request.fingerprint()
         if (
@@ -96,17 +132,47 @@ class GateInputs:
             or (request.mode, request.project) != (identity.mode, identity.project)
         ):
             raise ValueError("the request, the identity and the context are not of one run")
+        if policy.restricted_by is None:
+            if accepted is not None and accepted != policy:
+                raise ValueError("a policy that is not restricted is the accepted one")
+            accepted = None
+        elif (
+            accepted is None
+            or accepted.restricted_by is not None
+            or accepted.version != accepted_part(policy.version)
+        ):
+            raise ValueError("a restricted policy comes with the accepted policy it is named after")
         budget = request.budget
         return cls(
             identity=identity,
             project=project,
             policy=policy,
             registry=registry,
-            bindings=bindings,
+            unbound=frozenset(
+                entry.id for entry in registry.models if not entry.bound_on(bindings)
+            ),
             eligible_models=frozenset(context.eligibility.eligible_models),
+            sensitivity=context.eligibility.max_sensitivity,
             stated_budget=budget.max_cost_usd if budget else None,
             requirements=context.requirements(request),
             changed_paths=frozenset(changed_paths),
+            accepted=accepted,
+            in_force=in_force,
+        )
+
+    @property
+    def pins(self) -> DispatchTerms:
+        """What the run could ever do: the policy it was accepted under and its registry."""
+        return DispatchTerms(policy=self.accepted or self.policy, registry=self.registry)
+
+    @property
+    def terms(self) -> DispatchTerms:
+        """What the run may do now: the pins and the present together."""
+        return DispatchTerms(
+            policy=self.policy,
+            registry=self.registry,
+            in_force=self.in_force,
+            unbound=self.unbound,
         )
 
     @property
@@ -127,52 +193,40 @@ class GateInputs:
 # --- the inputs themselves --------------------------------------------------------------------
 
 
-def pin_blockers(inputs: GateInputs) -> tuple[Blocker, ...]:
-    """Where the trusted inputs are not the run's, or do not belong together.
+def foreign_inputs(inputs: GateInputs) -> tuple[GateInput, ...]:
+    """The inputs that are not the run's, in the order of ``FOREIGN_INPUT_BLOCKERS``.
 
-    Every decision below starts here. A registry, policy or project configuration
-    of another version than the run pinned says nothing about that run, and a
-    project configuration that is not the one the policy was derived from would
-    let one document decide which checks are required while another is compared
-    with the pins.
+    A registry, policy or project configuration of another version than the run
+    pinned says nothing about that run, and a project configuration that is not
+    the one the policy was derived from would let one document decide which
+    checks are required while another is compared with the pins.
     """
     identity, policy, project = inputs.identity, inputs.policy, inputs.project
     pins = identity.config_versions
-    found: list[Blocker] = []
-    at_hand = {
-        "registry": (pins.registry, inputs.registry.version),
-        "trusted policy": (pins.trusted_policy, policy.trusted_version),
-        "project policy": (pins.project_policy, policy.project_version),
-        "project configuration": (pins.project_config, project.version),
-    }
-    for name, (pinned, given) in at_hand.items():
-        if pinned != given:
-            found.append(
-                Blocker(
-                    code="stale_evidence",
-                    message=f"the {name} at hand is not the version the run was pinned to",
-                )
-            )
     same_project = len({identity.project, policy.project, project.project}) == 1
-    if (
-        not same_project
-        or policy.config_version != project.version
-        or identity.principal.tenant != policy.tenant
-    ):
-        found.append(
-            Blocker(
-                code="policy_denied",
-                message="the policy, the project configuration and the run do not belong together",
-            )
-        )
-    if inputs.repository is None:
-        found.append(
-            Blocker(
-                code="policy_denied",
-                message="the run's repository is not part of the project configuration",
-            )
-        )
-    return tuple(found)
+    foreign: dict[GateInput, bool] = {
+        "registry": pins.registry != inputs.registry.version,
+        "trusted_policy": pins.trusted_policy != policy.trusted_version,
+        "project_policy": pins.project_policy != policy.project_version,
+        "project_config": pins.project_config != project.version,
+        "project": (
+            not same_project
+            or policy.config_version != project.version
+            or identity.principal.tenant != policy.tenant
+        ),
+        "repository": inputs.repository is None,
+    }
+    return tuple(name for name in FOREIGN_INPUT_BLOCKERS if foreign[name])
+
+
+def pin_blockers(inputs: GateInputs) -> tuple[Blocker, ...]:
+    """Where the trusted inputs are not the run's, or do not belong together.
+
+    Every decision below starts here, and where this finds something it also
+    ends here: inputs that are not the run's are no ground for saying anything
+    further about it.
+    """
+    return tuple(FOREIGN_INPUT_BLOCKERS[name] for name in foreign_inputs(inputs))
 
 
 # --- before a dispatch ------------------------------------------------------------------------
@@ -199,35 +253,56 @@ def dispatch_blocker(
     changes the model of a node only after a failed attempt, along an edge the
     registry names. Budget reservation (TCD-73) happens after this decision and
     is not part of it.
+
+    The rule is the one a run is asked before it dispatches
+    (``DispatchTerms.refusal``), put twice: by the pins, and by the pins and
+    the present together. The data's sensitivity is the run's own
+    (``GateInputs.sensitivity``).
     """
 
     def deny(code: BlockerCode, reason: str) -> Blocker:
         return Blocker(code=code, message=f"'{model}' as {role}: {reason}")
 
+    def refusal(terms: DispatchTerms) -> DispatchRefusal | None:
+        return terms.refusal(
+            model,
+            role,
+            sensitivity=inputs.sensitivity,
+            use_mode=use_mode,
+            risk=risk,
+            replaces=replaces,
+            consent=inputs.stated_budget is not None and inputs.stated_budget > 0,
+        )
+
     pins = pin_blockers(inputs)
     if pins:
         return pins[0]
-    entry = inputs.registry.get(model)
-    if entry is None:
+    if inputs.registry.get(model) is None:
         return deny("policy_denied", "the model is not in the pinned registry")
-    if entry.id not in inputs.eligible_models:
+    if model not in inputs.eligible_models:
         return deny("policy_denied", "the model may not receive this run's data")
-    if entry.exclusion(
-        inputs.policy, inputs.bindings, sensitivity=entry.max_sensitivity, use_mode=use_mode
-    ):
-        return deny("policy_denied", "disabled, unverified for this use, unbound or not allowed")
-    if not entry.qualified(role, risk):
+    # First by the run's pins alone: was this ever the run's to do.
+    reason = refusal(inputs.pins)
+    if reason == "qualification":
         return deny("policy_denied", "the model is not qualified for the role at this risk")
-    if replaces is not None:
-        previous = inputs.registry.get(replaces)
-        if previous is None or model not in previous.fallback:
-            return deny("policy_denied", f"not a registered fallback of '{replaces}'")
-        consent = inputs.stated_budget is not None and inputs.stated_budget > 0
-        if inputs.registry.paid_fallback(replaces, model) and not consent:
-            return deny(
-                "paid_fallback_consent",
-                f"falling back from '{replaces}' to a metered model needs a budget in the request",
-            )
+    if reason == "fallback":
+        return deny("policy_denied", f"not a registered fallback of '{replaces}'")
+    if reason == "paid_fallback_consent":
+        return deny(
+            "paid_fallback_consent",
+            f"a fallback from '{replaces}' to a model that may bill needs a stated budget",
+        )
+    if reason is not None:
+        return deny("policy_denied", "disabled, unverified for this use or not allowed")
+    # Then as things are: what the operator has taken since the run was
+    # accepted, and what the machine no longer has. The reason is named, so a
+    # later withdrawal reads as one and not as a dispatch that was never allowed.
+    reason = refusal(inputs.terms)
+    if reason is not None:
+        return deny(
+            "paid_fallback_consent" if reason == "paid_fallback_consent" else "policy_denied",
+            f"within the run's pins and not allowed now ({reason})",
+        )
     return None
 
 
@@ -253,7 +328,7 @@ def recorded_dispatch_blockers(
     * a later attempt on another model is a fallback. It names the attempt it
       replaces, that attempt failed, and the dispatch is decided with
       ``replaces``: a registered edge, and the caller's budget when it goes from
-      a subscription to a metered model.
+      a subscription to a model that may bill.
 
     v1 has no other way for a node to change its model.
     """
@@ -323,15 +398,20 @@ def push_blockers(inputs: GateInputs) -> tuple[Blocker, ...]:
     and the changed paths. That the local checks passed for this head and that
     the diff stayed inside its write scope are facts of the trusted runner
     (TCD-72) and precede the push as well.
+
+    Inputs that are not the run's end the decision here as they end every
+    other: what another configuration says a CI job is, is not looked at.
     """
-    redefined = tuple(
+    pins = pin_blockers(inputs)
+    if pins:
+        return pins
+    return tuple(
         Blocker(
             code="missing_evidence",
             message=f"check '{check_id}' is a CI job this patch redefines; not pushed for CI",
         )
         for check_id in redefined_ci_checks(inputs)
     )
-    return (*pin_blockers(inputs), *redefined)
 
 
 # --- the gate -------------------------------------------------------------------------------------
@@ -369,21 +449,26 @@ def risk_blockers(risk: RiskAssessment, inputs: GateInputs) -> list[Blocker]:
         effective.requires_human_approval,
     ) != policy.controls(level):
         deny("the recorded review and approval requirements are not the policy's")
-    known = {rule.id: rule.min_risk for rule in policy.risk_floors}
-    applied = {floor.rule: floor.min_risk for floor in risk.floors}
+    # A rule is known by its id and the later version it is from. A rule the
+    # operator changed since the run was accepted stands beside what it was.
+    known = {(rule.id, revision): rule.min_risk for rule, revision in policy.floors()}
+    applied = {(floor.rule, floor.revision): floor.min_risk for floor in risk.floors}
     if any(known.get(rule) is not minimum for rule, minimum in applied.items()):
         deny("a recorded floor is not a floor of the policy")
-    for rule in policy.risk_floors:
+    for rule, revision in policy.floors():
         hit = any(glob_matches(glob, path) for glob in rule.paths for path in inputs.changed_paths)
-        if hit and (rule.id not in applied or risk_rank(level) < risk_rank(rule.min_risk)):
+        if hit and (
+            (rule.id, revision) not in applied or risk_rank(level) < risk_rank(rule.min_risk)
+        ):
             deny(f"floor '{rule.id}' matches the diff and was not applied")
     return found
 
 
 def _examine(
     candidate: Candidate, inputs: GateInputs
-) -> tuple[tuple[Blocker, ...], tuple[str, ...]]:
-    """Every reason against the hand-over, and the evidence the answer rests on."""
+) -> tuple[tuple[Blocker, ...], tuple[str, ...], tuple[GateInput, ...]]:
+    """Every reason against the hand-over, the evidence the answer rests on, and
+    the inputs that were not the run's, where that is the reason."""
     found: list[Blocker] = []
     used: list[str] = []
 
@@ -391,11 +476,19 @@ def _examine(
         found.append(Blocker(code=code, message=message))
 
     identity, policy = inputs.identity, inputs.policy
-    mine = (identity.run_id, identity.project, Mode.EXECUTE)
-    if (candidate.run_id, candidate.project, identity.mode) != mine:
-        block("policy_denied", "the records do not belong to this execute run")
-        return tuple(found), ()
-    found.extend(pin_blockers(inputs))
+    if (candidate.run_id, candidate.project) != (identity.run_id, identity.project):
+        # A decision names one run. Records of one run and the pins of another
+        # are no question about either, and no record comes of asking it.
+        raise ValueError("the candidate is not of the run the gate is asked about")
+    foreign = foreign_inputs(inputs)
+    if foreign:
+        # Another registry, policy or project configuration says nothing about
+        # this run. What the candidate would be worth under it is not looked
+        # at: the refusal names the inputs and is complete with that.
+        return tuple(FOREIGN_INPUT_BLOCKERS[name] for name in foreign), (), foreign
+    if identity.mode is not Mode.EXECUTE:
+        block("policy_denied", "the records do not belong to an execute run")
+        return tuple(found), (), ()
     patch, risk = candidate.patch, candidate.risk
     subject = patch.subject
 
@@ -449,8 +542,7 @@ def _examine(
             review
             for review in candidate.approvals(subject, used)
             if set(review.inputs.requirements) == inputs.requirements
-            and (entry := inputs.registry.get(review.reviewer.registry_id)) is not None
-            and entry.qualified(Role.REVIEWER, level)
+            and inputs.terms.qualified(review.reviewer.registry_id, Role.REVIEWER, level)
         ]
         if not qualified:
             block(
@@ -460,11 +552,14 @@ def _examine(
             )
     if any(r.subject == subject and r.opinion.unresolved_blockers for r in candidate.reviews):
         block("unresolved_findings", "a review of this diff has an unresolved blocker")
-    return tuple(dict.fromkeys(found)), tuple(dict.fromkeys(used))
+    return tuple(dict.fromkeys(found)), tuple(dict.fromkeys(used)), ()
 
 
 def gate_blockers(candidate: Candidate, inputs: GateInputs) -> tuple[Blocker, ...]:
-    """Every reason the patch of an execute run may not be handed over."""
+    """Every reason the patch of an execute run may not be handed over.
+
+    Raises ``ValueError`` for a candidate of another run than the inputs are for.
+    """
     return _examine(candidate, inputs)[0]
 
 
@@ -476,17 +571,61 @@ def decide(candidate: Candidate, inputs: GateInputs) -> GateDecision:
     (``Ledger.record_gate``); the terminal result is written afterwards and is
     validated against the same evidence.
 
+    The candidate is the one of the run the inputs are for. For another run's
+    candidate there is no decision, of either run: ``ValueError``, as for
+    documents that are not of one run (``GateInputs.for_run``). That is asked
+    before anything else, so no refusal carries one run's id under the pins of
+    another.
+
     A decision is made for the run under the policy versions the run pinned, and
     carries those. When the policy at hand is another one, that is a blocker of
     the decision, which names the input that differs; the refusal is still this
     run's and can be recorded and returned like any other.
+
+    A policy that a later trusted policy has restricted is still the run's: its
+    pins are the accepted ones, and the decision names the restricting version
+    as well. One name is one policy, so the decision can be made again from
+    what it names: the same candidate under the policy of the same name gives
+    the same decision, and under the policy of another name a refusal that
+    says so (``stale_evidence``).
+
+    What else held at that moment and is in none of the run's pins is named
+    beside it: the operator's registry, where it had changed, and the models
+    among the run's dispatches whose login the machine did not have.
+
+    Inputs that are not the run's are another matter. The decision is then a
+    refusal that names them (``foreign_inputs``) and nothing else: the
+    candidate was not examined under them, and no inputs of the run give it
+    again. It is complete as it is recorded. It carries the run's accepted
+    pair and no third part, whatever the policy at hand is called: a policy of
+    another project can have the same version numbers, and only the pins are
+    certainly the run's.
     """
-    blockers, evidence = _examine(candidate, inputs)
-    repository = inputs.repository
+    blockers, evidence, foreign = _examine(candidate, inputs)
     pins = inputs.identity.config_versions
+    if foreign:
+        return GateDecision(
+            decided_by="policy",
+            policy_version=f"{pins.trusted_policy}/{pins.project_policy}",
+            foreign_inputs=foreign,
+            run_id=candidate.run_id,
+            subject=candidate.patch.subject,
+            decision="blocked",
+            required_checks=(),
+            blockers=blockers,
+        )
+    repository = inputs.repository
+    in_force = inputs.in_force
+    dispatched = {run.model.registry_id for run in candidate.agent_runs}
     return GateDecision(
         decided_by="policy",
-        policy_version=f"{pins.trusted_policy}/{pins.project_policy}",
+        # The inputs are the run's, so the policy is: the accepted one, or what
+        # a later trusted policy left of it.
+        policy_version=inputs.policy.version,
+        registry_in_force=(
+            None if in_force is None or in_force.version == pins.registry else in_force.version
+        ),
+        unbound=tuple(sorted(dispatched & inputs.unbound)),
         run_id=candidate.run_id,
         subject=candidate.patch.subject,
         decision="blocked" if blockers else "accepted",

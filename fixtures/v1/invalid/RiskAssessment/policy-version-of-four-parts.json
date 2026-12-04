@@ -1,0 +1,12 @@
+{
+  "why": "A policy is named by its accepted pair and at most one version that restricted it.",
+  "base": "under-a-restricted-policy.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/effective/policy_version",
+      "value": "3/1/4/5"
+    }
+  ],
+  "error": "effective.policy_version"
+}

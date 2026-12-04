@@ -1,0 +1,15 @@
+{
+  "why": "A profile has one ceiling.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/profiles/-",
+      "value": {
+        "profile": "reviewer",
+        "capabilities": []
+      }
+    }
+  ],
+  "error": "a profile is defined once"
+}

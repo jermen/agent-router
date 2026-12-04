@@ -163,6 +163,7 @@
   "$id": "urn:agent-router:schema:v1:ProjectConfig",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "description": "A repository's own description of its project.\n\nIt is read from a commit anybody with push access can write, and the text\nof a refusal goes to the caller's agent, to logs and to tickets. What a\nrule here says about a document it refuses therefore names places, never\nvalues. The same holds for every contract a project document is made of.",
   "properties": {
     "checks": {
       "default": [],

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from conftest import ROOT
+from pydantic import ValidationError
 
 from agent_router.contracts import (
     GateDecision,
@@ -221,6 +222,7 @@ def test_a_refusal_under_another_policy_is_still_the_run_s_decision() -> None:
     refusal = decide(candidate, later.gate_inputs())
     assert (refusal.decision, refusal.policy_version) == ("blocked", "3/1")
     assert {blocker.code for blocker in refusal.blockers} == {"stale_evidence"}
+    assert refusal.foreign_inputs == ("trusted_policy",)
 
     _store, ledger, run_id = _running()
 
@@ -238,6 +240,40 @@ def test_a_refusal_under_another_policy_is_still_the_run_s_decision() -> None:
     # A refusal is recorded as it is, also for a patch that starts somewhere else.
     ledger.record_gate(run_id, mine(refusal, base_revision=elsewhere))
     ledger.record_gate(run_id, mine(refusal))
+
+    # A decision under the run's pins as a later trusted policy restricted them
+    # is the run's as well. One under other pins is not. A refusal for inputs
+    # that were not the run's is made under no policy of the run: it has the
+    # accepted pair for a name and never what a later policy left of it.
+    blocked = harness.load_journey(ROOT, journeys["execute-blocked-mixed-manufacturers"])
+    ordinary = blocked.result.gate
+    assert ordinary is not None
+    assert (ordinary.decision, ordinary.policy_version, ordinary.foreign_inputs) == (
+        "blocked",
+        "3/1",
+        (),
+    )
+
+    def named(policy_version: str, decision: GateDecision = ordinary) -> GateDecision:
+        document = mine(decision).model_dump(mode="json")
+        return GateDecision.parse({**document, "policy_version": policy_version})
+
+    ledger.record_gate(run_id, named("3/1/4"))
+    with pytest.raises(ValidationError, match="no restricting version"):
+        named("3/1/4", refusal)
+    with pytest.raises(LedgerError) as refused:
+        ledger.record_gate(run_id, named("4/1", refusal))
+    assert refused.value.code is ErrorCode.INTERNAL
+    # A refusal for an input that was not the run's does not pass for an
+    # ordinary one by leaving the input's name out.
+    with pytest.raises(ValidationError, match="comes with the input's name"):
+        GateDecision.parse({**mine(refusal).model_dump(mode="json"), "foreign_inputs": []})
+    for foreign in ("4/1", "4/1/3", "3/2/4"):
+        with pytest.raises(LedgerError) as refused:
+            ledger.record_gate(run_id, named(foreign))
+        assert refused.value.code is ErrorCode.INTERNAL
+    with pytest.raises(ValidationError):
+        named("3/1/4/5")
     with pytest.raises(LedgerError) as denied:
         ledger.begin_action(run_id, "open-merge-request")
     assert denied.value.code is ErrorCode.DISPATCH_DENIED

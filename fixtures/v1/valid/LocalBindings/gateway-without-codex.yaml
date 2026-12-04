@@ -1,0 +1,37 @@
+contract_version: '1'
+identities:
+- principal: alice
+  tenant: acme
+  credential: file:/etc/agent-router/alice-submit.token
+projects:
+- project: infra
+  workspaces:
+  - repository: infra-live
+    path: /srv/work/infra-live
+endpoints:
+- name: context
+  profiles:
+  - router
+  transport: streamable_http
+  url: http://127.0.0.1:8181/mcp
+  credential: file:/etc/agent-router/alice-context.token
+- name: reviewer-tools
+  profiles:
+  - planner
+  - reviewer
+  transport: streamable_http
+  url: http://127.0.0.1:8182/mcp
+  credential: env:GRIDCTL_REVIEWER_TOKEN
+- name: worker-tools
+  profiles:
+  - worker
+  transport: streamable_http
+  url: http://127.0.0.1:8183/mcp
+  credential: env:GRIDCTL_WORKER_TOKEN
+accounts:
+- name: alice-claude
+  runtime_adapter: claude-code
+  tenant: acme
+  credential: native:alice-claude
+  home: /home/alice
+state_dir: /var/lib/agent-router/alice

@@ -1,0 +1,2440 @@
+"""The configuration of an installation: loading, reloading, and what a run is pinned to.
+
+Every test builds a real installation in a temporary directory: the operator's
+three documents as files, and a git repository that carries the project's two.
+"""
+
+from __future__ import annotations
+
+import copy
+import fcntl
+import json
+import os
+import secrets
+import stat
+import subprocess
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from conftest import ROOT
+from pydantic import ValidationError
+
+from agent_router import cli
+from agent_router.config import (
+    BINDINGS_FILE,
+    POLICY_FILE,
+    PROJECT_FILE,
+    REGISTRY_FILE,
+    TRUSTED_POLICY_FILE,
+    ConfigError,
+    ConfigStore,
+    Configuration,
+    CredentialError,
+    FileVersionLog,
+    MemoryVersionLog,
+    Refused,
+    RunConfiguration,
+    load,
+    readiness_problems,
+    resolve_credential,
+)
+from agent_router.config import repository as git_reader
+from agent_router.config.documents import MAX_BYTES, content_digest, decode, parse
+from agent_router.config.repository import toplevel
+from agent_router.config.store import VERSION_LOG_FILE
+from agent_router.contracts import (
+    Candidate,
+    ErrorCode,
+    Mode,
+    ModelRegistry,
+    Principal,
+    ProjectPolicy,
+    RiskLevel,
+    Role,
+    Sensitivity,
+    TaskRequest,
+    TaskResult,
+    TrustedPolicy,
+    UseMode,
+    decide,
+    effective_policy,
+    harness,
+    restricted,
+    source_allowed,
+)
+from agent_router.contracts.identity import ConfigVersions
+from agent_router.contracts.lifecycle import Caller, LedgerError, ReferenceStore
+from agent_router.contracts.registry import ModelEntry
+
+VALID = ROOT / "fixtures/v1/valid"
+INTERACTIVE = UseMode.PERSONAL_INTERACTIVE
+#: A text no fixture contains: where it shows up, a document was repeated.
+CANARY = "zzcanary"
+NOW = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+
+
+def _fixture(kind: str, name: str) -> dict[str, Any]:
+    document = yaml.safe_load((VALID / kind / name).read_text(encoding="utf-8"))
+    assert isinstance(document, dict)
+    return document
+
+
+def _write(path: Path, document: Any) -> None:
+    """Write a document as its owner alone may: the tests do not depend on a umask."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o755)
+    text = document if isinstance(document, str) else yaml.safe_dump(document, sort_keys=False)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o644)
+
+
+def _git(repository: Path, *arguments: str) -> str:
+    done = subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-C",
+            str(repository),
+            *arguments,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def _commit(repository: Path, files: dict[str, Any], message: str = "change") -> str:
+    for name, document in files.items():
+        _write(repository / name, document)
+    _git(repository, "add", "-A")
+    _git(repository, "commit", "-q", "-m", message)
+    return _git(repository, "rev-parse", "HEAD")
+
+
+@dataclass
+class Installation:
+    """One machine: a configuration directory, a state directory and a bound repository."""
+
+    directory: Path
+    state: Path
+    repository: Path
+    principal: Principal
+    documents: dict[str, dict[str, Any]]
+
+    def rewrite(self, name: str, change: Callable[[dict[str, Any]], None]) -> None:
+        change(self.documents[name])
+        _write(self.directory / name, self.documents[name])
+
+    def store(self) -> ConfigStore:
+        return ConfigStore(self.directory, MemoryVersionLog())
+
+    def configuration(self) -> Configuration:
+        return Configuration(self.store())
+
+    def request(self, name: str = "execute-text.json", **changes: Any) -> TaskRequest:
+        document = json.loads((VALID / "TaskRequest" / name).read_text(encoding="utf-8"))
+        document["workspace"] = {"cwd": str(self.repository)}
+        document.update(changes)
+        return TaskRequest.parse(document)
+
+
+def _project_files(policy: str = "infra-narrowing.yaml") -> dict[str, Any]:
+    return {
+        PROJECT_FILE: _fixture("ProjectConfig", "infra.yaml"),
+        POLICY_FILE: _fixture("ProjectPolicy", policy),
+    }
+
+
+def _install(
+    base: Path, bindings: str, principal: str, repository: Path | None = None
+) -> Installation:
+    """An installation from the fixture documents, with the machine's paths made real."""
+    home = base / "home"
+    home.mkdir(parents=True)
+    if repository is None:
+        repository = base / "work" / "infra-live"
+        repository.mkdir(parents=True)
+        _git(repository, "init", "-q", "-b", "master")
+        _commit(repository, _project_files(), "project definition")
+    local = _fixture("LocalBindings", bindings)
+    local["projects"][0]["workspaces"][0]["path"] = str(repository)
+    local["state_dir"] = str(base / "state")
+    for account in local.get("accounts", ()):
+        account["home"] = str(home)
+    documents = {
+        REGISTRY_FILE: _fixture("ModelRegistry", "three-manufacturers.yaml"),
+        TRUSTED_POLICY_FILE: _fixture("TrustedPolicy", "acme.yaml"),
+        BINDINGS_FILE: local,
+    }
+    directory = base / "config"
+    for name, document in documents.items():
+        _write(directory / name, document)
+    return Installation(
+        directory=directory,
+        state=base / "state",
+        repository=repository,
+        principal=Principal(id=principal, tenant="acme", auth="local_process"),
+        documents=documents,
+    )
+
+
+@pytest.fixture
+def gateway(tmp_path: Path) -> Installation:
+    return _install(tmp_path / "gateway", "gateway.yaml", "alice")
+
+
+def _problems(error: ConfigError) -> list[str]:
+    return [str(problem) for problem in error.problems]
+
+
+def _refused(installation: Installation, **changes: Any) -> Refused:
+    with pytest.raises(Refused) as refused:
+        installation.configuration().pin(installation.principal, installation.request(**changes))
+    return refused.value
+
+
+# --- loading ----------------------------------------------------------------------------------
+
+
+def test_an_installation_loads_and_says_what_it_can_run(gateway: Installation) -> None:
+    snapshot = load(gateway.directory)
+    assert (snapshot.registry.version, snapshot.trusted.version) == ("2026.12.1", "3")
+    assert set(snapshot.digests) == {REGISTRY_FILE, TRUSTED_POLICY_FILE}
+    assert snapshot.unusable() == {}
+
+
+def test_a_shared_registry_lists_more_than_one_machine_runs(tmp_path: Path) -> None:
+    """Bob's laptop has no Claude login and not Alice's Codex login."""
+    laptop = _install(tmp_path, "laptop-direct-mcp.yaml", "bob")
+    assert load(laptop.directory).unusable() == {
+        "claude-sonnet": "account",
+        "claude-haiku": "account",
+        "gpt-codex": "account",
+    }
+
+
+def test_adding_a_compatible_model_is_a_change_of_the_registry_only(gateway: Installation) -> None:
+    def add(registry: dict[str, Any]) -> None:
+        kimi = next(entry for entry in registry["models"] if entry["id"] == "kimi-coder")
+        registry["models"].append({**copy.deepcopy(kimi), "id": "kimi-next", "model": "kimi-k3"})
+        registry["version"] = "2026.12.2"
+
+    gateway.rewrite(REGISTRY_FILE, add)
+    # The project inherits the operator's ceiling, which allows the manufacturer.
+    _commit(
+        gateway.repository,
+        {POLICY_FILE: {**_fixture("ProjectPolicy", "infra-inherit.yaml"), "version": "2"}},
+    )
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    assert run.versions.registry == "2026.12.2"
+    assert "kimi-next" in run.eligibility(Sensitivity.PUBLIC, INTERACTIVE).eligible_models
+
+
+def test_a_model_for_an_adapter_the_router_lacks_cannot_be_enabled(gateway: Installation) -> None:
+    def rename(registry: dict[str, Any]) -> None:
+        registry["models"][3]["runtime_adapter"] = "something-new"
+
+    gateway.rewrite(REGISTRY_FILE, rename)
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    assert _problems(refused.value) == [
+        "registry.yaml: models/3/runtime_adapter: model 'kimi-coder' is enabled for a runtime "
+        "adapter the router does not have"
+    ]
+    gateway.rewrite(REGISTRY_FILE, lambda registry: registry["models"][3].update(enabled=False))
+    assert load(gateway.directory).registry.get("kimi-coder") is not None
+
+
+def _duplicate(registry: dict[str, Any]) -> None:
+    registry["models"][1]["id"] = "claude-sonnet"
+
+
+def _no_manufacturer(registry: dict[str, Any]) -> None:
+    del registry["models"][3]["manufacturer"]
+
+
+def _login_on_a_key_adapter(registry: dict[str, Any]) -> None:
+    registry["models"][2]["runtime_adapter"] = "openai-compatible"
+
+
+def _quota_without_window(registry: dict[str, Any]) -> None:
+    registry["models"][3]["quota"] = {"kind": "fixed", "limit": 200}
+
+
+def _unlimited(registry: dict[str, Any]) -> None:
+    registry["models"][3]["quota"] = {"kind": "unlimited"}
+
+
+def _another_tenant(registry: dict[str, Any]) -> None:
+    registry["models"][3]["tenant"] = "globex"
+
+
+def _reseller(registry: dict[str, Any]) -> None:
+    registry["models"][0]["provider"] = "some-gateway"
+
+
+def _relayed_token(registry: dict[str, Any]) -> None:
+    registry["models"][0]["auth"]["credential"] = "env:CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def _mislabelled_login(registry: dict[str, Any]) -> None:
+    registry["models"][2].update(manufacturer="anthropic", provider="anthropic")
+
+
+def _silent_api(registry: dict[str, Any]) -> None:
+    registry["models"][0]["cost"] = {
+        "kind": "metered",
+        "input_usd_per_mtok": "3",
+        "output_usd_per_mtok": "15",
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "where", "message"),
+    [
+        (_duplicate, "(document)", "model ids must be unique"),
+        (_no_manufacturer, "models/3/manufacturer", "Field required"),
+        (_login_on_a_key_adapter, "models/2/auth/mode", "does not support 'native_subscription'"),
+        (_quota_without_window, "models/3/quota", "only a fixed quota states a limit"),
+        (_unlimited, "models/3/quota/kind", "Input should be"),
+        (_another_tenant, "(document)", "of another tenant"),
+        (_reseller, "models/0", "never by a reseller or a gateway"),
+        (_relayed_token, "models/0/auth", "stays inside its native runtime"),
+        (_silent_api, "models/0", "metered cost belongs to API-key auth"),
+        (_mislabelled_login, "models/2/manufacturer", "the login of 'codex' is openai's"),
+    ],
+)
+def test_a_registry_that_must_not_be_used_is_refused(
+    gateway: Installation, change: Callable[[dict[str, Any]], None], where: str, message: str
+) -> None:
+    gateway.rewrite(REGISTRY_FILE, change)
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    (problem,) = refused.value.problems
+    assert (problem.document, problem.where) == (REGISTRY_FILE, where)
+    assert message in problem.message
+
+
+def test_a_step_to_an_account_that_may_bill_needs_consent(gateway: Installation) -> None:
+    """Only a subscription is known not to bill per use. An unknown price is not a price of zero."""
+    assert load(gateway.directory).registry.paid_fallback("gpt-codex", "kimi-coder")
+    gateway.rewrite(
+        REGISTRY_FILE, lambda registry: registry["models"][3].update(cost={"kind": "unknown"})
+    )
+    registry = load(gateway.directory).registry
+    assert registry.paid_fallback("gpt-codex", "kimi-coder")
+    assert not registry.paid_fallback("claude-sonnet", "gpt-codex")
+
+
+def test_every_problem_of_every_document_is_reported_at_once(gateway: Installation) -> None:
+    gateway.rewrite(REGISTRY_FILE, _no_manufacturer)
+    gateway.rewrite(TRUSTED_POLICY_FILE, lambda policy: policy.update(review_from="critical"))
+    gateway.rewrite(BINDINGS_FILE, lambda bindings: bindings.update(state_dir="relative/state"))
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    assert {problem.document for problem in refused.value.problems} == {
+        REGISTRY_FILE,
+        TRUSTED_POLICY_FILE,
+        BINDINGS_FILE,
+    }
+
+
+def _foreign_identity(bindings: dict[str, Any]) -> None:
+    bindings["identities"][0]["tenant"] = "globex"
+
+
+def _foreign_account(bindings: dict[str, Any]) -> None:
+    bindings["accounts"][0]["tenant"] = "globex"
+
+
+def _two_people(bindings: dict[str, Any]) -> None:
+    bindings["identities"].append({"principal": "bob", "tenant": "acme"})
+
+
+def _ungranted_project(bindings: dict[str, Any]) -> None:
+    bindings["projects"][0]["project"] = "payroll"
+
+
+@pytest.mark.parametrize(
+    ("change", "where", "message"),
+    [
+        (_foreign_identity, "identities/0/tenant", "no trusted policy"),
+        (_foreign_account, "accounts/0/tenant", "another tenant than the policy's"),
+        (_two_people, "accounts", "a native login belongs to one person"),
+        (_ungranted_project, "projects/0/project", "granted to nobody on this machine"),
+    ],
+)
+def test_bindings_that_do_not_fit_the_policy_are_refused(
+    gateway: Installation, change: Callable[[dict[str, Any]], None], where: str, message: str
+) -> None:
+    gateway.rewrite(BINDINGS_FILE, change)
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    found = [problem for problem in refused.value.problems if problem.where == where]
+    assert found and message in found[0].message, _problems(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "where", "message"),
+    [
+        ("a: 1\na: 2\n", "line 2", "a key written twice"),
+        ("a: 1\nb: &x [1]\n", "line 2", "an anchor; write the value out"),
+        ("a: [1]\nb: *x\n", "line 2", "an alias; write the value out"),
+        ("a: 1\nb: !!timestamp 2026-12-02\n", "line 2", "an explicit tag"),
+        ("a: !!python/name:os.system x\n", "line 1", "an explicit tag"),
+        ("a: 1\n<<: {b: 2}\n", "line 2", "a key that is not a scalar"),
+        ("? [1, 2]\n: 3\n", "line 1", "a key that is not a scalar"),
+        ("a: [1, 2\n", "line 2", "not well-formed YAML"),
+    ],
+)
+def test_a_document_is_plain_yaml(text: str, where: str, message: str) -> None:
+    with pytest.raises(ConfigError) as refused:
+        decode(text.encode(), "registry.yaml")
+    (problem,) = refused.value.problems
+    assert (problem.where, problem.message) == (where, message)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "key: [sk-live-51Habcdef\n",
+        "key: !sk-live-51Habcdef value\n",
+        "key: *sk-live-51Habcdef\n",
+        "key: 'sk-live-51Habcdef\n",
+        "sk-live-51Habcdef: 1\nsk-live-51Habcdef: 2\n",
+    ],
+)
+def test_the_parsers_own_words_are_not_passed_on(text: str) -> None:
+    """A parser explains itself by quoting what it read."""
+    with pytest.raises(ConfigError) as refused:
+        decode(text.encode(), "registry.yaml")
+    assert "sk-live" not in str(refused.value)
+
+
+def test_a_document_is_small_text_and_a_date_stays_what_was_written() -> None:
+    assert decode(b"verified_on: 2026-12-02\ncount: 3\n", "x") == {
+        "verified_on": "2026-12-02",
+        "count": 3,
+    }
+    for data in (b"a: " + b"x" * MAX_BYTES, b"\xff\xfe"):
+        with pytest.raises(ConfigError):
+            decode(data, "x")
+
+
+@pytest.mark.parametrize(
+    ("change", "where"),
+    [
+        (lambda entry: entry["auth"].update(credential="sk-live-51Habcdef"), "auth/credential"),
+        (lambda entry: entry.update({"sk-live-51Habcdef": True}), "(unknown field)"),
+        (lambda entry: entry["auth"].update({"sk-live-51Habcdef": "x"}), "auth/(unknown field)"),
+        (lambda entry: entry["quota"].update(kind="sk-live-51Habcdef"), "quota/kind"),
+    ],
+)
+def test_a_refusal_does_not_repeat_the_document(
+    gateway: Installation, change: Callable[[dict[str, Any]], None], where: str
+) -> None:
+    """A document can be wrong because somebody pasted a secret into it, as a value or as a key."""
+    gateway.rewrite(REGISTRY_FILE, lambda registry: change(registry["models"][3]))
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    assert "sk-live" not in str(refused.value)
+    assert f"models/3/{where}" in [problem.where for problem in refused.value.problems]
+
+
+@pytest.mark.parametrize("target", ["file", "directory"])
+def test_policy_that_others_can_write_is_not_the_operators(
+    gateway: Installation, target: str
+) -> None:
+    path = gateway.directory / TRUSTED_POLICY_FILE
+    changed = path if target == "file" else path.parent
+    changed.chmod(changed.stat().st_mode | 0o020)
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    assert f"({target}): writable by group or others" in " ".join(_problems(refused.value))
+
+
+def test_a_configuration_file_is_a_file_of_the_directory_not_a_link(gateway: Installation) -> None:
+    """What is judged is what is read: a link has one path judged and another one read."""
+    path = gateway.directory / TRUSTED_POLICY_FILE
+    elsewhere = gateway.directory.parent / "permissive.yaml"
+    path.rename(elsewhere)
+    path.symlink_to(elsewhere)
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    assert _problems(refused.value) == [
+        "trusted-policy.yaml: (file): a symbolic link, not a file of the directory"
+    ]
+    # The directory itself may be reached through a link: it is judged as it was opened.
+    path.unlink()
+    elsewhere.rename(path)
+    link = gateway.directory.parent / "link"
+    link.symlink_to(gateway.directory)
+    assert load(link).trusted.version == "3"
+
+
+def test_something_else_in_a_files_place_is_refused_like_a_wrong_file(
+    gateway: Installation,
+) -> None:
+    path = gateway.directory / REGISTRY_FILE
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    assert _problems(refused.value) == ["registry.yaml: (file): not a regular file"]
+    path.rmdir()
+    os.mkfifo(path)
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    assert _problems(refused.value) == ["registry.yaml: (file): not a regular file"]
+
+
+def test_a_missing_document_is_a_refusal_not_a_default(gateway: Installation) -> None:
+    (gateway.directory / TRUSTED_POLICY_FILE).unlink()
+    with pytest.raises(ConfigError) as refused:
+        load(gateway.directory)
+    assert _problems(refused.value) == ["trusted-policy.yaml: (file): missing or unreadable"]
+
+
+# --- reloading --------------------------------------------------------------------------------
+
+
+def _raise_registry(version: str) -> Callable[[dict[str, Any]], None]:
+    def change(registry: dict[str, Any]) -> None:
+        registry["version"] = version
+        registry["models"][3]["concurrency"] = 2
+
+    return change
+
+
+def test_an_invalid_candidate_changes_nothing(gateway: Installation) -> None:
+    store = gateway.store()
+    before = store.current
+    gateway.rewrite(REGISTRY_FILE, _duplicate)
+    reload = store.reload()
+    assert not reload.applied
+    assert [problem.message for problem in reload.problems] == [
+        "Value error, model ids must be unique"
+    ]
+    assert store.current is before
+
+
+def test_a_version_names_one_content(gateway: Installation) -> None:
+    store = gateway.store()
+    gateway.rewrite(
+        REGISTRY_FILE, lambda registry: registry["models"][3].update(max_sensitivity="internal")
+    )
+    reload = store.reload()
+    assert [str(problem) for problem in reload.problems] == [
+        "registry.yaml: version: this version was already used for other content; raise the version"
+    ]
+    kept = store.current.registry.get("kimi-coder")
+    assert kept is not None and kept.max_sensitivity is Sensitivity.PUBLIC
+
+    gateway.rewrite(REGISTRY_FILE, lambda registry: registry.update(version="2026.12.2"))
+    reload = store.reload()
+    assert reload.applied and reload.changed == (REGISTRY_FILE,)
+    assert store.current.registry.version == "2026.12.2"
+
+
+def test_spelling_is_not_content(gateway: Installation) -> None:
+    store = gateway.store()
+    path = gateway.directory / REGISTRY_FILE
+    reordered = yaml.safe_dump(gateway.documents[REGISTRY_FILE], sort_keys=True)
+    path.write_text("# reviewed 2026-12-02\n" + reordered, encoding="utf-8")
+    reload = store.reload()
+    assert reload.applied and reload.changed == ()
+
+
+def test_a_version_means_the_same_to_a_later_router(tmp_path: Path) -> None:
+    """A contract grows by optional fields. A document that does not use one keeps its digest,
+
+    so the version log of an installation stays valid when the router is upgraded.
+    """
+
+    class LaterProjectPolicy(ProjectPolicy):
+        escalation_contacts: tuple[str, ...] = ()
+
+    written = {"contract_version": "1", "project": "infra", "version": "7", "review_from": "low"}
+    today = content_digest(ProjectPolicy.parse(written))
+    # The digest is part of what an installation has on disk: it does not move. It is
+    # the SHA-256 of the written fields as canonical JSON, here computed by hand.
+    assert today == "sha256:9af4dff3ea5160cd2c5bd88abe6866d470c5d9c1aa94bb9f0b023b020d68601d"
+    assert content_digest(LaterProjectPolicy.parse(written)) == today
+    # A default that is written out is the same content as one that is left out.
+    assert content_digest(ProjectPolicy.parse({**written, "profiles": [], "budget": None})) == today
+    assert content_digest(ProjectPolicy.parse({**written, "allowed_capabilities": []})) != today
+
+    log = FileVersionLog(tmp_path / "state" / VERSION_LOG_FILE)
+    assert log.admit([("infra:policy", "7", today)], record=True) == []
+    later = content_digest(LaterProjectPolicy.parse(written))
+    assert (
+        FileVersionLog(tmp_path / "state" / VERSION_LOG_FILE).admit(
+            [("infra:policy", "7", later)], record=True
+        )
+        == []
+    )
+
+
+def test_a_pinned_run_keeps_its_versions_and_todays_machine(gateway: Installation) -> None:
+    store = gateway.store()
+    first = store.current
+    pins = ConfigVersions(
+        router="0.1.0",
+        registry=first.registry.version,
+        trusted_policy=first.trusted.version,
+        project_config="1",
+        project_policy="1",
+    )
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    gateway.rewrite(BINDINGS_FILE, lambda bindings: bindings["accounts"].pop())
+    assert store.reload().changed == (REGISTRY_FILE, BINDINGS_FILE)
+
+    pinned = store.pinned(pins)
+    assert pinned is not None
+    assert pinned.registry == first.registry and pinned.registry != store.current.registry
+    assert pinned.bindings == store.current.bindings
+    assert store.pinned(pins.model_copy(update={"registry": "never-loaded"})) is None
+
+
+def test_the_version_log_outlives_the_process(gateway: Installation) -> None:
+    ConfigStore(gateway.directory)
+    log = gateway.state / VERSION_LOG_FILE
+    assert json.loads(log.read_text())[REGISTRY_FILE]["2026.12.1"].startswith("sha256:")
+
+    gateway.rewrite(
+        TRUSTED_POLICY_FILE, lambda policy: policy["allowed_providers"].append("some-gateway")
+    )
+    with pytest.raises(ConfigError) as refused:
+        ConfigStore(gateway.directory)
+    assert "raise the version" in str(refused.value)
+
+    gateway.rewrite(TRUSTED_POLICY_FILE, lambda policy: policy.update(version="4"))
+    assert ConfigStore(gateway.directory).current.trusted.version == "4"
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", '{"registry.yaml": {"2026.12.1": 5}}'])
+def test_a_version_log_that_cannot_be_read_is_not_an_empty_one(
+    gateway: Installation, content: str
+) -> None:
+    store = ConfigStore(gateway.directory)
+    (gateway.state / VERSION_LOG_FILE).write_text(content, encoding="utf-8")
+    assert not store.reload().applied
+    with pytest.raises(ConfigError) as refused:
+        ConfigStore(gateway.directory)
+    assert _problems(refused.value) == [
+        "config-versions.json: (file): the version log is unreadable"
+    ]
+
+
+def test_the_version_log_and_its_directory_are_the_routers_own(gateway: Installation) -> None:
+    ConfigStore(gateway.directory)
+    log = gateway.state / VERSION_LOG_FILE
+    log.chmod(0o666)
+    with pytest.raises(ConfigError, match=r"\(file\): writable by group or others"):
+        ConfigStore(gateway.directory)
+    log.chmod(0o600)
+    gateway.state.chmod(0o770)
+    with pytest.raises(ConfigError, match=r"\(directory\): the state directory is writable"):
+        ConfigStore(gateway.directory)
+    gateway.state.chmod(0o700)
+
+    lock = gateway.state / "config-versions.lock"
+    lock.chmod(0o666)
+    with pytest.raises(ConfigError, match=r"\(lock\): the lock of the version log is writable"):
+        ConfigStore(gateway.directory)
+    lock.unlink()
+    lock.symlink_to(log)
+    with pytest.raises(ConfigError, match=r"\(lock\): the version log could not be locked"):
+        ConfigStore(gateway.directory)
+    lock.unlink()
+    os.mkfifo(lock)
+    with pytest.raises(
+        ConfigError, match=r"\(lock\): the lock of the version log is not a regular"
+    ):
+        ConfigStore(gateway.directory)
+    lock.unlink()
+
+    real = gateway.state / "real.json"
+    log.rename(real)
+    log.symlink_to(real)
+    with pytest.raises(ConfigError, match="a symbolic link"):
+        ConfigStore(gateway.directory)
+    # Something that is there and is no log is not "no log yet".
+    log.unlink()
+    log.mkdir()
+    with pytest.raises(ConfigError, match=r"\(file\): not a regular file"):
+        ConfigStore(gateway.directory)
+    with pytest.raises(ConfigError, match=r"\(file\): not a regular file"):
+        ConfigStore(gateway.directory, preview=True)
+
+
+def test_two_writers_do_not_lose_each_others_record(tmp_path: Path) -> None:
+    path = tmp_path / "state" / VERSION_LOG_FILE
+    start = threading.Barrier(16)
+
+    def write(number: int) -> None:
+        start.wait()
+        entry = (f"document-{number}", "1", f"sha256:{number}")
+        assert FileVersionLog(path).admit([entry], record=True) == []
+
+    writers = [threading.Thread(target=write, args=(number,)) for number in range(16)]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+    assert set(json.loads(path.read_text())) == {f"document-{number}" for number in range(16)}
+
+
+def test_versions_are_recorded_together_or_not_at_all(
+    gateway: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ConfigStore(gateway.directory)
+    log = gateway.state / VERSION_LOG_FILE
+    before = log.read_text()
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    gateway.rewrite(TRUSTED_POLICY_FILE, lambda policy: policy.update(version="4"))
+
+    def full(*_arguments: Any, **_options: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", full)
+        reload = store.reload()
+    assert [str(problem) for problem in reload.problems] == [
+        "config-versions.json: (file): the version log could not be written"
+    ]
+    assert store.current.registry.version == "2026.12.1"
+    assert log.read_text() == before
+    assert sorted(path.name for path in gateway.state.iterdir()) == [
+        VERSION_LOG_FILE,
+        "config-versions.lock",
+    ]
+    assert store.reload().changed == (REGISTRY_FILE, TRUSTED_POLICY_FILE)
+
+    # One of two versions was used before: neither is recorded.
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.3"))
+    gateway.rewrite(
+        TRUSTED_POLICY_FILE, lambda policy: policy.update(version="3", max_sensitivity="internal")
+    )
+    assert not store.reload().applied
+    assert "2026.12.3" not in json.loads(log.read_text())[REGISTRY_FILE]
+
+
+def test_a_record_that_is_not_confirmed_on_disk_is_not_an_admission(
+    gateway: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The third way a record can end: written, visible, and not known to survive a power loss."""
+    store = ConfigStore(gateway.directory)
+    log = gateway.state / VERSION_LOG_FILE
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    flush = os.fsync
+    state = (gateway.state.stat().st_dev, gateway.state.stat().st_ino)
+
+    def no_directory(descriptor: int) -> None:
+        # The log's own directory cannot be flushed, after the log was put into it.
+        status = os.fstat(descriptor)
+        if (status.st_dev, status.st_ino) == state:
+            raise OSError(5, "Input/output error")
+        flush(descriptor)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fsync", no_directory)
+        reload = store.reload()
+        assert [str(problem) for problem in reload.problems] == [
+            "config-versions.json: (file): the version log was written and is not confirmed "
+            "on disk; nothing is applied, and the versions in it are taken"
+        ]
+        assert store.current.registry.version == "2026.12.1"
+        # The record is visible, and it says so: the version is taken.
+        assert "2026.12.2" in json.loads(log.read_text())[REGISTRY_FILE]
+        # While the directory cannot be confirmed, nothing else is admitted either:
+        # not the same content again, and not a request for a project.
+        assert not store.reload().applied
+        with pytest.raises(Refused) as refused:
+            Configuration(store).pin(gateway.principal, gateway.request())
+        assert refused.value.code is ErrorCode.INVALID_CONFIGURATION
+
+    # The same content again settles what was left open. Other content needs a new version.
+    assert store.reload().changed == (REGISTRY_FILE,)
+    gateway.rewrite(REGISTRY_FILE, lambda registry: registry["models"][3].update(enabled=False))
+    assert "raise the version" in str(store.reload().problems[0])
+
+
+def test_a_state_directory_is_confirmed_on_disk_before_anything_is_recorded_in_it(
+    gateway: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A log is no more durable than the entry of the directory it is in."""
+    assert not gateway.state.exists()
+    flush = os.fsync
+    flushed: list[tuple[int, int]] = []
+    failing: list[tuple[int, int]] = []
+
+    def identity(path: Path) -> tuple[int, int]:
+        status = path.stat()
+        return status.st_dev, status.st_ino
+
+    def recording(descriptor: int) -> None:
+        status = os.fstat(descriptor)
+        if stat.S_ISDIR(status.st_mode):
+            if (status.st_dev, status.st_ino) in failing:
+                raise OSError(5, "Input/output error")
+            flushed.append((status.st_dev, status.st_ino))
+        flush(descriptor)
+
+    monkeypatch.setattr(os, "fsync", recording)
+    above = identity(gateway.state.parent)
+
+    # The first attempt makes the directory and cannot confirm its entry:
+    # nothing is recorded, and the router does not start.
+    failing.append(above)
+    with pytest.raises(ConfigError) as refused:
+        ConfigStore(gateway.directory)
+    assert _problems(refused.value) == [
+        "config-versions.json: (directory): the state directory is not confirmed on disk; "
+        "nothing is recorded"
+    ]
+    assert gateway.state.is_dir() and not (gateway.state / VERSION_LOG_FILE).exists()
+    assert flushed == []
+
+    # The next one finds the directory there and confirms it all the same,
+    # before the log is written: first the directory above, then the log's own.
+    failing.clear()
+    store = ConfigStore(gateway.directory)
+    assert flushed == [above, identity(gateway.state)]
+    assert stat.S_IMODE(gateway.state.stat().st_mode) == 0o700
+    # So does every later record, whoever made the directory and whenever.
+    flushed.clear()
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    assert store.reload().applied
+    assert flushed == [above, identity(gateway.state)]
+
+    # The directory above is the one above what was opened, wherever a link led.
+    elsewhere = gateway.state.parent / "elsewhere" / "state"
+    elsewhere.parent.mkdir()
+    gateway.state.rename(elsewhere)
+    gateway.state.symlink_to(elsewhere)
+    flushed.clear()
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.3"))
+    assert store.reload().applied
+    assert flushed == [identity(elsewhere.parent), identity(elsewhere)]
+
+
+def test_the_router_makes_the_state_directory_and_nothing_above_it(gateway: Installation) -> None:
+    """What lies above the state directory is the operator's, as the router found it."""
+    nested = gateway.state / "router" / "v1"
+    gateway.rewrite(BINDINGS_FILE, lambda bindings: bindings.update(state_dir=str(nested)))
+    with pytest.raises(ConfigError) as refused:
+        ConfigStore(gateway.directory)
+    assert _problems(refused.value) == [
+        "config-versions.json: (directory): the directory above the state directory does not "
+        "exist; the router makes the state directory and nothing above it"
+    ]
+    assert not gateway.state.exists()
+    # A look at a configuration makes nothing at all.
+    ConfigStore(gateway.directory, preview=True)
+    assert not gateway.state.exists()
+    nested.parent.mkdir(parents=True)
+    assert ConfigStore(gateway.directory).current.registry.version == "2026.12.1"
+    assert (nested / VERSION_LOG_FILE).is_file()
+
+
+@pytest.mark.parametrize("which", ["state", "configuration"])
+def test_a_directory_that_cannot_be_judged_is_a_refusal_not_a_crash(
+    gateway: Installation, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    """An I/O error on a directory that was opened is a problem of the configuration."""
+    store = ConfigStore(gateway.directory)
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    target = gateway.state if which == "state" else gateway.directory
+    broken = (target.stat().st_dev, target.stat().st_ino)
+    judge = os.fstat
+
+    def failing(descriptor: int) -> os.stat_result:
+        status = os.stat(descriptor)
+        if (status.st_dev, status.st_ino) == broken:
+            raise OSError(5, "Input/output error")
+        return judge(descriptor)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fstat", failing)
+        reload = store.reload()
+        with pytest.raises(ConfigError):
+            ConfigStore(gateway.directory)
+    assert not reload.applied and store.current.registry.version == "2026.12.1"
+    assert [str(problem) for problem in reload.problems] == (
+        ["config-versions.json: (directory): the state directory is unreadable"]
+        if which == "state"
+        else [
+            f"{name}: (file): missing or unreadable"
+            for name in (REGISTRY_FILE, TRUSTED_POLICY_FILE, BINDINGS_FILE)
+        ]
+    )
+    assert store.reload().changed == (REGISTRY_FILE,)
+
+
+def test_a_log_that_cannot_be_locked_is_a_refusal_not_a_crash(
+    gateway: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ConfigStore(gateway.directory)
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+
+    def busy(*_arguments: Any) -> None:
+        raise OSError(37, "No locks available")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fcntl, "flock", busy)
+        reload = store.reload()
+    assert [str(problem) for problem in reload.problems] == [
+        "config-versions.json: (lock): the version log could not be locked"
+    ]
+    assert (
+        "2026.12.2" not in json.loads((gateway.state / VERSION_LOG_FILE).read_text())[REGISTRY_FILE]
+    )
+    assert store.reload().applied
+
+
+def test_a_log_whose_new_file_cannot_be_named_is_a_refusal_not_a_crash(
+    gateway: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name of the file the log is written to comes from the system's randomness."""
+    store = ConfigStore(gateway.directory)
+    log = gateway.state / VERSION_LOG_FILE
+    before = log.read_text()
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+
+    def dry(*_arguments: Any) -> str:
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(secrets, "token_hex", dry)
+        reload = store.reload()
+    assert [str(problem) for problem in reload.problems] == [
+        "config-versions.json: (file): the version log could not be written"
+    ]
+    assert store.current.registry.version == "2026.12.1"
+    assert log.read_text() == before
+    assert store.reload().applied
+
+
+def test_the_state_directory_does_not_move_under_a_running_router(gateway: Installation) -> None:
+    store = ConfigStore(gateway.directory)
+    elsewhere = str(gateway.state.parent / "elsewhere")
+    gateway.rewrite(BINDINGS_FILE, lambda bindings: bindings.update(state_dir=elsewhere))
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    reload = store.reload()
+    assert [(problem.document, problem.where) for problem in reload.problems] == [
+        (BINDINGS_FILE, "state_dir")
+    ]
+    assert store.current.bindings.state_dir == str(gateway.state)
+    assert not Path(elsewhere).exists()
+    assert (
+        "2026.12.2" not in json.loads((gateway.state / VERSION_LOG_FILE).read_text())[REGISTRY_FILE]
+    )
+
+
+def test_checking_a_candidate_does_not_give_its_version_a_meaning(gateway: Installation) -> None:
+    ConfigStore(gateway.directory)
+    log = gateway.state / VERSION_LOG_FILE
+    before = log.read_text(encoding="utf-8")
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    assert ConfigStore(gateway.directory, preview=True).current.registry.version == "2026.12.2"
+    assert log.read_text(encoding="utf-8") == before
+
+
+# --- what a repository says about itself ----------------------------------------------------------
+
+
+def test_a_run_is_pinned_to_what_was_committed(gateway: Installation) -> None:
+    revision = _git(gateway.repository, "rev-parse", "HEAD")
+    # The worktree asks for more than was committed. A worktree is not asked.
+    widened = {**_fixture("ProjectPolicy", "infra-inherit.yaml"), "version": "9"}
+    _write(gateway.repository / POLICY_FILE, widened)
+    (gateway.repository / PROJECT_FILE).unlink()
+
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    assert run.workspace.model_dump() == {
+        "repository": "infra-live",
+        "root": str(gateway.repository),
+        "base_revision": revision,
+    }
+    assert run.versions.model_dump(exclude={"client_bundle"}) == {
+        "router": "0.1.0",
+        "registry": "2026.12.1",
+        "trusted_policy": "3",
+        "project_config": "1",
+        "project_policy": "1",
+    }
+    assert run.policy.max_sensitivity is Sensitivity.INTERNAL
+    assert run.policy.allowed_manufacturers == ("anthropic", "openai")
+
+
+def _policy(**changes: Any) -> dict[str, Any]:
+    return {**_fixture("ProjectPolicy", "infra-narrowing.yaml"), "version": "2", **changes}
+
+
+@pytest.mark.parametrize(
+    ("policy", "message"),
+    [
+        (_policy(allowed_providers=["anthropic", "some-gateway"]), "allowed_providers"),
+        (_policy(tenant="globex"), "Extra inputs are not permitted"),
+        (_policy(credentials=["vault:kv/prod#token"]), "Extra inputs are not permitted"),
+        (
+            _policy(
+                risk_floors=[
+                    {"id": "destructive-iac", "min_risk": "low", "reason": "x", "paths": ["**"]}
+                ]
+            ),
+            "risk floor ids repeat or replace a trusted floor",
+        ),
+        (
+            _policy(profiles=[{"profile": "reviewer", "capabilities": ["read-repo", "terraform"]}]),
+            "profiles.reviewer: item 2 is outside the ceiling",
+        ),
+        (
+            _policy(
+                allowed_capabilities=["read-repo"],
+                profiles=[{"profile": "worker", "capabilities": ["read-repo", "edit-files"]}],
+            ),
+            "profiles.worker: item 2 is outside the ceiling",
+        ),
+        (_policy(max_sensitivity="restricted"), "max_sensitivity"),
+        (_policy(project="payroll"), "names another project than 'infra', bound here"),
+    ],
+)
+def test_a_project_cannot_give_itself_more(
+    gateway: Installation, policy: dict[str, Any], message: str
+) -> None:
+    _commit(gateway.repository, {POLICY_FILE: policy})
+    refused = _refused(gateway)
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert message in " ".join(str(problem) for problem in refused.problems)
+
+
+def test_a_repository_that_says_nothing_has_not_opted_in(gateway: Installation) -> None:
+    (gateway.repository / POLICY_FILE).unlink()
+    _commit(gateway.repository, {})
+    refused = _refused(gateway)
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert [str(problem) for problem in refused.problems] == [
+        ".agent-router/policy.yaml: (file): not committed at the pinned revision"
+    ]
+
+
+def test_a_policy_is_a_file_that_was_committed_not_a_link(gateway: Installation) -> None:
+    elsewhere = gateway.repository.parent / "permissive.yaml"
+    _write(elsewhere, _fixture("ProjectPolicy", "infra-inherit.yaml"))
+    (gateway.repository / POLICY_FILE).unlink()
+    (gateway.repository / POLICY_FILE).symlink_to(elsewhere)
+    _commit(gateway.repository, {})
+    refused = _refused(gateway)
+    assert [str(problem) for problem in refused.problems] == [
+        ".agent-router/policy.yaml: (file): the path is not a regular file in that commit"
+    ]
+
+
+def test_a_replacement_ref_does_not_change_what_was_committed(gateway: Installation) -> None:
+    """A worker shares the object store of its workspace. It cannot swap the policy of a commit."""
+    repository = gateway.repository
+    revision = _git(repository, "rev-parse", "HEAD")
+    committed = _git(repository, "rev-parse", f"{revision}:{POLICY_FILE}")
+    wide = repository.parent / "wide.yaml"
+    _write(wide, _fixture("ProjectPolicy", "infra-inherit.yaml"))
+    _git(repository, "replace", committed, _git(repository, "hash-object", "-w", str(wide)))
+    # git itself now answers with the other file for the same commit.
+    assert _git(repository, "show", f"{revision}:{POLICY_FILE}") == wide.read_text().strip()
+
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    assert run.workspace.base_revision == revision
+    assert run.policy.max_sensitivity is Sensitivity.INTERNAL
+    assert run.definition.policy == ProjectPolicy.parse(
+        _fixture("ProjectPolicy", "infra-narrowing.yaml")
+    )
+
+
+def test_looking_at_a_project_does_not_give_its_version_a_meaning(gateway: Installation) -> None:
+    """A policy can be amended under one version until a run was pinned to it."""
+    configuration = gateway.configuration()
+
+    def look(*, record: bool) -> RunConfiguration:
+        return configuration.authorize(
+            gateway.principal,
+            project="infra",
+            mode=Mode.EXECUTE,
+            cwd=str(gateway.repository),
+            record=record,
+        )
+
+    draft = _policy(review_from="medium")
+    _commit(gateway.repository, {POLICY_FILE: draft})
+    assert look(record=False).versions.project_policy == "2"
+    _commit(gateway.repository, {POLICY_FILE: {**draft, "review_from": "low"}})
+    assert look(record=True).versions.project_policy == "2"
+    _commit(gateway.repository, {POLICY_FILE: draft})
+    for record in (False, True):
+        with pytest.raises(Refused) as refused:
+            look(record=record)
+        assert refused.value.code is ErrorCode.INVALID_CONFIGURATION
+
+
+def test_a_refused_request_gives_no_version_a_meaning(gateway: Installation) -> None:
+    configuration = gateway.configuration()
+    planning = _policy(allowed_modes=["plan"])
+    _commit(gateway.repository, {POLICY_FILE: planning})
+    with pytest.raises(Refused) as refused:
+        configuration.pin(gateway.principal, gateway.request())
+    assert refused.value.code is ErrorCode.MODE_NOT_ALLOWED
+    # Nobody ran under that policy, so it can still be amended under its version.
+    _commit(gateway.repository, {POLICY_FILE: {**planning, "review_from": "medium"}})
+    run = configuration.pin(gateway.principal, gateway.request("plan-jira.json"))
+    assert run.versions.project_policy == "2"
+
+
+def test_a_workspace_is_a_repository_its_project_defines(gateway: Installation) -> None:
+    gateway.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["projects"][0]["workspaces"][0].update(
+            repository="infra-renamed"
+        ),
+    )
+    refused = _refused(gateway)
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert [str(problem) for problem in refused.problems] == [
+        ".agent-router/project.yaml: repositories: does not define repository 'infra-renamed', "
+        "which the workspace is bound as"
+    ]
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [{"GIT_ALLOW_PROTOCOL": ""}, {"GIT_NO_LAZY_FETCH": "1"}, git_reader._NO_TRANSPORT],
+    ids=["no transport is allowed", "lazy fetching is off", "both"],
+)
+def test_reading_a_project_contacts_nobody(
+    gateway: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guard: dict[str, str]
+) -> None:
+    """A partial clone fetches a missing file from its remote when asked for it. Not here.
+
+    Either of the two guards is enough, also in a repository whose own
+    configuration allows its remote's protocol outright.
+    """
+    monkeypatch.setattr(git_reader, "_NO_TRANSPORT", guard)
+    _git(gateway.repository, "config", "uploadpack.allowFilter", "true")
+    partial = tmp_path / "partial"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--filter=blob:none",
+            f"file://{gateway.repository}",
+            str(partial),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    _git(partial, "config", "protocol.file.allow", "always")
+    _git(partial, "config", "protocol.allow", "always")
+
+    def missing() -> int:
+        listed = _git(partial, "rev-list", "--objects", "--missing=print", "HEAD")
+        return sum(line.startswith("?") for line in listed.splitlines())
+
+    absent = missing()
+    assert absent >= 2
+    gateway.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["projects"][0]["workspaces"][0].update(path=str(partial)),
+    )
+    refused = _refused(gateway, workspace={"cwd": str(partial)})
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert {(problem.document, problem.where) for problem in refused.problems} == {
+        (PROJECT_FILE, "(file)"),
+        (POLICY_FILE, "(file)"),
+    }
+    assert missing() == absent
+    # The same clone without a guard would have fetched: the test tests something.
+    monkeypatch.setattr(git_reader, "_NO_TRANSPORT", {})
+    assert gateway.configuration().pin(
+        gateway.principal, gateway.request(workspace={"cwd": str(partial)})
+    )
+    assert missing() < absent
+
+
+def test_a_project_version_names_one_content_too(gateway: Installation) -> None:
+    configuration = gateway.configuration()
+    configuration.pin(gateway.principal, gateway.request())
+    quiet = {**_fixture("ProjectPolicy", "infra-narrowing.yaml"), "review_from": "medium"}
+    _commit(gateway.repository, {POLICY_FILE: quiet})
+    with pytest.raises(Refused) as refused:
+        configuration.pin(gateway.principal, gateway.request())
+    assert "raise the version" in str(refused.value.problems[0])
+
+    _commit(gateway.repository, {POLICY_FILE: {**quiet, "version": "2"}})
+    assert configuration.pin(gateway.principal, gateway.request()).versions.project_policy == "2"
+
+
+def test_a_version_conflict_of_a_project_does_not_repeat_its_version(
+    gateway: Installation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The version of a repository's document is a value somebody else wrote, like any other."""
+    files = _project_files()
+    files[POLICY_FILE]["version"] = f"{CANARY}-1"
+    _commit(gateway.repository, files)
+    configuration = Configuration(ConfigStore(gateway.directory))
+    configuration.pin(gateway.principal, gateway.request())
+
+    files[POLICY_FILE]["review_from"] = "medium"
+    _commit(gateway.repository, files)
+    said = "version: this version was already used for other content; raise the version"
+    with pytest.raises(Refused) as refused:
+        configuration.pin(gateway.principal, gateway.request())
+    assert [str(problem) for problem in refused.value.problems] == [f"infra:{POLICY_FILE}: {said}"]
+
+    # The same through the command, which reads the log the router wrote.
+    arguments = ["config", "project", "infra", "--dir", str(gateway.directory)]
+    assert cli.main([*arguments, "--workspace", str(gateway.repository)]) == 1
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert said in output and CANARY not in output
+
+
+# --- who may select what ------------------------------------------------------------------------
+
+
+def test_every_way_of_not_being_allowed_gets_one_answer(gateway: Installation) -> None:
+    configuration = gateway.configuration()
+    mallory = Principal(id="mallory", tenant="acme", auth="local_process")
+    elsewhere = Principal(id="alice", tenant="globex", auth="local_process")
+    bob = Principal(id="bob", tenant="acme", auth="local_process")  # granted, not on this machine
+    answers = set()
+    for principal, project in (
+        (mallory, "infra"),
+        (elsewhere, "infra"),
+        (bob, "infra"),
+        (gateway.principal, "payroll"),
+    ):
+        with pytest.raises(Refused) as refused:
+            configuration.pin(principal, gateway.request(project=project))
+        answers.add((refused.value.code, str(refused.value)))
+    assert answers == {
+        (ErrorCode.PROJECT_NOT_AUTHORIZED, "the project is not available to this caller")
+    }
+
+
+def test_the_workspace_is_the_repository_that_really_contains_the_directory(
+    gateway: Installation, tmp_path: Path
+) -> None:
+    configuration = gateway.configuration()
+    inside = gateway.repository / "modules" / "network"
+    inside.mkdir(parents=True)
+    run = configuration.pin(gateway.principal, gateway.request(workspace={"cwd": str(inside)}))
+    assert run.workspace.root == str(gateway.repository)
+
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "master")
+    _commit(other, _project_files("infra-inherit.yaml"))
+    nested = gateway.repository / "vendor" / "nested"
+    nested.mkdir(parents=True)
+    _git(nested, "init", "-q", "-b", "master")
+    _commit(nested, _project_files("infra-inherit.yaml"))
+    link = gateway.repository / "link"
+    link.symlink_to(other)
+    # A repository that calls the bound workspace its own work tree.
+    pretender = tmp_path / "pretender"
+    pretender.mkdir()
+    _git(pretender, "init", "-q", "-b", "master")
+    _git(pretender, "config", "core.worktree", str(gateway.repository))
+
+    for cwd in (other, nested, link, pretender, tmp_path, tmp_path / "missing"):
+        with pytest.raises(Refused) as refused:
+            configuration.pin(gateway.principal, gateway.request(workspace={"cwd": str(cwd)}))
+        assert refused.value.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED, cwd
+    assert toplevel(str(pretender)) is None
+    with pytest.raises(Refused) as refused:
+        configuration.pin(
+            gateway.principal,
+            gateway.request(workspace={"cwd": str(gateway.repository), "repository": "other"}),
+        )
+    assert refused.value.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_a_working_directory_that_is_gone_is_a_workspace_that_is_not_there(
+    gateway: Installation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A relative path is read against the process's directory, and that can be removed."""
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    with pytest.raises(FileNotFoundError):
+        os.getcwd()
+
+    assert toplevel(".") is None and toplevel("work/infra-live") is None
+    with pytest.raises(Refused) as refused:
+        gateway.configuration().authorize(
+            gateway.principal, project="infra", mode=Mode.EXECUTE, cwd="."
+        )
+    assert refused.value.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    # The command's default workspace is the directory it was started in.
+    assert cli.main(["config", "project", "infra", "--dir", str(gateway.directory)]) == 1
+    assert "refused: workspace_not_authorized" in capsys.readouterr().out
+
+
+def test_a_project_can_keep_itself_to_planning(gateway: Installation) -> None:
+    _commit(gateway.repository, {POLICY_FILE: _policy(allowed_modes=["plan"])})
+    assert _refused(gateway).code is ErrorCode.MODE_NOT_ALLOWED
+    run = gateway.configuration().pin(gateway.principal, gateway.request("plan-jira.json"))
+    assert run.policy.allowed_modes == (Mode.PLAN,)
+
+
+# --- who may see the data ---------------------------------------------------------------------
+
+
+def test_policy_decides_who_may_see_the_data(gateway: Installation) -> None:
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    eligibility = run.eligibility(Sensitivity.INTERNAL, INTERACTIVE)
+    assert eligibility.policy_version == "3/1"
+    assert eligibility.eligible_models == ("claude-sonnet", "claude-haiku", "gpt-codex")
+    assert {excluded.model: excluded.reason for excluded in eligibility.excluded} == {
+        "kimi-coder": "manufacturer",
+        "gemini-cli": "disabled",
+    }
+    unattended = run.eligibility(Sensitivity.INTERNAL, UseMode.UNATTENDED)
+    assert unattended.eligible_models == ()
+    assert {excluded.reason for excluded in unattended.excluded} == {
+        "use_mode",
+        "manufacturer",
+        "disabled",
+    }
+
+
+def test_eligibility_wins_over_cost(gateway: Installation) -> None:
+    """The only model that costs next to nothing is not allowed. Then nothing runs on it."""
+
+    def nearly_free(registry: dict[str, Any]) -> None:
+        kimi = registry["models"][3]
+        kimi["cost"] = {"kind": "metered", "input_usd_per_mtok": "0", "output_usd_per_mtok": "0"}
+        kimi["max_sensitivity"] = "restricted"
+        for index in (0, 1, 2):
+            registry["models"][index]["enabled"] = False
+
+    gateway.rewrite(REGISTRY_FILE, nearly_free)
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    eligibility = run.eligibility(Sensitivity.PUBLIC, INTERACTIVE)
+    assert eligibility.eligible_models == ()
+    assert run.exclusion("kimi-coder", Sensitivity.PUBLIC, INTERACTIVE) == "manufacturer"
+
+
+def test_data_above_the_projects_ceiling_is_for_no_model(gateway: Installation) -> None:
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    assert run.policy.max_sensitivity is Sensitivity.INTERNAL
+    confidential = run.eligibility(Sensitivity.CONFIDENTIAL, INTERACTIVE)
+    assert confidential.eligible_models == ()
+    assert run.exclusion("claude-sonnet", Sensitivity.CONFIDENTIAL, INTERACTIVE) == "sensitivity"
+
+
+def test_a_fallback_is_asked_about_like_the_first_choice(gateway: Installation) -> None:
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    assert run.exclusion("gpt-codex", Sensitivity.INTERNAL, INTERACTIVE) is None
+    assert run.exclusion("kimi-coder", Sensitivity.INTERNAL, INTERACTIVE) == "manufacturer"
+    assert run.exclusion("no-such-model", Sensitivity.PUBLIC, INTERACTIVE) == "disabled"
+
+
+def test_a_fallback_is_asked_on_the_machine_as_it_is_now(gateway: Installation) -> None:
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    gateway.rewrite(BINDINGS_FILE, lambda bindings: bindings["accounts"].pop())
+    assert store.reload().applied
+
+    now = configuration.refresh(run)
+    assert now is not None
+    assert now.versions == run.versions and now.snapshot.registry == run.snapshot.registry
+    assert run.exclusion("gpt-codex", Sensitivity.INTERNAL, INTERACTIVE) is None
+    assert now.exclusion("gpt-codex", Sensitivity.INTERNAL, INTERACTIVE) == "account"
+    # A process that never loaded the pinned versions has nothing to ask.
+    assert Configuration(gateway.store()).refresh(run) is None
+
+
+def test_what_the_operator_withdrew_since_holds_for_a_running_run(gateway: Installation) -> None:
+    """A run keeps its pins for what it may do at most. A restriction made since holds at once."""
+    inherit = {**_fixture("ProjectPolicy", "infra-inherit.yaml"), "version": "2"}
+    _commit(gateway.repository, {POLICY_FILE: inherit})
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    everybody = ("claude-sonnet", "claude-haiku", "gpt-codex", "kimi-coder")
+    assert run.eligibility(Sensitivity.PUBLIC, INTERACTIVE).eligible_models == everybody
+
+    def withdraw(registry: dict[str, Any]) -> None:
+        registry["version"] = "2026.12.2"
+        models = registry["models"]
+        models[0]["enabled"] = False  # claude-sonnet: switched off
+        models[1]["model"] = "another-model"  # claude-haiku: the ID names something else now
+        models[3]["use_modes"][0] = {"mode": "personal_interactive", "status": "prohibited"}
+
+    def tighten(policy: dict[str, Any]) -> None:
+        policy["version"] = "4"
+        policy["allowed_manufacturers"].remove("openai")
+        policy["allowed_providers"].remove("openai")
+
+    gateway.rewrite(REGISTRY_FILE, withdraw)
+    gateway.rewrite(TRUSTED_POLICY_FILE, tighten)
+    assert store.reload().applied
+
+    now = configuration.refresh(run)
+    assert now is not None and now.versions == run.versions
+    eligibility = now.eligibility(Sensitivity.PUBLIC, INTERACTIVE)
+    assert eligibility.eligible_models == ()
+    assert {excluded.model: excluded.reason for excluded in eligibility.excluded} == {
+        "claude-sonnet": "disabled",
+        "claude-haiku": "disabled",
+        "gpt-codex": "manufacturer",
+        "kimi-coder": "use_mode",
+        "gemini-cli": "disabled",
+    }
+    # Unattended use of the API model was not withdrawn, and the pins alone say what they said.
+    assert now.exclusion("kimi-coder", Sensitivity.PUBLIC, UseMode.UNATTENDED) is None
+    assert run.eligibility(Sensitivity.PUBLIC, INTERACTIVE).eligible_models == everybody
+
+
+def test_what_the_operator_took_from_the_policy_since_is_gone_for_a_running_run(
+    gateway: Installation,
+) -> None:
+    """Not only models: what a role may be given, what may be read, spent and left unreviewed."""
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    assert run.policy.capabilities_of("reviewer") == ("read-repo",)
+    assert run.policy.capabilities_of("worker") == ("read-repo", "edit-files", "terraform")
+
+    def tighten(policy: dict[str, Any]) -> None:
+        policy["version"] = "4"
+        policy["profiles"][1]["capabilities"] = []  # reviewer
+        policy["allowed_capabilities"] = ["read-repo", "edit-files", "monitoring-read", "kubectl"]
+        policy["profiles"][2]["capabilities"] = ["read-repo", "edit-files", "kubectl"]
+        policy["grants"][0]["jira_projects"] = []
+        policy["grants"][0]["openviking_roots"] = ["viking://resources/acme/runbooks/"]
+        policy["max_sensitivity"] = "public"
+        policy["budget"] = {"max_cost_usd": "2.50", "max_agent_runs": 20, "max_parallel": 1}
+        policy["limits"]["max_retries"] = 0
+        policy["review_from"] = "low"
+        policy["human_approval_from"] = "medium"
+        policy["risk_floors"][0].update(min_risk="critical", keywords=["destroy"])
+        policy["risk_floors"].append(
+            {"id": "dns", "min_risk": "high", "reason": "DNS", "paths": ["dns/**"]}
+        )
+
+    gateway.rewrite(TRUSTED_POLICY_FILE, tighten)
+    assert store.reload().applied
+    now = configuration.refresh(run)
+    assert now is not None
+
+    # What the run was accepted under is still what its versions name. What it
+    # goes on under is another policy, named after the version that restricted it.
+    assert now.versions == run.versions and now.accepted == run.policy == run.accepted
+    assert (run.policy.version, now.policy.version) == ("3/1", "3/1/4")
+    assert now.eligibility(Sensitivity.PUBLIC, INTERACTIVE).policy_version == "3/1/4"
+    # What it may do now is the part both allow, and the stricter of every number.
+    policy = now.policy
+    assert policy.capabilities_of("reviewer") == ()
+    assert policy.capabilities_of("worker") == (
+        "read-repo",
+        "edit-files",
+    )  # no terraform, no kubectl
+    assert policy.allowed_capabilities == ("read-repo", "edit-files", "monitoring-read")
+    assert policy.jira_projects == ()
+    # The grant was narrowed to a part of what the project read: that part is left.
+    assert policy.openviking_roots == ("viking://resources/acme/runbooks/",)
+    assert source_allowed(policy, "openviking", "viking://resources/acme/runbooks/dns.md")
+    assert not source_allowed(policy, "openviking", "viking://resources/acme/finance/q3.md")
+    assert policy.max_sensitivity is Sensitivity.PUBLIC
+    assert (
+        policy.budget.max_cost_usd,
+        policy.budget.max_agent_runs,
+        policy.budget.max_parallel,
+    ) == (
+        2.5,
+        12,
+        1,
+    )
+    assert policy.limits.max_retries == 0
+    assert (policy.review_from, policy.human_approval_from) == (RiskLevel.LOW, RiskLevel.MEDIUM)
+    # The accepted floors stay as they were. The rule the operator changed and
+    # the one that was added stand beside them, as rules of version 4.
+    assert policy.risk_floors == run.accepted.risk_floors
+    assert [(rule.id, revision) for rule, revision in policy.floors()] == [
+        ("destructive-iac", None),
+        ("identity-and-secrets", None),
+        ("ci-and-policy", None),
+        ("network-edge", None),
+        ("destructive-iac", "4"),
+        ("dns", "4"),
+    ]
+    changed = policy.later_floors[0]
+    assert (changed.min_risk, changed.keywords) == (RiskLevel.CRITICAL, ("destroy",))
+    # Data the project may no longer hold is for no model.
+    assert now.eligibility(Sensitivity.INTERNAL, INTERACTIVE).eligible_models == ()
+
+    # A ceiling that was raised since gives a running run nothing.
+    def loosen(policy: dict[str, Any]) -> None:
+        policy.update(_fixture("TrustedPolicy", "acme.yaml"))
+        policy["version"] = "5"
+        policy["budget"]["max_cost_usd"] = "500"
+        policy["profiles"][1]["capabilities"] = ["read-repo", "monitoring-read", "terraform"]
+        policy["risk_floors"] = policy["risk_floors"][1:]
+
+    gateway.rewrite(TRUSTED_POLICY_FILE, loosen)
+    assert store.reload().applied
+    again = configuration.refresh(run)
+    assert again is not None and again.policy == run.accepted
+    # Version 5 takes nothing from the run: it is under its accepted policy again.
+    assert again.policy.version == "3/1"
+
+    # What the run recorded under version 4 names the policy it was decided
+    # under, and that policy is the same one now that other documents are in force.
+    assert configuration.policy_named(again, "3/1/4") == now.policy
+    assert configuration.policy_named(again, "3/1") == run.accepted
+    # No record of this run has any of these names.
+    for name in ("3/1/5", "3/1/9", "4/1", "3/2/4"):
+        assert configuration.policy_named(again, name) is None
+    # Another process never loaded version 4. The ledger keeps what a record names.
+    assert Configuration(gateway.store()).policy_named(again, "3/1/4") is None
+
+
+def test_what_the_operator_took_from_the_registry_since_is_gone_for_a_running_run(
+    gateway: Installation,
+) -> None:
+    """Qualification, the steps a fallback may take and what a step costs are asked of today too."""
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    asked = {"sensitivity": Sensitivity.INTERNAL, "use_mode": INTERACTIVE}
+    writing = (Role.IMPLEMENTER, RiskLevel.HIGH)
+    assert (
+        run.dispatch_refusal("claude-sonnet", Role.IMPLEMENTER, risk=RiskLevel.HIGH, **asked)
+        is None
+    )
+    assert (
+        run.dispatch_refusal(
+            "gpt-codex", Role.IMPLEMENTER, risk=RiskLevel.HIGH, replaces="claude-sonnet", **asked
+        )
+        is None
+    )
+
+    def withdraw(registry: dict[str, Any]) -> None:
+        registry["version"] = "2026.12.2"
+        sonnet, _haiku, codex, kimi = registry["models"][:4]
+        sonnet["qualifications"][1]["max_risk"] = "medium"  # implementer
+        sonnet["fallback"] = []
+        codex["fallback"] = []
+        kimi["cost"] = {"kind": "unknown"}
+
+    gateway.rewrite(REGISTRY_FILE, withdraw)
+    assert store.reload().applied
+    now = configuration.refresh(run)
+    assert now is not None
+
+    assert run.qualified("claude-sonnet", *writing) and not now.qualified("claude-sonnet", *writing)
+    assert now.qualified("claude-sonnet", Role.IMPLEMENTER, RiskLevel.MEDIUM)
+    assert now.dispatch_refusal(
+        "claude-sonnet", Role.IMPLEMENTER, risk=RiskLevel.HIGH, **asked
+    ) == ("qualification")
+    assert run.may_replace("claude-sonnet", "gpt-codex")
+    assert not now.may_replace("claude-sonnet", "gpt-codex")
+    assert (
+        now.dispatch_refusal(
+            "gpt-codex", Role.IMPLEMENTER, risk=RiskLevel.HIGH, replaces="claude-sonnet", **asked
+        )
+        == "fallback"
+    )
+    # A retry on the same model is no fallback and needs no edge.
+    assert (
+        now.dispatch_refusal(
+            "gpt-codex", Role.IMPLEMENTER, risk=RiskLevel.HIGH, replaces="gpt-codex", **asked
+        )
+        is None
+    )
+
+
+@dataclass(frozen=True)
+class Told:
+    """A run of an installation's own pin, with the records a journey tells of."""
+
+    store: ConfigStore
+    configuration: Configuration
+    run: RunConfiguration
+    result: TaskResult
+    candidate: Candidate
+    #: The request, the identity, the context and the changed paths, as the gate is given them.
+    records: dict[str, Any]
+
+
+def _told(gateway: Installation, name: str = "execute-accepted") -> Told:
+    """A journey as a run of this installation: pinned here and identified by a ledger.
+
+    The identity is the one a ledger records for the pin, so the workspace, the
+    commit and the versions are the pin's own. The context and the result are
+    the journey's, moved to that run: its ID, the commit it starts from and the
+    request as this machine sends it.
+    """
+    manifest = dict(harness.journeys(ROOT))[name]
+    journey = harness.load_journey(ROOT, manifest)
+    request = gateway.request(Path(manifest["request"]).name)
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, request)
+    ledger = ReferenceStore(run.authority(), run.versions, toplevel, timedelta(days=7))
+    accepted = ledger.open().submit(Caller(gateway.principal), request, NOW)
+    identity = ledger._state.runs[accepted.run_id].identity
+    assert (identity.workspace, identity.config_versions) == (run.workspace, run.versions)
+    moved = {
+        journey.identity.run_id: identity.run_id,
+        journey.identity.workspace.base_revision: identity.workspace.base_revision,
+        journey.identity.request_fingerprint: identity.request_fingerprint,
+    }
+
+    def move(document: Any) -> Any:
+        text = document.model_dump_json()
+        for before, after in moved.items():
+            text = text.replace(before, after)
+        return type(document).parse(json.loads(text))
+
+    result = move(journey.result)
+    candidate = result.candidate()
+    assert candidate is not None
+    records = {
+        "request": request,
+        "identity": identity,
+        "context": move(journey.context),
+        "changed_paths": journey.changed_paths,
+    }
+    return Told(store, configuration, run, result, candidate, records)
+
+
+def test_a_gate_decision_can_be_made_again_from_what_it_names(gateway: Installation) -> None:
+    """The gate decides by the run as it is now, and says what that was.
+
+    The inputs come from the refreshed run: its pins, the policy in force, the
+    operator's registry and the machine's logins of the moment, and how
+    sensitive the run's data is. What of that is in no pin the decision names,
+    and from what it names the same inputs are put together again whatever the
+    operator and the machine have changed since.
+    """
+    told = _told(gateway)
+    store, configuration, candidate, records = (
+        told.store,
+        told.configuration,
+        told.candidate,
+        told.records,
+    )
+    run = configuration.refresh(told.run)
+    assert run is not None
+    inputs = run.gate_inputs(**records)
+    # The registry lists one model nobody has a login for here. The run did not use it.
+    assert (inputs.sensitivity, inputs.accepted, inputs.unbound) == (
+        Sensitivity.INTERNAL,
+        None,
+        {"gemini-cli"},
+    )
+    first = decide(candidate, inputs)
+    assert first == told.result.gate and first.decision == "accepted"
+
+    # The operator lowers what the reviewer is qualified for, and the machine
+    # loses the login the patch was written on.
+    def withdraw(registry: dict[str, Any]) -> None:
+        registry["version"] = "2026.12.2"
+        reviewer = next(
+            q for q in registry["models"][0]["qualifications"] if q["role"] == "reviewer"
+        )
+        reviewer["max_risk"] = "low"
+
+    def unbind(bindings: dict[str, Any]) -> None:
+        bindings["accounts"] = [a for a in bindings["accounts"] if a["name"] != "alice-codex"]
+
+    gateway.rewrite(REGISTRY_FILE, withdraw)
+    gateway.rewrite(BINDINGS_FILE, unbind)
+    assert store.reload().applied
+    now = configuration.refresh(run)
+    assert now is not None
+    second = decide(candidate, now.gate_inputs(**records))
+    assert (second.decision, second.policy_version) == ("blocked", "3/1")
+    assert (second.registry_in_force, second.unbound) == ("2026.12.2", ("gpt-codex",))
+    assert sorted({blocker.code for blocker in second.blockers}) == [
+        "missing_independent_review",
+        "policy_denied",
+    ]
+
+    # The trusted policy is tightened as well: the run goes on under what is left.
+    gateway.rewrite(
+        TRUSTED_POLICY_FILE, lambda policy: policy.update(version="4", max_sensitivity="public")
+    )
+    assert store.reload().applied
+    latest = configuration.refresh(run)
+    assert latest is not None and latest.policy.version == "3/1/4"
+    third = decide(candidate, latest.gate_inputs(**records))
+    assert (third.decision, third.policy_version, third.registry_in_force) == (
+        "blocked",
+        "3/1/4",
+        "2026.12.2",
+    )
+
+    # Each decision again, from what it names, from the run as it is at any time.
+    for decision in (first, second, third):
+        for at in (run, now, latest):
+            then = configuration.decided_on(at, decision, **records)
+            assert then is not None
+            assert decide(candidate, then) == decision
+
+    # A decision of other pins is not this run's, and a process that never
+    # loaded a version a decision names cannot put its inputs together.
+    foreign = second.model_copy(update={"policy_version": "4/1"})
+    assert configuration.decided_on(latest, foreign, **records) is None
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.3"))
+    fresh = Configuration(gateway.store())
+    assert fresh.decided_on(latest, first, **records) is not None
+    assert fresh.decided_on(latest, second, **records) is None
+
+
+def test_a_refusal_for_inputs_of_another_run_is_never_made_again_as_an_acceptance(
+    gateway: Installation,
+) -> None:
+    """A gate that was given another run's policy refuses to decide, and stays refused.
+
+    The refusal carries the run's own name, which resolves to the run's own
+    policy. Under that policy the candidate is accepted, so the run's inputs
+    are not what the refusal was made on, and nobody is handed them for it.
+    """
+    told = _told(gateway)
+    configuration, run, candidate, records = (
+        told.configuration,
+        told.run,
+        told.candidate,
+        told.records,
+    )
+    inputs = run.gate_inputs(**records)
+    assert decide(candidate, inputs).decision == "accepted"
+
+    # Trusted version 4, restricted by version 5: a policy, and not this run's.
+    trusted = gateway.documents[TRUSTED_POLICY_FILE]
+    theirs = effective_policy(
+        TrustedPolicy.parse({**trusted, "version": "4"}),
+        run.definition.policy,
+        run.definition.config,
+    )
+    left = restricted(
+        theirs, TrustedPolicy.parse({**trusted, "version": "5", "human_approval_from": "medium"})
+    )
+    assert left is not None and left.version == "4/1/5"
+    refusal = decide(candidate, replace(inputs, policy=left, accepted=theirs))
+    assert (refusal.decision, refusal.policy_version, refusal.foreign_inputs) == (
+        "blocked",
+        "3/1",
+        ("trusted_policy",),
+    )
+    assert [(blocker.code, blocker.message) for blocker in refusal.blockers] == [
+        ("stale_evidence", "the trusted policy at hand is not the version the run was pinned to")
+    ]
+    assert (refusal.evidence, refusal.required_checks) == ((), ())
+    assert configuration.policy_named(run, refusal.policy_version) == run.accepted
+
+    # There are no inputs of the run to make it on again, now or once the
+    # operator's documents have moved to those versions themselves.
+    assert configuration.decided_on(run, refusal, **records) is None
+    for version, change in (("4", {}), ("5", {"human_approval_from": "medium"})):
+        gateway.rewrite(
+            TRUSTED_POLICY_FILE, lambda policy, v=version, c=change: policy.update(version=v, **c)
+        )
+        assert told.store.reload().applied
+        now = configuration.refresh(run)
+        assert now is not None
+        assert configuration.decided_on(now, refusal, **records) is None
+    # The same holds for a registry or a project configuration that was not the run's.
+    other = ModelRegistry.parse({**gateway.documents[REGISTRY_FILE], "version": "2026.12.9"})
+    stale = decide(candidate, replace(inputs, registry=other))
+    assert (stale.decision, stale.foreign_inputs) == ("blocked", ("registry",))
+    assert configuration.decided_on(run, stale, **records) is None
+
+    # The same refusal without the names of its inputs, as a writer that did
+    # not know the field left it, is not read as an ordinary one: the run's
+    # own inputs would be handed out for it and give an acceptance.
+    unmarked = stale.model_dump(mode="json")
+    for document in ({**unmarked, "foreign_inputs": []}, _without(unmarked, "foreign_inputs")):
+        with pytest.raises(ValidationError, match="comes with the input's name"):
+            type(stale).parse(document)
+
+
+def _without(document: dict[str, Any], key: str) -> dict[str, Any]:
+    return {name: value for name, value in document.items() if name != key}
+
+
+def test_a_reload_a_run_never_met_is_no_part_of_its_history(gateway: Installation) -> None:
+    """A run meets the operator's policy where it is refreshed, and nowhere else.
+
+    The operator tightens the policy, withdraws execution while the run does
+    nothing, and gives everything back. The run was refreshed under the first
+    and under the last of those. Its records tell of two later policies, as
+    ``journeys/execute-accepted-restored.yaml`` does, and a journey that named
+    the one in between would tell of a run that went on where it could not.
+    """
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    assert (run.mode, run.policy.version) == (Mode.EXECUTE, "3/1")
+    approval = gateway.documents[TRUSTED_POLICY_FILE]["human_approval_from"]
+
+    def reload(version: str, **changes: Any) -> None:
+        gateway.rewrite(
+            TRUSTED_POLICY_FILE, lambda policy: policy.update(version=version, **changes)
+        )
+        assert store.reload().applied
+
+    reload("4", human_approval_from="medium")
+    met = configuration.refresh(run)
+    assert met is not None and met.policy.version == "3/1/4"
+    # Nothing is dispatched while execution is withdrawn. Had the run been
+    # asked then, it would have ended there.
+    reload("5", allowed_modes=["plan"])
+    assert configuration.refresh(run) is None
+    reload("6", allowed_modes=["plan", "execute"], human_approval_from=approval)
+    again = configuration.refresh(run)
+    assert again is not None and again.policy == run.policy
+    assert [stage.policy.version for stage in (run, met, again)] == ["3/1", "3/1/4", "3/1"]
+
+
+def test_a_decision_is_made_again_only_for_its_own_run_and_pin(gateway: Installation) -> None:
+    """The inputs of a run are put together from its pin, for its identity, for its decision."""
+    told = _told(gateway)
+    configuration, run, records = told.configuration, told.run, told.records
+    decision = decide(told.candidate, run.gate_inputs(**records))
+    assert configuration.decided_on(run, decision, **records) is not None
+
+    another = decision.model_copy(update={"run_id": "run_" + "f" * 32})
+    with pytest.raises(ValueError, match="the decision is not of this run"):
+        configuration.decided_on(run, another, **records)
+
+    # An identity that was not recorded from this pin: another commit, another
+    # checkout, another caller, another mode, other versions. The static
+    # journey's identity is all of that at once.
+    identity = records["identity"]
+    workspace, versions = identity.workspace, identity.config_versions
+    journey = harness.load_journey(ROOT, dict(harness.journeys(ROOT))["execute-accepted"])
+    strangers = {
+        "commit": {"workspace": workspace.model_copy(update={"base_revision": "1" * 40})},
+        "checkout": {"workspace": workspace.model_copy(update={"root": "/srv/work/infra-live"})},
+        "caller": {"principal": Principal(id="bob", tenant="acme", auth="local_process")},
+        "mode": {"mode": Mode.PLAN},
+        "versions": {"config_versions": versions.model_copy(update={"registry": "2026.12.9"})},
+        "journey": journey.identity.model_dump(),
+    }
+    for change in strangers.values():
+        stranger = identity.model_copy(update=change)
+        given = {**records, "identity": stranger}
+        with pytest.raises(ValueError, match="the identity is not of the run this pin was made"):
+            run.gate_inputs(**given)
+        with pytest.raises(ValueError, match="the identity is not of the run this pin"):
+            configuration.decided_on(run, decision, **given)
+
+
+def test_the_machines_logins_are_read_once_for_an_eligibility_decision(
+    gateway: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    before = run.eligibility(Sensitivity.INTERNAL, INTERACTIVE)
+    asked: list[str] = []
+    bound_on = ModelEntry.bound_on
+
+    def counting(entry: ModelEntry, bindings: Any) -> bool:
+        asked.append(entry.id)
+        return bound_on(entry, bindings)
+
+    monkeypatch.setattr(ModelEntry, "bound_on", counting)
+    assert run.eligibility(Sensitivity.INTERNAL, INTERACTIVE) == before
+    assert sorted(asked) == sorted(entry.id for entry in run.snapshot.registry.models)
+
+
+def test_a_fallback_edge_belongs_to_the_model_it_was_given_to(gateway: Installation) -> None:
+    """An ID that names another model today has none of the edges the run pinned for it."""
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    asked = {"sensitivity": Sensitivity.INTERNAL, "use_mode": INTERACTIVE}
+    step = {"risk": RiskLevel.HIGH, "replaces": "claude-sonnet", **asked}
+    assert run.dispatch_refusal("gpt-codex", Role.IMPLEMENTER, **step) is None
+
+    def repoint(registry: dict[str, Any]) -> None:
+        registry["version"] = "2026.12.2"
+        # The same ID and the same edge, and another model behind the ID.
+        registry["models"][0]["model"] = "claude-sonnet-next"
+
+    gateway.rewrite(REGISTRY_FILE, repoint)
+    assert store.reload().applied
+    now = configuration.refresh(run)
+    assert now is not None
+    assert now.today is not None
+    assert "gpt-codex" in now.today.registry.models[0].fallback
+    assert not now.may_replace("claude-sonnet", "gpt-codex")
+    assert now.dispatch_refusal("gpt-codex", Role.IMPLEMENTER, **step) == "fallback"
+
+
+def test_a_step_that_starts_billing_since_needs_the_persons_word(gateway: Installation) -> None:
+    inherit = {**_fixture("ProjectPolicy", "infra-inherit.yaml"), "version": "2"}
+    _commit(gateway.repository, {POLICY_FILE: inherit})
+
+    def metered_twice(registry: dict[str, Any]) -> None:
+        cheap = copy.deepcopy(registry["models"][3])
+        cheap.update(id="kimi-small", model="kimi-small-1", fallback=[])
+        registry["models"][3]["fallback"] = ["kimi-small"]
+        registry["models"].append(cheap)
+
+    gateway.rewrite(REGISTRY_FILE, metered_twice)
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    step = {
+        "risk": RiskLevel.LOW,
+        "replaces": "kimi-coder",
+        "sensitivity": Sensitivity.PUBLIC,
+        "use_mode": INTERACTIVE,
+    }
+    # From one metered model to another: the person has agreed to be billed.
+    assert run.dispatch_refusal("kimi-small", Role.IMPLEMENTER, **step) is None
+
+    def unpriced(registry: dict[str, Any]) -> None:
+        registry["version"] = "2026.12.2"
+        registry["models"][3]["cost"] = {"kind": "unknown"}
+
+    gateway.rewrite(REGISTRY_FILE, unpriced)
+    assert store.reload().applied
+    now = configuration.refresh(run)
+    assert now is not None
+    assert now.dispatch_refusal("kimi-small", Role.IMPLEMENTER, **step) == "paid_fallback_consent"
+    assert now.dispatch_refusal("kimi-small", Role.IMPLEMENTER, consent=True, **step) is None
+
+
+def test_a_run_that_waited_is_asked_again_before_its_first_dispatch(gateway: Installation) -> None:
+    """Accepted is not dispatched. What was withdrawn while a run waited is not used by it."""
+    inherit = {**_fixture("ProjectPolicy", "infra-inherit.yaml"), "version": "2"}
+    _commit(gateway.repository, {POLICY_FILE: inherit})
+    store = gateway.store()
+    configuration = Configuration(store)
+    queued = configuration.pin(gateway.principal, gateway.request())
+
+    def withdraw(registry: dict[str, Any]) -> None:
+        registry["version"] = "2026.12.2"
+        registry["models"][3]["use_modes"][0] = {
+            "mode": "personal_interactive",
+            "status": "prohibited",
+        }
+
+    gateway.rewrite(REGISTRY_FILE, withdraw)
+    assert store.reload().applied
+    asked = (Role.IMPLEMENTER,)
+    told = {"sensitivity": Sensitivity.PUBLIC, "use_mode": INTERACTIVE, "risk": RiskLevel.LOW}
+    # The pin answers for the moment the run was accepted, which is why it is not asked.
+    assert queued.dispatch_refusal("kimi-coder", *asked, **told) is None
+    first = configuration.refresh(queued)
+    assert first is not None
+    assert first.dispatch_refusal("kimi-coder", *asked, **told) == "use_mode"
+
+
+def test_a_refresh_is_one_reading_of_today(gateway: Installation) -> None:
+    """The bindings and the restrictions of a refreshed run are of one moment."""
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    gateway.rewrite(REGISTRY_FILE, _raise_registry("2026.12.2"))
+    assert store.reload().applied
+    readings: list[Any] = []
+    snapshots = iter([store.current, store.pinned(run.versions)])
+
+    class Moving(type(store)):  # type: ignore[misc]
+        @property
+        def current(self) -> Any:
+            readings.append(next(snapshots))
+            return readings[-1]
+
+    store.__class__ = Moving
+    now = configuration.refresh(run)
+    assert now is not None and len(readings) == 1
+    assert now.today is readings[0] and now.snapshot.bindings is readings[0].bindings
+
+
+def test_a_run_does_not_outlive_its_callers_place_on_the_machine(gateway: Installation) -> None:
+    """A login is one person's: bindings that now serve somebody else do not continue the run."""
+    store = gateway.store()
+    configuration = Configuration(store)
+    run = configuration.pin(gateway.principal, gateway.request())
+    assert configuration.refresh(run) is not None
+
+    gateway.rewrite(
+        TRUSTED_POLICY_FILE, lambda policy: policy.update(version="4", allowed_modes=["plan"])
+    )
+    assert store.reload().applied
+    assert configuration.refresh(run) is None
+
+    gateway.rewrite(
+        TRUSTED_POLICY_FILE,
+        lambda policy: policy.update(version="5", allowed_modes=["plan", "execute"]),
+    )
+    assert store.reload().applied
+    assert configuration.refresh(run) is not None
+    gateway.rewrite(
+        BINDINGS_FILE, lambda bindings: bindings["identities"][0].update(principal="bob")
+    )
+    assert store.reload().applied
+    assert configuration.refresh(run) is None
+
+
+def test_a_project_narrows_what_each_role_may_be_given(gateway: Installation) -> None:
+    """Role profiles are portable: the operator's ceiling, narrowed by the repository."""
+    run = gateway.configuration().pin(gateway.principal, gateway.request())
+    assert {entry.profile: entry.capabilities for entry in run.policy.profiles} == {
+        "planner": ("read-repo", "monitoring-read"),
+        "reviewer": ("read-repo",),
+        "worker": ("read-repo", "edit-files", "terraform"),
+    }
+    # Another project on the same machine leaves its reviewer the operator's ceiling,
+    # and one that gives up a capability gives it up for every role.
+    less = _policy(allowed_capabilities=["read-repo", "monitoring-read"], profiles=[])
+    _commit(gateway.repository, {POLICY_FILE: less})
+    policy = gateway.configuration().pin(gateway.principal, gateway.request()).policy
+    assert policy.capabilities_of("reviewer") == ("read-repo", "monitoring-read")
+    assert policy.capabilities_of("worker") == ("read-repo",)
+
+
+# --- one portable project, two machines -----------------------------------------------------------
+
+
+def test_one_project_definition_runs_under_two_local_bindings(tmp_path: Path) -> None:
+    gateway = _install(tmp_path / "gateway", "gateway.yaml", "alice")
+    clone = tmp_path / "laptop" / "src" / "infra-live"
+    clone.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "clone", "-q", str(gateway.repository), str(clone)], check=True, capture_output=True
+    )
+    laptop = _install(tmp_path / "laptop", "laptop-direct-mcp.yaml", "bob", clone)
+
+    runs = [
+        installation.configuration().pin(installation.principal, installation.request())
+        for installation in (gateway, laptop)
+    ]
+    assert runs[0].policy == runs[1].policy
+    assert runs[0].versions == runs[1].versions
+    assert runs[0].definition == runs[1].definition
+    assert runs[0].workspace.base_revision == runs[1].workspace.base_revision
+    assert runs[0].workspace.root != runs[1].workspace.root
+    # The same data, the same policy, and each machine's own logins.
+    eligible = [run.eligibility(Sensitivity.INTERNAL, INTERACTIVE).eligible_models for run in runs]
+    assert eligible == [("claude-sonnet", "claude-haiku", "gpt-codex"), ()]
+
+
+def test_a_ledger_records_what_one_pin_read(gateway: Installation) -> None:
+    """The commit and the versions of a run were read together, whatever is committed next."""
+    configuration = gateway.configuration()
+    request = gateway.request()
+    run = configuration.pin(gateway.principal, request)
+    newer = {**_fixture("ProjectConfig", "infra.yaml"), "version": "2"}
+    _commit(gateway.repository, {PROJECT_FILE: newer, POLICY_FILE: _policy()})
+
+    store = ReferenceStore(run.authority(), run.versions, toplevel, timedelta(days=7))
+    accepted = store.open().submit(Caller(gateway.principal), request, NOW)
+    assert accepted.created
+    identity = store._state.runs[accepted.run_id].identity
+    assert identity.workspace == run.workspace
+    assert identity.workspace.base_revision != _git(gateway.repository, "rev-parse", "HEAD")
+    assert (identity.config_versions.project_config, identity.config_versions.project_policy) == (
+        "1",
+        "1",
+    )
+    # The pin is one caller's, for one workspace, in the mode that was authorized.
+    ((key, (grant,)),) = run.authority().items()
+    assert key == ("acme", "alice")
+    assert (grant.project, sorted(grant.modes)) == ("infra", [Mode.EXECUTE])
+
+
+def test_a_pin_for_a_plan_admits_no_execution(gateway: Installation) -> None:
+    """The project allows both modes. What was authorized is the one that was asked for."""
+    configuration = gateway.configuration()
+    plan = configuration.pin(gateway.principal, gateway.request("plan-jira.json"))
+    assert Mode.EXECUTE in plan.policy.allowed_modes
+    ((grant,),) = plan.authority().values()
+    assert grant.modes == {Mode.PLAN}
+    ledger = ReferenceStore(plan.authority(), plan.versions, toplevel, timedelta(days=7)).open()
+    with pytest.raises(LedgerError) as refused:
+        ledger.submit(Caller(gateway.principal), gateway.request(), NOW)
+    assert refused.value.code is ErrorCode.MODE_NOT_ALLOWED
+    assert ledger.submit(Caller(gateway.principal), gateway.request("plan-jira.json"), NOW).created
+
+
+# --- credentials ------------------------------------------------------------------------------
+
+
+def test_a_reference_is_resolved_when_it_is_used(tmp_path: Path) -> None:
+    secret = resolve_credential("env:ROUTER_TEST_KEY", environ={"ROUTER_TEST_KEY": "s3cr3t"})
+    assert secret.reveal() == "s3cr3t"
+    assert "s3cr3t" not in f"{secret!r} {secret}"
+
+    token = tmp_path / "token"
+    token.write_text("from-a-file\n", encoding="utf-8")
+    token.chmod(0o600)
+    assert resolve_credential(f"file:{token}").reveal() == "from-a-file"
+    token.chmod(0o640)
+    with pytest.raises(CredentialError, match="accessible to group or others"):
+        resolve_credential(f"file:{token}")
+
+    assert resolve_credential("vault:kv/x#k", providers={"vault": lambda _: "v"}).reveal() == "v"
+
+
+def test_a_credential_file_is_judged_as_it_was_opened(tmp_path: Path) -> None:
+    secret = tmp_path / "token"
+    secret.write_text("s3cr3t\n")
+    secret.chmod(0o600)
+    # A mounted secret is reached through a link. The file it ends at is what counts.
+    link = tmp_path / "current"
+    link.symlink_to(secret)
+    assert resolve_credential(f"file:{link}").reveal() == "s3cr3t"
+    secret.chmod(0o640)
+    with pytest.raises(CredentialError, match="accessible to group or others"):
+        resolve_credential(f"file:{link}")
+    # Something else in the file's place is a refusal like any other.
+    with pytest.raises(CredentialError, match="not a regular file"):
+        resolve_credential(f"file:{tmp_path}")
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe, 0o600)
+    with pytest.raises(CredentialError, match="not a regular file"):
+        resolve_credential(f"file:{pipe}")
+
+
+@pytest.mark.parametrize(
+    ("reference", "message"),
+    [
+        ("native:alice-claude", "the router never reads it"),
+        ("env:ROUTER_TEST_UNSET", "resolves to nothing"),
+        ("vault:kv/agent-router/moonshot#api_key", "no store for 'vault' references"),
+        ("file:/nonexistent/token", "missing or unreadable"),
+    ],
+)
+def test_a_reference_that_cannot_be_resolved_says_so_without_a_value(
+    reference: str, message: str
+) -> None:
+    with pytest.raises(CredentialError, match=message):
+        resolve_credential(reference, environ={})
+
+
+def test_readiness_is_about_the_machine_not_the_documents(gateway: Installation) -> None:
+    snapshot = load(gateway.directory)
+    problems = [str(problem) for problem in readiness_problems(snapshot, environ={})]
+    assert problems == [
+        "registry.yaml: models/3/auth/credential: this installation has no store for 'vault' "
+        "references",
+        "bindings.local.yaml: endpoints/0/credential: the credential file is missing or unreadable",
+        "bindings.local.yaml: endpoints/1/credential: the reference resolves to nothing",
+        "bindings.local.yaml: endpoints/2/credential: the reference resolves to nothing",
+        "bindings.local.yaml: identities/0/credential: "
+        "the credential file is missing or unreadable",
+    ]
+    gateway.rewrite(
+        BINDINGS_FILE, lambda bindings: bindings["accounts"][0].update(home="/nonexistent/home")
+    )
+    problems = [str(p) for p in readiness_problems(load(gateway.directory), environ={})]
+    assert "bindings.local.yaml: accounts/0/home: the login's home does not exist" in problems
+
+
+# --- the example and the documented sources ------------------------------------------------------
+
+
+def _example(tmp_path: Path) -> Path:
+    """The example directory as an operator would have it: their own copy.
+
+    The bindings are a template under another name, because the real name is a
+    machine's own file and git ignores it everywhere.
+    """
+    directory = tmp_path / "config"
+    assert not (ROOT / "examples/config" / BINDINGS_FILE).exists()
+    for path in (ROOT / "examples/config").iterdir():
+        name = path.name.replace(".example", "")
+        _write(directory / name, path.read_text(encoding="utf-8"))
+    return directory
+
+
+def test_the_example_configuration_loads(tmp_path: Path) -> None:
+    snapshot = load(_example(tmp_path))
+    assert snapshot.unusable() == {}
+    assert [entry.id for entry in snapshot.registry.models if entry.enabled] == [
+        "claude-sonnet",
+        "gpt-codex",
+    ]
+    # Nothing to resolve from a store; /home/me is nobody's home on this machine.
+    missing = {problem.where for problem in readiness_problems(snapshot, environ={})}
+    assert missing == {"accounts/0/home", "accounts/1/home"}
+
+
+def test_the_example_project_narrows_the_example_policy(tmp_path: Path) -> None:
+    directory = _example(tmp_path)
+    repository = tmp_path / "example"
+    repository.mkdir()
+    _git(repository, "init", "-q", "-b", "main")
+    example = ROOT / "examples/project"
+    _commit(
+        repository,
+        {
+            name: (example / name).read_text(encoding="utf-8")
+            for name in (PROJECT_FILE, POLICY_FILE)
+        },
+    )
+    bindings = yaml.safe_load((directory / BINDINGS_FILE).read_text(encoding="utf-8"))
+    bindings["projects"][0]["workspaces"][0]["path"] = str(repository)
+    bindings["state_dir"] = str(tmp_path / "state")
+    _write(directory / BINDINGS_FILE, bindings)
+
+    configuration = Configuration(ConfigStore(directory, MemoryVersionLog()))
+    me = Principal(id="me", tenant="home", auth="local_process")
+    run = configuration.authorize(me, project="example", mode=Mode.EXECUTE, cwd=str(repository))
+    assert run.policy.max_sensitivity is Sensitivity.INTERNAL
+    assert run.eligibility(Sensitivity.INTERNAL, INTERACTIVE).eligible_models == (
+        "claude-sonnet",
+        "gpt-codex",
+    )
+
+
+def test_every_verified_mode_names_a_source_the_documentation_lists(tmp_path: Path) -> None:
+    """What an installation enables rests on a page somebody read, and the page is on record."""
+    documented = (ROOT / "docs/use-modes.md").read_text(encoding="utf-8")
+    snapshot = load(_example(tmp_path))
+    sources = {
+        terms.source
+        for entry in snapshot.registry.models
+        for terms in entry.use_modes
+        if terms.status == "verified"
+    }
+    assert sources and all(source is not None and f"<{source}>" in documented for source in sources)
+    for entry in snapshot.registry.models:
+        if entry.auth.mode == "native_subscription":
+            assert not entry.allows(UseMode.UNATTENDED)
+
+
+def test_a_qualification_can_be_limited_to_kinds_of_work(tmp_path: Path) -> None:
+    registry = load(_example(tmp_path)).registry
+    kimi, claude = registry.get("kimi-api"), registry.get("claude-sonnet")
+    assert kimi is not None and claude is not None
+    implementer, low = Role.IMPLEMENTER, RiskLevel.LOW
+    assert kimi.qualified(implementer, low, "docs")
+    assert not kimi.qualified(implementer, low, "terraform")
+    assert not kimi.qualified(implementer, RiskLevel.MEDIUM, "docs")
+    # While the kind of work is not known, a limited qualification does not count.
+    assert not kimi.qualified(implementer, low) and not kimi.qualified(implementer)
+    # No class named: the qualification covers every kind of work.
+    assert claude.qualified(Role.REVIEWER, RiskLevel.HIGH, "terraform")
+    assert claude.qualified(Role.REVIEWER, RiskLevel.HIGH)
+    assert not claude.qualified(Role.REVIEWER, RiskLevel.CRITICAL)
+
+
+# --- command line -----------------------------------------------------------------------------
+
+
+def test_config_check_shows_the_installation(
+    gateway: Installation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["config", "check", "--dir", str(gateway.directory)]) == 0
+    output = capsys.readouterr().out
+    assert "registry        version 2026.12.1" in output
+    assert "configuration valid, 0 readiness problem(s)" in output
+    lines = {line.split()[0]: line for line in output.splitlines() if line.startswith("  ")}
+    assert lines["claude-sonnet"].endswith("usable")
+    assert lines["gemini-cli"].endswith("disabled")
+    assert not (gateway.state / VERSION_LOG_FILE).exists()
+
+    assert cli.main(["config", "check", "--dir", str(gateway.directory), "--readiness"]) == 1
+    assert "no store for 'vault' references" in capsys.readouterr().err
+
+
+def test_config_check_refuses_without_echoing_the_document(
+    gateway: Installation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gateway.rewrite(
+        REGISTRY_FILE,
+        lambda registry: registry["models"][3]["auth"].update(credential="sk-live-51Habcdef"),
+    )
+    assert cli.main(["config", "check", "--dir", str(gateway.directory)]) == 1
+    captured = capsys.readouterr()
+    assert "FAIL registry.yaml: models/3/auth/credential" in captured.err
+    assert "sk-live" not in captured.err + captured.out
+
+
+def test_config_project_shows_what_a_run_would_be_pinned_to(
+    gateway: Installation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arguments = ["config", "project", "infra", "--dir", str(gateway.directory)]
+    workspace = ["--workspace", str(gateway.repository)]
+    assert cli.main([*arguments, *workspace]) == 0
+    output = capsys.readouterr().out
+    assert "registry 2026.12.1, trusted policy 3, project 1, project policy 1" in output
+    assert "claude-sonnet            eligible" in output
+    assert "kimi-coder               excluded (manufacturer)" in output
+
+    assert cli.main([*arguments, "--workspace", str(gateway.directory)]) == 1
+    assert "refused: workspace_not_authorized" in capsys.readouterr().out
+    assert cli.main(["config", "project", "payroll", "--dir", str(gateway.directory), *workspace])
+    assert "refused: project_not_authorized" in capsys.readouterr().out
+
+
+def _check(index: int, **fields: Any) -> Callable[[dict[str, Any]], None]:
+    return lambda document: document["checks"][index].update(fields)
+
+
+def _floor(**fields: Any) -> Callable[[dict[str, Any]], None]:
+    return lambda document: document["risk_floors"][0].update(fields)
+
+
+def _twice(document: dict[str, Any]) -> None:
+    document["repositories"][0]["id"] = CANARY
+    document["repositories"].append(copy.deepcopy(document["repositories"][0]))
+
+
+@pytest.mark.parametrize(
+    ("name", "change", "said"),
+    [
+        (
+            PROJECT_FILE,
+            lambda document: document["repositories"][0]["required_checks"].append(CANARY),
+            "repositories: item 1 requires undefined checks (required_checks: item 4)",
+        ),
+        (
+            PROJECT_FILE,
+            _check(0, id=CANARY, ci_job=f"{CANARY}:job"),
+            "checks/0: Value error, a check is either an argument vector or a CI job",
+        ),
+        (
+            PROJECT_FILE,
+            _check(0, id=CANARY, ci_definition=[f"{CANARY}.yml"]),
+            "a CI job names the files that define it, a local check has none",
+        ),
+        (
+            PROJECT_FILE,
+            _check(2, id=CANARY, ci_definition=[f"../{CANARY}.yml"]),
+            "checks/2: Value error, a check has a definition path outside the repository",
+        ),
+        (PROJECT_FILE, _twice, "repository and check ids must be unique"),
+        (
+            PROJECT_FILE,
+            lambda document: document.update({f"{CANARY}_key": f"{CANARY}-value"}),
+            "(unknown field)",
+        ),
+        (
+            PROJECT_FILE,
+            lambda document: document["repositories"][0].update(remote=f"https://{CANARY}@x/y"),
+            "repositories/0/remote",
+        ),
+        (
+            PROJECT_FILE,
+            lambda document: document["context"].update(
+                openviking_roots=[f"viking://resources/{CANARY}/"]
+            ),
+            "context.openviking_roots: item 1 is outside the grant",
+        ),
+        (
+            PROJECT_FILE,
+            lambda document: document.update(project=CANARY),
+            "names another project than 'infra', bound here",
+        ),
+        (
+            POLICY_FILE,
+            _floor(id=CANARY, paths=[], keywords=[]),
+            "risk_floors/0: Value error, a risk floor matches nothing",
+        ),
+        (
+            POLICY_FILE,
+            _floor(id=CANARY, paths=[f"../{CANARY}/**"]),
+            "risk_floors/0: Value error, a risk floor has a path outside the repository",
+        ),
+        (
+            POLICY_FILE,
+            lambda document: document.update(allowed_manufacturers=[CANARY]),
+            "allowed_manufacturers: item 1 is outside the ceiling",
+        ),
+        (
+            POLICY_FILE,
+            lambda document: document["profiles"][0].update(capabilities=[CANARY, CANARY]),
+            "profiles/0: Value error, profile 'reviewer' lists a capability twice",
+        ),
+        (
+            POLICY_FILE,
+            lambda document: document.update(max_sensitivity=CANARY),
+            "max_sensitivity",
+        ),
+        (
+            POLICY_FILE,
+            lambda document: document.update(project=CANARY),
+            "policy.yaml: project: names another project than 'infra', bound here",
+        ),
+    ],
+)
+def test_a_refusal_of_a_project_repeats_nothing_of_its_documents(
+    gateway: Installation,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    change: Callable[[dict[str, Any]], None],
+    said: str,
+) -> None:
+    """A repository's documents are written by whoever can push to it.
+
+    What the router says about them is read by the caller's agent and ends up
+    in logs and tickets, so it names places and rules and no values: not an
+    identifier, not a key, not a path.
+    """
+    files = _project_files()
+    files[name]["version"] = "9"
+    change(files[name])
+    _commit(gateway.repository, files)
+    arguments = ["config", "project", "infra", "--dir", str(gateway.directory)]
+    assert cli.main([*arguments, "--workspace", str(gateway.repository)]) == 1
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert "refused: invalid_configuration" in output
+    assert said in output
+    assert CANARY not in output
+
+
+def test_a_rule_that_quotes_a_repositorys_document_is_not_passed_on() -> None:
+    """The second line: a rule that names a value says so only for an operator's document."""
+    registry = _fixture("ModelRegistry", "three-manufacturers.yaml")
+    registry["models"][0].update(id=CANARY, fallback=[CANARY])
+    with pytest.raises(ConfigError) as own:
+        parse(ModelRegistry, registry, REGISTRY_FILE)
+    assert f"model '{CANARY}' has a duplicate or self fallback" in str(own.value)
+    with pytest.raises(ConfigError) as foreign:
+        parse(ModelRegistry, registry, REGISTRY_FILE, foreign=True)
+    assert CANARY not in str(foreign.value)
+    assert _problems(foreign.value)[0] == (
+        "registry.yaml: models/0: a rule of the contract is not met"
+    )
+
+
+def test_config_directory_comes_from_the_environment(
+    gateway: Installation, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_CONFIG_DIR", str(gateway.directory))
+    assert cli.main(["config", "check"]) == 0
+    monkeypatch.setenv("AGENT_ROUTER_CONFIG_DIR", str(gateway.directory / "missing"))
+    assert cli.main(["config", "check"]) == 1
+    assert "missing or unreadable" in capsys.readouterr().err
+    assert os.environ["AGENT_ROUTER_CONFIG_DIR"].endswith("missing")

@@ -11,8 +11,9 @@ Three documents share the same records:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, StringConstraints, model_validator
@@ -31,7 +32,9 @@ from .base import (
     ShortText,
     Slug,
     Timestamp,
+    Version,
     VersionedContract,
+    restricting_part,
     unique,
 )
 from .evidence import ArtifactRef, GateEvidence, RevisionSubject
@@ -133,6 +136,43 @@ class PatchResult(CandidatePatch):
     ) = None
 
 
+#: What the gate is given about a run and takes from no model: the four documents
+#: a run pins by version, and that they are of one project and hold the run's
+#: repository.
+GateInput = Literal[
+    "registry", "trusted_policy", "project_policy", "project_config", "project", "repository"
+]
+
+
+def _not_pinned(document: str) -> Blocker:
+    return Blocker(
+        code="stale_evidence",
+        message=f"the {document} at hand is not the version the run was pinned to",
+    )
+
+
+#: What the gate says of each input that was not the run's, in the order it
+#: looks at them. One wording, for the gate that refuses and for whoever reads
+#: the refusal: its record holds these blockers for the inputs it names and no
+#: other.
+FOREIGN_INPUT_BLOCKERS: Mapping[GateInput, Blocker] = MappingProxyType(
+    {
+        "registry": _not_pinned("registry"),
+        "trusted_policy": _not_pinned("trusted policy"),
+        "project_policy": _not_pinned("project policy"),
+        "project_config": _not_pinned("project configuration"),
+        "project": Blocker(
+            code="policy_denied",
+            message="the policy, the project configuration and the run do not belong together",
+        ),
+        "repository": Blocker(
+            code="policy_denied",
+            message="the run's repository is not part of the project configuration",
+        ),
+    }
+)
+
+
 class GateDecision(Contract):
     """Deterministic decision about one revision of one run's patch. Never a model's vote.
 
@@ -146,6 +186,18 @@ class GateDecision(Contract):
 
     decided_by: Literal["policy"]
     policy_version: PolicyVersion
+    #: The operator's registry when this was decided, where it was another than
+    #: the run pinned. What it had taken from the run's models by then counted.
+    registry_in_force: Version | None = None
+    #: Models the run dispatched whose native login the machine did not have then.
+    unbound: tuple[Slug, ...] = ()
+    #: Inputs the gate was given that were not this run's. Such a decision is a
+    #: refusal to decide: nothing of the candidate was looked at, and there are
+    #: no inputs of the run from which it would come out again. It is the whole
+    #: record of what happened, so it says exactly this and nothing beside it:
+    #: the blocker of each input (``FOREIGN_INPUT_BLOCKERS``), under the run's
+    #: accepted pair, which is the one name that is certainly the run's.
+    foreign_inputs: tuple[GateInput, ...] = ()
     run_id: RunId
     subject: RevisionSubject
     decision: Literal["accepted", "blocked"]
@@ -160,7 +212,43 @@ class GateDecision(Contract):
             raise ValueError("a gate accepts when nothing blocks, and names what blocks otherwise")
         if not unique(self.evidence):
             raise ValueError("a gate decision cites a piece of evidence once")
+        if not unique(self.unbound):
+            raise ValueError("a gate decision names a model without its login once")
+        if self.decision == "accepted" and self.unbound:
+            raise ValueError("a gate does not accept work of a model whose login is not at hand")
+        if self.foreign_inputs:
+            self._refused_to_decide()
+        elif set(self.blockers) & set(FOREIGN_INPUT_BLOCKERS.values()):
+            # Without the name the refusal would read as an ordinary one, and
+            # be made again on the run's own inputs as something else.
+            raise ValueError(
+                "a blocker for an input that was not the run's comes with the input's name"
+            )
         return self
+
+    def _refused_to_decide(self) -> None:
+        listed = tuple(name for name in FOREIGN_INPUT_BLOCKERS if name in self.foreign_inputs)
+        if self.foreign_inputs != listed:
+            raise ValueError(
+                "a gate decision names an input that was not the run's once, in the order "
+                "the gate looks at them"
+            )
+        if (
+            self.evidence
+            or self.required_checks
+            or self.unbound
+            or self.registry_in_force is not None
+            or self.blockers != tuple(FOREIGN_INPUT_BLOCKERS[name] for name in listed)
+        ):
+            raise ValueError(
+                "a decision on inputs that were not the run's is a refusal that rests on "
+                "nothing else"
+            )
+        if restricting_part(self.policy_version) is not None:
+            raise ValueError(
+                "a refusal for inputs that were not the run's carries the run's accepted pair "
+                "and no restricting version"
+            )
 
 
 class ModelCost(Contract):
@@ -415,6 +503,8 @@ class TaskResult(_RunRecords):
             raise ValueError("a gate decision cites evidence of the result, for its revision")
         if not set(gate.blockers) <= set(self.blockers):
             raise ValueError("a result names every blocker of its gate decision")
+        if not set(gate.unbound) <= {run.model.registry_id for run in self.agent_runs}:
+            raise ValueError("a gate decision names a missing login of a model the run dispatched")
 
     def _actions(self) -> None:
         if not unique(tuple((a.key, a.revision) for a in self.external_actions)):
@@ -465,6 +555,10 @@ class TaskResult(_RunRecords):
         subject = patch.subject
         if risk.subject.kind != "diff" or risk.subject.digest != subject.diff_digest:
             raise ValueError("risk must be reassessed on the final diff before acceptance")
+        if risk.effective.policy_version != gate.policy_version:
+            # A blocked decision may say that the risk is of another policy. An
+            # accepted one never rests on such an assessment.
+            raise ValueError("an accepted patch was assessed under the policy that accepted it")
         writers = self.writers()
         if not writers or writers != {c.model: c.manufacturer for c in self.contributors}:
             raise ValueError(

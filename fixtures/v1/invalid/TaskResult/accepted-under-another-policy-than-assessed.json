@@ -1,0 +1,17 @@
+{
+  "why": "The operator restricted the policy after the risk was assessed. A gate under the restricted policy refuses such an assessment; an accepted decision never rests on one.",
+  "base": "execute-accepted-restricted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/risk/effective/policy_version",
+      "value": "3/1"
+    },
+    {
+      "op": "replace",
+      "path": "/risk/effective/requires_human_approval",
+      "value": false
+    }
+  ],
+  "error": "an accepted patch was assessed under the policy that accepted it"
+}

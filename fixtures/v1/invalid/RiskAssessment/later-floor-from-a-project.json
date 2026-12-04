@@ -1,0 +1,12 @@
+{
+  "why": "Only the trusted policy reaches a running run: a project is read at the pinned commit.",
+  "base": "under-a-restricted-policy.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/floors/1/origin",
+      "value": "project"
+    }
+  ],
+  "error": "a floor of a later version is the trusted policy's"
+}

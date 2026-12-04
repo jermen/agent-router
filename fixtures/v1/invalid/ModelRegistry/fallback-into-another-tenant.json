@@ -1,0 +1,12 @@
+{
+  "why": "A fallback never moves a run's data to another tenant's account.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/3/tenant",
+      "value": "globex"
+    }
+  ],
+  "error": "of another tenant"
+}

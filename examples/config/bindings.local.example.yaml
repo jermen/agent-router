@@ -1,0 +1,26 @@
+# Example local bindings: what exists on this one machine. Copy this file to
+# `bindings.local.yaml` in the router configuration directory and set the paths.
+# The real file is never committed (git ignores the name everywhere) and never
+# sent to a model. A credential is a reference (env:, file:, vault:, keyring:,
+# native:), never a value.
+contract_version: '1'
+identities:
+- principal: me
+  tenant: home
+projects:
+- project: example
+  workspaces:
+  - repository: example
+    path: /home/me/src/example
+accounts:
+- name: me-claude
+  runtime_adapter: claude-code
+  tenant: home
+  credential: native:me-claude
+  home: /home/me
+- name: me-codex
+  runtime_adapter: codex
+  tenant: home
+  credential: native:me-codex
+  home: /home/me
+state_dir: /home/me/.local/state/agent-router

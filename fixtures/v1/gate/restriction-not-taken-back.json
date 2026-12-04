@@ -1,0 +1,16 @@
+{
+  "why": "The same records without the trusted policy that took the restriction back. The risk and the approval it asks for are then of the accepted policy, and the run is still under what version 4 left of it.",
+  "journey": "execute-accepted-restored",
+  "patch": {
+    "later_policies": [
+      {
+        "op": "remove",
+        "path": "/1"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied",
+    "stale_evidence"
+  ]
+}

@@ -84,14 +84,26 @@ JiraKey = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9]{1,15}-[1-9][
 ShortText = Annotated[str, StringConstraints(min_length=1, max_length=500)]
 LongText = Annotated[str, StringConstraints(min_length=1, max_length=20_000)]
 Version = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")]
-#: The policy a decision was made under: ``<trusted version>/<project version>``.
-#: A slash cannot occur in a version, so the pair reads back unambiguously.
-PolicyVersion = Annotated[
-    str,
-    StringConstraints(
-        pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"
-    ),
-]
+_VERSION = r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}"
+#: The policy a decision was made under: ``<trusted version>/<project version>``,
+#: the pair a run pinned when it was accepted. Once a later version of the
+#: trusted policy has taken something from a running run, the policy it goes on
+#: under is another one and is named with that version as a third part:
+#: ``<trusted>/<project>/<restricting trusted>``. A slash cannot occur in a
+#: version, so the parts read back unambiguously, and one name is one policy.
+PolicyVersion = Annotated[str, StringConstraints(pattern=rf"^{_VERSION}/{_VERSION}(/{_VERSION})?$")]
+
+
+def accepted_part(policy_version: str) -> str:
+    """The pair of a policy version that a run's pins name: ``<trusted>/<project>``."""
+    return "/".join(policy_version.split("/")[:2])
+
+
+def restricting_part(policy_version: str) -> str | None:
+    """The later trusted policy version a policy version names, if it names one."""
+    parts = policy_version.split("/")
+    return parts[2] if len(parts) > 2 else None
+
 
 # A reference to a secret held elsewhere. A secret value itself never validates.
 CredentialRef = Annotated[

@@ -1,0 +1,11 @@
+# Example project policy, committed in the repository. Every line narrows the
+# operator's ceiling; a line that asks for more makes the router refuse the project.
+contract_version: '1'
+project: example
+version: '1'
+max_sensitivity: internal
+budget:
+  max_cost_usd: '2.00'
+  max_agent_runs: 8
+  max_parallel: 2
+review_from: low

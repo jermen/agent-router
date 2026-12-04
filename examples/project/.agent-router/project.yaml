@@ -1,0 +1,19 @@
+# Example project configuration, committed in the repository. No paths of a
+# machine, no endpoints, no secrets: those are local bindings.
+contract_version: '1'
+project: example
+version: '1'
+repositories:
+- id: example
+  default_branch: main
+  required_checks:
+  - tests
+checks:
+- id: tests
+  kind: test
+  argv:
+  - make
+  - test
+context:
+  jira_projects:
+  - EX

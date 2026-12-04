@@ -1,0 +1,12 @@
+{
+  "why": "A refusal for an input that was not the run's names the input. Without the name it would read as an ordinary refusal and be made again on the run's own inputs, under which the same candidate may be accepted.",
+  "base": "execute-blocked-foreign-inputs.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/foreign_inputs",
+      "value": []
+    }
+  ],
+  "error": "a blocker for an input that was not the run's comes with the input's name"
+}

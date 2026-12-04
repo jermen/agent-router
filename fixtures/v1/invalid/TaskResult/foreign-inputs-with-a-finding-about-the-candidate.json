@@ -1,0 +1,27 @@
+{
+  "why": "A refusal for inputs that were not the run's is the whole record of what happened. It holds the blocker of each input it names and nothing about the candidate, which the gate did not look at.",
+  "base": "execute-blocked-foreign-inputs.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/blockers",
+      "value": [
+        {
+          "code": "failed_check",
+          "message": "check 'lint' failed"
+        }
+      ]
+    },
+    {
+      "op": "replace",
+      "path": "/blockers",
+      "value": [
+        {
+          "code": "failed_check",
+          "message": "check 'lint' failed"
+        }
+      ]
+    }
+  ],
+  "error": "a decision on inputs that were not the run's is a refusal that rests on nothing else"
+}

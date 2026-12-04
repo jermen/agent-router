@@ -1,0 +1,12 @@
+{
+  "why": "A refusal for inputs that were not the run's was made under no policy of the run. It carries the accepted pair, never the name of what a later trusted policy left: a policy of another project can have the same numbers.",
+  "base": "execute-blocked-foreign-inputs.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/policy_version",
+      "value": "3/1/4"
+    }
+  ],
+  "error": "carries the run's accepted pair and no restricting version"
+}
