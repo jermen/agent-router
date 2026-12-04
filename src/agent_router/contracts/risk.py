@@ -20,7 +20,9 @@ from .base import (
     ShortText,
     Slug,
     Timestamp,
+    Version,
     VersionedContract,
+    restricting_part,
     risk_rank,
 )
 
@@ -47,8 +49,17 @@ class PolicyFloor(Contract):
 
     rule: Slug
     origin: Literal["trusted", "project"]
+    #: For a rule a running run was given by a later version of the trusted
+    #: policy: that version. A rule is known by its id and this together.
+    revision: Version | None = None
     min_risk: RiskLevel
     reason: ShortText
+
+    @model_validator(mode="after")
+    def _later_is_the_operators(self) -> Self:
+        if self.revision is not None and self.origin != "trusted":
+            raise ValueError("a floor of a later version is the trusted policy's")
+        return self
 
 
 class EffectiveRisk(Contract):
@@ -83,6 +94,16 @@ class RiskAssessment(VersionedContract):
     floors: tuple[PolicyFloor, ...] = ()
     effective: EffectiveRisk
     assessed_at: Timestamp
+
+    @model_validator(mode="after")
+    def _floors_of_the_policy(self) -> Self:
+        # The name of the policy says which later version its floors can be from.
+        restricting = restricting_part(self.effective.policy_version)
+        if any(floor.revision not in (None, restricting) for floor in self.floors):
+            raise ValueError(
+                "a floor of a later version is of the version that restricts the policy"
+            )
+        return self
 
     @model_validator(mode="after")
     def _never_lowered(self) -> Self:

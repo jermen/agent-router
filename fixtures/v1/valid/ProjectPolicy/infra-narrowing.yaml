@@ -5,6 +5,10 @@ allowed_manufacturers:
 - anthropic
 - openai
 max_sensitivity: internal
+profiles:
+- profile: reviewer
+  capabilities:
+  - read-repo
 budget:
   max_cost_usd: '5.00'
   max_agent_runs: 12

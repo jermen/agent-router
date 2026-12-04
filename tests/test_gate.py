@@ -17,22 +17,33 @@ from agent_router.contracts import (
     Cost,
     ExecutionPlan,
     LocalBindings,
+    ModelRegistry,
     ProjectConfig,
+    ProjectPolicy,
     RiskLevel,
     Role,
     RunIdentity,
+    Sensitivity,
     TaskContext,
     TaskResult,
+    TrustedPolicy,
     UseMode,
     decide,
     dispatch_blocker,
+    effective_policy,
     harness,
     push_blockers,
+    restricted,
 )
-from agent_router.contracts.base import text_digest
-from agent_router.contracts.gate import GateInputs
+from agent_router.contracts.base import (
+    WRITING_ROLES,
+    accepted_part,
+    restricting_part,
+    text_digest,
+)
+from agent_router.contracts.gate import GateInputs, gate_blockers, pin_blockers
 from agent_router.contracts.plan import ProposedNode
-from agent_router.contracts.result import CostSummary
+from agent_router.contracts.result import FOREIGN_INPUT_BLOCKERS, CostSummary
 from agent_router.contracts.run import AgentRun
 
 VALID = ROOT / "fixtures/v1/valid"
@@ -40,6 +51,7 @@ JOURNEYS = dict(harness.journeys(ROOT))
 ACCEPTED = harness.load_journey(ROOT, JOURNEYS["execute-accepted"])
 FALLBACK = harness.load_journey(ROOT, JOURNEYS["execute-accepted-paid-fallback"])
 CORRECTED = harness.load_journey(ROOT, JOURNEYS["execute-accepted-after-fix"])
+PLAN = harness.load_journey(ROOT, JOURNEYS["plan-only"])
 REQUIRED = CORRECTED.gate_inputs().required_checks
 REVISED_UNASKED = ["schedule: 'integrate' is revised before a review asked for it"]
 INTERACTIVE = UseMode.PERSONAL_INTERACTIVE
@@ -164,13 +176,16 @@ def test_an_account_is_one_login() -> None:
     document = _yaml("LocalBindings/gateway.yaml")
     codex = next(account for account in document["accounts"] if account["name"] == "alice-codex")
     codex["credential"] = "native:bob-codex"
-    other = dataclasses.replace(inputs, bindings=LocalBindings.parse(document))
+    bindings = LocalBindings.parse(document)
+    other = dataclasses.replace(ACCEPTED, bindings=bindings).gate_inputs()
     entry = inputs.registry.get("gpt-codex")
     assert entry is not None
     assert (
-        entry.exclusion(other.policy, other.bindings, sensitivity="internal", use_mode=INTERACTIVE)
+        entry.exclusion(other.policy, bindings, sensitivity="internal", use_mode=INTERACTIVE)
         == "account"
     )
+    # The registry also lists a model nobody has a login for on this machine.
+    assert (inputs.unbound, other.unbound) == ({"gemini-cli"}, {"gemini-cli", "gpt-codex"})
     blocker = dispatch_blocker(other, "gpt-codex", Role.IMPLEMENTER, INTERACTIVE)
     assert _code(blocker) == "policy_denied"
 
@@ -184,13 +199,16 @@ def test_a_subscription_runs_only_where_its_account_is_bound() -> None:
     codex = inputs.registry.get("gpt-codex")
     assert codex is not None
     here = codex.exclusion(
-        inputs.policy, inputs.bindings, sensitivity="internal", use_mode=INTERACTIVE
+        inputs.policy, ACCEPTED.bindings, sensitivity="internal", use_mode=INTERACTIVE
     )
     there = codex.exclusion(inputs.policy, laptop, sensitivity="internal", use_mode=INTERACTIVE)
     assert (here, there) == (None, "account")
-    elsewhere = dataclasses.replace(inputs, bindings=laptop)
+    elsewhere = dataclasses.replace(ACCEPTED, bindings=laptop).gate_inputs()
     blocker = dispatch_blocker(elsewhere, "gpt-codex", Role.IMPLEMENTER, INTERACTIVE)
-    assert _code(blocker) == "policy_denied"
+    assert blocker is not None and (blocker.code, blocker.message) == (
+        "policy_denied",
+        "'gpt-codex' as implementer: within the run's pins and not allowed now (account)",
+    )
 
 
 # --- before the push for CI ---------------------------------------------------------------------
@@ -216,16 +234,34 @@ def test_decisions_are_made_with_the_configuration_the_run_pinned() -> None:
     decision = decide(candidate, later)
     assert decision.decision == "blocked"
     assert _codes(decision.blockers) == ["policy_denied", "stale_evidence"]
+    # The decision says which inputs were not the run's. What the other
+    # configuration requires is not this run's to be told.
+    assert (decision.foreign_inputs, decision.required_checks) == (
+        ("project_config", "project"),
+        (),
+    )
     assert _code(dispatch_blocker(later, "gpt-codex", Role.IMPLEMENTER, INTERACTIVE)) is not None
     ci = dataclasses.replace(later, changed_paths=later.changed_paths | {".gitlab-ci.yml"})
     assert _codes(push_blockers(ci)) == ["policy_denied", "stale_evidence"]
+    # Nor what it says a CI job is. The other configuration still defines the
+    # job this patch would rewrite, and the check before the push ends at the
+    # inputs as every decision does.
+    document = _yaml("ProjectConfig/infra.yaml")
+    document["version"] = "v-new"
+    same_jobs = dataclasses.replace(ci, project=ProjectConfig.parse(document))
+    assert _codes(push_blockers(dataclasses.replace(same_jobs, project=inputs.project))) == [
+        "missing_evidence"
+    ]
+    assert push_blockers(same_jobs) == pin_blockers(same_jobs)
+    assert _codes(push_blockers(same_jobs)) == ["policy_denied", "stale_evidence"]
 
     # A repository the configuration does not cover is a refusal, not an empty list of checks.
     document = _yaml("ProjectConfig/infra.yaml")
     document["repositories"][0]["id"] = "infra-modules"
     elsewhere = dataclasses.replace(inputs, project=ProjectConfig.parse(document))
     assert _codes(push_blockers(elsewhere)) == ["policy_denied"]
-    assert decide(candidate, elsewhere).decision == "blocked"
+    refused = decide(candidate, elsewhere)
+    assert (refused.decision, refused.foreign_inputs) == ("blocked", ("repository",))
 
 
 def test_gate_inputs_are_derived_from_one_run() -> None:
@@ -299,6 +335,493 @@ def test_the_gate_produces_the_decision_a_result_records() -> None:
     assert (decision.subject, decision.policy_version) == (candidate.patch.subject, "3/1")
     assert decision.run_id == candidate.run_id
     assert set(decision.evidence) == {item.evidence_id for item in candidate.evidence}
+
+
+def _later_trusted(version: str, **changes: Any) -> TrustedPolicy:
+    """The journey's trusted policy as the operator has it later, under another version."""
+    document = ACCEPTED.trusted_policy.model_dump(mode="json")
+    return TrustedPolicy.parse({**document, "version": version, **changes})
+
+
+def _under(trusted: TrustedPolicy, journey: harness.Journey = ACCEPTED) -> GateInputs:
+    """A journey's gate inputs once a later trusted policy of the operator is in force."""
+    return dataclasses.replace(journey, later_policies=(trusted,)).gate_inputs()
+
+
+def _later_registry(
+    version: str, change: Any, journey: harness.Journey = ACCEPTED
+) -> ModelRegistry:
+    """A journey's registry as the operator has it later, under another version."""
+    document = journey.registry.model_dump(mode="json")
+    document["version"] = version
+    change({entry["id"]: entry for entry in document["models"]})
+    return ModelRegistry.parse(document)
+
+
+def _messages(decision: Any, about: str) -> list[str]:
+    return [blocker.message for blocker in decision.blockers if about in blocker.message]
+
+
+def test_a_decision_under_a_restricted_policy_can_be_made_again() -> None:
+    """The operator tightened the policy while the run was in flight, and the run went on.
+
+    What the run records from then on names the policy it was decided under,
+    and one name is one policy: the decision comes out the same whenever it is
+    made again from what it names, and never as its opposite.
+    """
+    accepted = ACCEPTED.policy()
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None and candidate.risk is not None
+    level = RiskLevel(candidate.risk.effective.risk)
+    assert (level, accepted.controls(level)) == (RiskLevel.MEDIUM, (True, False))
+
+    documents = {"4": _later_trusted("4", human_approval_from="medium")}
+    policy = restricted(accepted, documents["4"])
+    assert policy is not None and policy.controls(level) == (True, True)
+    assert (accepted.version, policy.version) == ("3/1", "3/1/4")
+
+    # The run assessed its risk again, under the policy it now has.
+    records = candidate.model_dump(mode="json")
+    records["risk"]["effective"].update(policy_version="3/1/4", requires_human_approval=True)
+    recorded = Candidate.parse(records)
+    inputs = _under(documents["4"])
+    assert (inputs.policy, inputs.accepted) == (policy, accepted)
+    decision = decide(recorded, inputs)
+    assert (decision.decision, decision.policy_version) == ("accepted", "3/1/4")
+
+    # Later, whatever is in force by then: the decision says what it was made
+    # under, and from the run's accepted policy and that one version of the
+    # trusted policy it is the same policy and the same decision again.
+    assert accepted_part(decision.policy_version) == accepted.version
+    restricting = restricting_part(decision.policy_version)
+    assert restricting == "4"
+    named = restricted(accepted, documents[restricting])
+    assert named == policy
+    assert decide(recorded, dataclasses.replace(inputs, policy=named)) == decision
+
+    # Under the policy of another name the same records are another policy's,
+    # and the gate says that. The accepted policy is such a one.
+    elsewhere = decide(recorded, ACCEPTED.gate_inputs())
+    assert (elsewhere.decision, elsewhere.policy_version) == ("blocked", "3/1")
+    assert "stale_evidence" in _codes(elsewhere.blockers)
+    # So is what the run had recorded before the restriction, under it.
+    earlier = decide(candidate, inputs)
+    assert (earlier.decision, earlier.policy_version) == ("blocked", "3/1/4")
+    assert "stale_evidence" in _codes(earlier.blockers)
+
+
+def test_work_of_a_model_the_operator_took_since_is_not_handed_over() -> None:
+    """The gate decides under the policy in force, for the whole of what the run recorded."""
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None
+    writers = {run.model.manufacturer for run in candidate.agent_runs if run.role in WRITING_ROLES}
+    assert writers == {"openai"}
+    inputs = _under(_later_trusted("4", allowed_manufacturers=["anthropic"]))
+    policy = inputs.policy
+    assert policy.allowed_manufacturers == ("anthropic",)
+    records = candidate.model_dump(mode="json")
+    records["risk"]["effective"]["policy_version"] = policy.version
+    refusal = decide(Candidate.parse(records), inputs)
+    assert (refusal.decision, refusal.policy_version) == ("blocked", "3/1/4")
+    # The refusal says that the work was the run's to do and is not any more.
+    # A dispatch the run was never allowed reads differently.
+    assert _messages(refusal, "gpt-codex") == [
+        "'gpt-codex' as implementer: within the run's pins and not allowed now (manufacturer)",
+        "'gpt-codex' as integrator: within the run's pins and not allowed now (manufacturer)",
+    ]
+    pinned = _later_registry("2026.12.1", lambda models: models["gpt-codex"].update(enabled=False))
+    never = dataclasses.replace(ACCEPTED, registry=pinned)
+    assert _messages(decide(candidate, never.gate_inputs()), "gpt-codex") == [
+        "'gpt-codex' as implementer: disabled, unverified for this use or not allowed",
+        "'gpt-codex' as integrator: disabled, unverified for this use or not allowed",
+    ]
+
+
+def test_a_decision_names_what_it_was_made_on_beyond_the_pins() -> None:
+    """The machine changes, and a decision says what it was when it was made.
+
+    The same candidate under the same policy name is accepted while the
+    writer's login is on the machine and refused once it is gone. These are
+    two records, not one name with two answers: each names the logins that
+    were missing, and from what it names it is reached again on any machine.
+    """
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None
+    inputs = ACCEPTED.gate_inputs()
+    accepted = decide(candidate, inputs)
+    assert (accepted.decision, accepted.registry_in_force, accepted.unbound) == (
+        "accepted",
+        None,
+        (),
+    )
+
+    bindings = ACCEPTED.bindings.model_dump(mode="json")
+    bindings["accounts"] = [a for a in bindings["accounts"] if a["name"] != "alice-codex"]
+    without = dataclasses.replace(ACCEPTED, bindings=LocalBindings.parse(bindings)).gate_inputs()
+    refused = decide(candidate, without)
+    assert (refused.decision, refused.policy_version, refused.unbound) == (
+        "blocked",
+        "3/1",
+        ("gpt-codex",),
+    )
+    assert _messages(refused, "gpt-codex") == [
+        "'gpt-codex' as implementer: within the run's pins and not allowed now (account)",
+        "'gpt-codex' as integrator: within the run's pins and not allowed now (account)",
+    ]
+    for machine in (inputs, without):
+        then = dataclasses.replace(machine, unbound=frozenset(accepted.unbound))
+        assert decide(candidate, then) == accepted
+        then = dataclasses.replace(machine, unbound=frozenset(refused.unbound))
+        assert decide(candidate, then) == refused
+    # A login the run never used is none of the decision's business.
+    idle = dataclasses.replace(inputs, unbound=frozenset({"kimi-coder", "gemini-cli"}))
+    assert decide(candidate, idle) == accepted
+    with pytest.raises(ValidationError, match="whose login is not at hand"):
+        type(accepted).parse({**accepted.model_dump(mode="json"), "unbound": ["gpt-codex"]})
+
+
+def test_what_the_registry_took_since_counts_at_the_gate() -> None:
+    """The gate asks what the router asks before a dispatch: the pins and the registry of today.
+
+    One rule serves both (``DispatchTerms``), so a qualification, a model, a
+    ceiling or a fallback step the operator has withdrawn is seen at the
+    hand-over as it is before a dispatch, and the decision names the registry.
+    """
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None
+
+    def decided(change: Any, journey: harness.Journey = ACCEPTED) -> Any:
+        later = _later_registry("2026.12.2", change, journey)
+        records = journey.result.candidate()
+        assert records is not None
+        decision = decide(
+            records, dataclasses.replace(journey, registry_in_force=later).gate_inputs()
+        )
+        assert decision.registry_in_force == "2026.12.2"
+        return decision
+
+    def role(models: dict[str, Any], model: str, name: str) -> dict[str, Any]:
+        found: dict[str, Any] = next(
+            q for q in models[model]["qualifications"] if q["role"] == name
+        )
+        return found
+
+    # A later registry that takes nothing changes no decision. It is named all the same.
+    assert decided(lambda models: None).decision == "accepted"
+
+    # The reviewer is not qualified for this risk any more: its approval does not count.
+    unreviewed = decided(
+        lambda models: role(models, "claude-sonnet", "reviewer").update(max_risk="low")
+    )
+    assert _codes(unreviewed.blockers) == ["missing_independent_review"]
+
+    since = "within the run's pins and not allowed now"
+    lowered = decided(
+        lambda models: role(models, "gpt-codex", "implementer").update(max_risk="low")
+    )
+    assert [b.message for b in lowered.blockers] == [
+        f"'gpt-codex' as implementer: {since} (qualification)"
+    ]
+    disabled = decided(lambda models: models["gpt-codex"].update(enabled=False))
+    assert _messages(disabled, "gpt-codex") == [
+        f"'gpt-codex' as implementer: {since} (disabled)",
+        f"'gpt-codex' as integrator: {since} (disabled)",
+    ]
+    public = decided(lambda models: models["claude-haiku"].update(max_sensitivity="public"))
+    assert _messages(public, "claude-haiku") == [
+        f"'claude-haiku' as classifier: {since} (sensitivity)",
+        f"'claude-haiku' as investigator: {since} (sensitivity)",
+    ]
+    # The ID names another model now: what the registry says of that one is not about this.
+    renamed = decided(lambda models: models["gpt-codex"].update(model="gpt-codex-next"))
+    assert _messages(renamed, "gpt-codex")[0] == f"'gpt-codex' as implementer: {since} (disabled)"
+
+    # A fallback the run took along an edge the operator has removed since.
+    step = decided(lambda models: models["gpt-codex"].update(fallback=[]), FALLBACK)
+    assert [b.message for b in step.blockers] == [
+        f"'kimi-coder' as implementer: {since} (fallback)"
+    ]
+    # In the pinned registry none of this is found: these were the run's to do.
+    assert decide(candidate, ACCEPTED.gate_inputs()).decision == "accepted"
+
+
+def test_a_dispatch_is_judged_by_the_data_the_run_was_given() -> None:
+    """The gate reads how sensitive the run's data was, not what a model could have taken."""
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None
+    inputs = ACCEPTED.gate_inputs()
+    assert inputs.sensitivity is Sensitivity.INTERNAL
+    assert inputs.sensitivity == ACCEPTED.context.eligibility.max_sensitivity
+
+    # Data above a model's pinned ceiling was never that model's to be given.
+    secret = dataclasses.replace(inputs, sensitivity=Sensitivity.RESTRICTED)
+    assert _messages(decide(candidate, secret), "gpt-codex") == [
+        "'gpt-codex' as implementer: disabled, unverified for this use or not allowed",
+        "'gpt-codex' as integrator: disabled, unverified for this use or not allowed",
+    ]
+    # The operator has lowered the tenant's ceiling below the data since.
+    lowered = _under(_later_trusted("4", max_sensitivity="public"))
+    assert lowered.policy.version == "3/1/4"
+    refusal = decide(candidate, lowered)
+    since = "within the run's pins and not allowed now (sensitivity)"
+    assert _messages(refusal, "as implementer") == [f"'gpt-codex' as implementer: {since}"]
+    assert _messages(refusal, "as reviewer") == [f"'claude-sonnet' as reviewer: {since}"]
+
+
+def test_a_refusal_for_a_policy_of_another_run_keeps_the_runs_own_name() -> None:
+    """A decision is named after the run. A policy that is not the run's gives it no name."""
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None
+    limits = ACCEPTED.trusted_policy.model_dump(mode="json")["limits"]
+    more = _later_trusted("4", limits={**limits, "max_retries": limits["max_retries"] + 1})
+    back = _later_trusted("5")
+    # Version 5 takes nothing from the run that was accepted under version 3.
+    assert restricted(ACCEPTED.policy(), back) is not None
+    assert restricted(ACCEPTED.policy(), back) == ACCEPTED.policy()
+
+    other = dataclasses.replace(ACCEPTED, trusted_policy=more, later_policies=(back,))
+    assert other.in_force().version == "4/1/5"
+    refusal = decide(candidate, other.gate_inputs())
+    assert (refusal.decision, refusal.policy_version) == ("blocked", "3/1")
+    # It says which input was not the run's, and that is all it says.
+    assert refusal.foreign_inputs == ("trusted_policy",)
+    assert [blocker.message for blocker in refusal.blockers] == [
+        "the trusted policy at hand is not the version the run was pinned to"
+    ]
+
+
+def test_a_refusal_for_inputs_that_are_not_the_runs_says_nothing_else() -> None:
+    """Inputs of another run are no ground for a statement about this one.
+
+    The gate does not examine the candidate under them. What it would have
+    found is not this run's to be told, and a refusal that held it could not be
+    reached again from anything the run has.
+    """
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None
+    inputs = ACCEPTED.gate_inputs()
+    # A candidate with real faults: nobody reviewed it and a login is gone.
+    faulty = Candidate.parse(
+        {
+            **candidate.model_dump(mode="json"),
+            "reviews": [],
+            "agent_runs": [
+                run.model_dump(mode="json")
+                for run in candidate.agent_runs
+                if run.role is not Role.REVIEWER
+            ],
+        }
+    )
+    unbound = dataclasses.replace(inputs, unbound=inputs.unbound | {"gpt-codex"})
+    own = decide(faulty, unbound)
+    assert _codes(own.blockers) == ["missing_independent_review", "policy_denied"]
+    assert (own.foreign_inputs, own.unbound) == ((), ("gpt-codex",))
+
+    other_registry = _later_registry("2026.12.2", lambda models: None)
+    other_project = ProjectConfig.parse({**_yaml("ProjectConfig/infra.yaml"), "version": "9"})
+    renamed = _yaml("ProjectConfig/infra.yaml")
+    renamed["repositories"][0]["id"] = "infra-modules"
+    project_policy = ProjectPolicy.parse(
+        {**ACCEPTED.project_policy.model_dump(mode="json"), "version": "7"}
+    )
+    of_another_trusted = dataclasses.replace(ACCEPTED, trusted_policy=_later_trusted("4"))
+    of_another_project = dataclasses.replace(ACCEPTED, project_policy=project_policy)
+    principal = ACCEPTED.identity.principal.model_copy(update={"tenant": "globex"})
+    tenant = ACCEPTED.identity.model_copy(update={"principal": principal})
+    given: dict[tuple[str, ...], GateInputs] = {
+        ("registry",): dataclasses.replace(unbound, registry=other_registry),
+        ("trusted_policy",): dataclasses.replace(unbound, policy=of_another_trusted.policy()),
+        ("project_policy",): dataclasses.replace(unbound, policy=of_another_project.policy()),
+        ("project_config", "project"): dataclasses.replace(unbound, project=other_project),
+        ("project",): dataclasses.replace(unbound, identity=tenant),
+        ("repository",): dataclasses.replace(unbound, project=ProjectConfig.parse(renamed)),
+    }
+    for names, foreign in given.items():
+        refusal = decide(faulty, foreign)
+        assert refusal.foreign_inputs == names, names
+        assert (refusal.decision, refusal.policy_version) == ("blocked", "3/1"), names
+        # Nothing of the candidate, of the machine or of the operator's present.
+        assert len(refusal.blockers) == len(names), names
+        assert (refusal.evidence, refusal.required_checks) == ((), ()), names
+        assert (refusal.unbound, refusal.registry_in_force) == ((), None), names
+        assert gate_blockers(faulty, foreign) == refusal.blockers
+        # One wording for each input, for the gate and for whoever reads the record.
+        assert refusal.blockers == tuple(FOREIGN_INPUT_BLOCKERS[name] for name in names), names
+    # The candidate's faults are found again as soon as the inputs are the run's.
+    assert decide(faulty, unbound) == own
+
+    # The record of such a refusal is all there is of it, so it has one form:
+    # the blocker of each input it names, in the gate's order, under the run's
+    # accepted pair, and nothing about a candidate nobody looked at.
+    recorded = refusal.model_dump(mode="json")
+    lint = {"code": "failed_check", "message": "check 'lint' failed"}
+    for wrong in (
+        {"decision": "accepted", "blockers": []},
+        {"evidence": [candidate.evidence[0].evidence_id]},
+        {"required_checks": ["lint"]},
+        {"unbound": ["gpt-codex"]},
+        {"registry_in_force": "2026.12.2"},
+        {"foreign_inputs": ["registry", "registry"]},
+        {"foreign_inputs": ["bindings"]},
+        {"blockers": [lint]},
+        {"blockers": [*recorded["blockers"], lint]},
+        {"blockers": [{**recorded["blockers"][0], "message": "the registry changed"}]},
+        {"foreign_inputs": ["registry"]},
+        {"foreign_inputs": ["repository", "registry"]},
+        {"policy_version": "3/1/4"},
+        # Without the name it would read as an ordinary refusal, and be made
+        # again on the run's own inputs as something else.
+        {"foreign_inputs": []},
+        {
+            "foreign_inputs": [],
+            "required_checks": ["lint"],
+            "blockers": [*recorded["blockers"], lint],
+        },
+    ):
+        document = {**recorded, **wrong}
+        with pytest.raises(ValidationError):
+            type(refusal).parse(document)
+    assert type(refusal).parse(recorded) == refusal
+
+
+def test_the_gate_decides_about_the_candidate_of_the_run_it_is_asked_about() -> None:
+    """A decision names one run. One run's records under another run's pins are no decision.
+
+    Asked before anything else: also where the inputs are not the run's, no
+    refusal comes out that carries one run's id under the pins of the other.
+    """
+    ours, theirs = ACCEPTED.result.candidate(), FALLBACK.result.candidate()
+    assert ours is not None and theirs is not None
+    assert (ours.run_id, ACCEPTED.policy().version) != (theirs.run_id, FALLBACK.policy().version)
+    inputs = ACCEPTED.gate_inputs()
+    stale = dataclasses.replace(inputs, registry=_later_registry("2026.12.2", lambda models: None))
+    assert decide(ours, stale).foreign_inputs == ("registry",)
+    elsewhere = ours.model_copy(update={"project": "elsewhere"})
+    for given in (inputs, stale):
+        for candidate in (theirs, elsewhere):
+            for ask in (decide, gate_blockers):
+                with pytest.raises(ValueError, match="not of the run the gate is asked about"):
+                    ask(candidate, given)
+    for given in (FALLBACK.gate_inputs(), inputs):
+        own = theirs if given is not inputs else ours
+        decision = decide(own, given)
+        assert (decision.run_id, decision.decision) == (given.identity.run_id, "accepted")
+
+    # A run that is not an execute run has no patch to hand over. That is a
+    # refusal of that run, under its pins.
+    planning = dataclasses.replace(
+        inputs, identity=inputs.identity.model_copy(update={"mode": PLAN.identity.mode})
+    )
+    refusal = decide(ours, planning)
+    assert (refusal.run_id, refusal.policy_version) == (ours.run_id, "3/1")
+    assert [blocker.message for blocker in refusal.blockers] == [
+        "the records do not belong to an execute run"
+    ]
+
+
+def test_a_refusal_for_a_policy_of_another_project_is_named_by_the_runs_own_pair() -> None:
+    """Version numbers say nothing across projects.
+
+    Two projects of one tenant were accepted under the same pair. A later
+    trusted policy takes something from the second and nothing from the first.
+    Given the second project's policy, the gate refuses for the first: under
+    the first run's pair, and not under what was left for the other project.
+    """
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None
+    infra = ACCEPTED.trusted_policy.model_dump(mode="json")["grants"][0]
+    web = {**infra, "project": "web"}
+    both = _later_trusted("3", grants=[infra, web])
+    narrowed = _later_trusted("4", grants=[infra, {**web, "principals": ["bob"]}])
+    ours = dataclasses.replace(ACCEPTED, trusted_policy=both)
+    assert ours.policy() == ACCEPTED.policy()
+    stays = restricted(ours.policy(), narrowed)
+    assert stays is not None and stays.version == "3/1"
+
+    theirs = effective_policy(
+        both,
+        ProjectPolicy.parse({"contract_version": "1", "project": "web", "version": "1"}),
+        ProjectConfig.parse({**_yaml("ProjectConfig/infra.yaml"), "project": "web"}),
+    )
+    left = restricted(theirs, narrowed)
+    assert theirs.version == "3/1" and left is not None and left.version == "3/1/4"
+
+    given = dataclasses.replace(ours.gate_inputs(), policy=left, accepted=theirs)
+    refusal = decide(candidate, given)
+    assert refusal.foreign_inputs == ("project",)
+    assert (refusal.decision, refusal.policy_version) == ("blocked", "3/1")
+    assert refusal.blockers == (FOREIGN_INPUT_BLOCKERS["project"],)
+
+
+def test_gate_inputs_under_a_restricted_policy_come_with_the_accepted_one() -> None:
+    documents = {
+        "request": ACCEPTED.request,
+        "identity": ACCEPTED.identity,
+        "context": ACCEPTED.context,
+        "project": ACCEPTED.project,
+        "registry": ACCEPTED.registry,
+        "bindings": ACCEPTED.bindings,
+    }
+    accepted = ACCEPTED.policy()
+    policy = restricted(accepted, _later_trusted("4", human_approval_from="medium"))
+    assert policy is not None
+    assert GateInputs.for_run(**documents, policy=policy, accepted=accepted).accepted == accepted
+    assert GateInputs.for_run(**documents, policy=accepted, accepted=accepted).accepted is None
+    named = "a restricted policy comes with the accepted policy it is named after"
+    for wrong in (None, policy, FALLBACK.policy()):
+        with pytest.raises(ValueError, match=named):
+            GateInputs.for_run(**documents, policy=policy, accepted=wrong)
+    with pytest.raises(ValueError, match="a policy that is not restricted is the accepted one"):
+        GateInputs.for_run(**documents, policy=accepted, accepted=FALLBACK.policy())
+
+
+def test_a_floor_of_a_later_policy_is_recorded_as_what_it_is() -> None:
+    """A rule the operator changed under the id it had stands beside what it was."""
+    floors = [dict(rule) for rule in ACCEPTED.trusted_policy.model_dump(mode="json")["risk_floors"]]
+    changed = next(rule for rule in floors if rule["id"] == "ci-and-policy")
+    changed.update(min_risk="medium", reason="Documentation", paths=["docs/**"], keywords=[])
+    inputs = _under(_later_trusted("4", risk_floors=floors))
+    assert inputs.policy.version == "3/1/4"
+    assert "docs/network.md" in inputs.changed_paths
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None
+
+    def refusals(*floors: dict[str, Any]) -> list[str]:
+        records = candidate.model_dump(mode="json")
+        records["risk"]["effective"]["policy_version"] = "3/1/4"
+        records["risk"]["floors"] += floors
+        return [blocker.message for blocker in decide(Candidate.parse(records), inputs).blockers]
+
+    later = {
+        "rule": "ci-and-policy",
+        "origin": "trusted",
+        "revision": "4",
+        "min_risk": "medium",
+        "reason": "Documentation",
+    }
+    unapplied = "floor 'ci-and-policy' matches the diff and was not applied"
+    # The diff touches documentation: the rule of version 4 matches it, the
+    # accepted rule of the same id (pipeline definitions, high) does not.
+    assert refusals() == [unapplied]
+    assert refusals(later) == []
+    # Recorded as the accepted rule it is neither: that rule has another level.
+    assert refusals({**later, "revision": None}) == [
+        "a recorded floor is not a floor of the policy",
+        unapplied,
+    ]
+    # As a rule of a version that did not restrict this policy it is no record at all.
+    with pytest.raises(ValidationError, match="of the version that restricts the policy"):
+        refusals({**later, "revision": "5"})
+    with pytest.raises(ValidationError, match="a floor of a later version is the trusted policy"):
+        Candidate.parse(
+            {
+                **candidate.model_dump(mode="json"),
+                "risk": {
+                    **candidate.model_dump(mode="json")["risk"],
+                    "floors": [{**later, "origin": "project"}],
+                },
+            }
+        )
 
 
 def test_a_decision_belongs_to_the_run_it_was_made_for() -> None:

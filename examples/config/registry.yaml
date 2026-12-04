@@ -1,0 +1,138 @@
+# Example model registry. Copy it to the router configuration directory and make it yours.
+#
+# Portable between installations of one tenant, apart from the account names.
+# Model names, context sizes and qualifications are the operator's to set: from
+# the provider's current model list and from their own evaluation, not from here.
+# Every verified use mode names the page that allows it (docs/use-modes.md).
+# Raise `version` with every change of content: a version names one content.
+contract_version: '1'
+version: 2026.12.2
+models:
+- id: claude-sonnet
+  family: claude
+  manufacturer: anthropic
+  provider: anthropic
+  model: claude-sonnet-5-5
+  runtime_adapter: claude-code
+  auth:
+    mode: native_subscription
+    credential: native:me-claude
+  account: me-claude
+  tenant: home
+  use_modes:
+  - mode: personal_interactive
+    status: verified
+    verified_on: 2026-12-02
+    source: https://code.claude.com/docs/en/legal-and-compliance
+  - mode: unattended
+    status: prohibited
+  capabilities:
+  - read-repo
+  - edit-files
+  - mcp
+  context_window: 200000
+  max_sensitivity: confidential
+  qualifications:
+  - role: classifier
+    max_risk: critical
+    tier: 3
+  - role: planner
+    max_risk: high
+    tier: 3
+  - role: implementer
+    max_risk: high
+    tier: 3
+  - role: reviewer
+    max_risk: high
+    tier: 3
+  cost:
+    kind: subscription
+  quota:
+    kind: reported
+  concurrency: 2
+  fallback:
+  - gpt-codex
+  enabled: true
+
+- id: gpt-codex
+  family: gpt
+  manufacturer: openai
+  provider: openai
+  model: gpt-6.2-astra
+  runtime_adapter: codex
+  auth:
+    mode: native_subscription
+    credential: native:me-codex
+  account: me-codex
+  tenant: home
+  use_modes:
+  - mode: personal_interactive
+    status: verified
+    verified_on: 2026-12-02
+    source: https://learn.chatgpt.com/docs/non-interactive-mode
+  - mode: unattended
+    status: prohibited
+  capabilities:
+  - read-repo
+  - edit-files
+  - mcp
+  context_window: 200000
+  max_sensitivity: confidential
+  qualifications:
+  - role: implementer
+    max_risk: high
+    tier: 3
+  - role: reviewer
+    max_risk: high
+    tier: 3
+  cost:
+    kind: subscription
+  quota:
+    kind: unknown
+  concurrency: 2
+  enabled: true
+
+# A metered model, disabled here. To use it: set the model name and the prices
+# from the provider's current lists (the values below are placeholders), allow
+# the manufacturer and the provider in the trusted policy, then enable it.
+# A run falls back to it from a subscription model only when the request states
+# a budget; without one the run blocks and says so.
+- id: kimi-api
+  family: kimi
+  manufacturer: moonshot
+  provider: moonshot
+  model: set-from-the-providers-model-list
+  runtime_adapter: openai-compatible
+  auth:
+    mode: api_key
+    credential: env:MOONSHOT_API_KEY
+  account: home-moonshot
+  tenant: home
+  use_modes:
+  - mode: personal_interactive
+    status: verified
+    verified_on: 2026-12-02
+    source: https://platform.kimi.ai/docs/agreement/modeluse
+  - mode: unattended
+    status: verified
+    verified_on: 2026-12-02
+    source: https://platform.kimi.ai/docs/agreement/modeluse
+  capabilities:
+  - read-repo
+  - edit-files
+  context_window: 256000
+  max_sensitivity: public
+  qualifications:
+  - role: implementer
+    max_risk: low
+    tier: 2
+    task_classes:
+    - docs
+  cost:
+    kind: metered
+    input_usd_per_mtok: '0.60'
+    output_usd_per_mtok: '2.50'
+  quota:
+    kind: unknown
+  concurrency: 2
+  enabled: false

@@ -1,0 +1,800 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000a1",
+  "project": "infra",
+  "mode": "execute",
+  "status": "completed",
+  "risk": {
+    "contract_version": "1",
+    "assessment_id": "risk_00000000000000000000000000000004",
+    "run_id": "run_000000000000000000000000000000a1",
+    "subject": {
+      "kind": "diff",
+      "digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+    },
+    "effective": {
+      "decided_by": "policy",
+      "policy_version": "3/1/4",
+      "risk": "medium",
+      "complexity": "moderate",
+      "requires_independent_review": true,
+      "requires_human_approval": true
+    },
+    "assessed_at": "2026-12-02T10:09:20Z",
+    "claim": {
+      "source": "model",
+      "model": "claude-haiku",
+      "risk": "medium",
+      "complexity": "moderate",
+      "blast_radius": "medium",
+      "uncertainty": "low",
+      "reversibility": "reversible",
+      "production_impact": true,
+      "data_sensitivity": "internal",
+      "required_capabilities": [
+        "edit-files",
+        "terraform"
+      ],
+      "rationale": "Adds one ingress rule in staging.",
+      "dependencies": [
+        "modules/network"
+      ]
+    },
+    "floors": [
+      {
+        "rule": "network-edge",
+        "origin": "project",
+        "min_risk": "medium",
+        "reason": "Touches modules/network"
+      }
+    ]
+  },
+  "plan": {
+    "contract_version": "1",
+    "plan_id": "plan_00000000000000000000000000000002",
+    "run_id": "run_000000000000000000000000000000a1",
+    "mode": "execute",
+    "origin": {
+      "source": "model",
+      "model": "claude-sonnet"
+    },
+    "limits": {
+      "decided_by": "policy",
+      "policy_version": "3/1",
+      "max_nodes": 12,
+      "max_depth": 5,
+      "max_fan_out": 4,
+      "max_parallel": 3,
+      "max_retries": 2
+    },
+    "nodes": [
+      {
+        "id": "inspect-network",
+        "role": "investigator",
+        "title": "Inspect the network module",
+        "instructions": "Report how staging security groups are declared.",
+        "capabilities": [
+          "read-repo"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-haiku",
+          "manufacturer": "anthropic",
+          "reason": "cheapest model qualified to investigate"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "inspect-monitoring",
+        "role": "investigator",
+        "title": "Check current load balancer health",
+        "instructions": "Read the staging load balancer state from monitoring.",
+        "capabilities": [
+          "monitoring-read"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-haiku",
+          "manufacturer": "anthropic",
+          "reason": "cheapest model qualified to investigate"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "add-rule",
+        "role": "implementer",
+        "title": "Add the ingress rule",
+        "instructions": "Add TCP 8443 from the office range to the staging group.",
+        "depends_on": [
+          "inspect-network",
+          "inspect-monitoring"
+        ],
+        "write_scope": [
+          "modules/network/staging/*.tf"
+        ],
+        "capabilities": [
+          "edit-files",
+          "terraform"
+        ],
+        "checks": [
+          "lint",
+          "terraform-validate"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "gpt-codex",
+          "manufacturer": "openai",
+          "reason": "qualified implementer with the terraform class"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "update-docs",
+        "role": "implementer",
+        "title": "Document the new rule",
+        "instructions": "Describe the rule in docs/network.md.",
+        "depends_on": [
+          "inspect-network"
+        ],
+        "write_scope": [
+          "docs/network.md"
+        ],
+        "capabilities": [
+          "edit-files"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "gpt-codex",
+          "manufacturer": "openai",
+          "reason": "qualified implementer with the terraform class"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "integrate",
+        "role": "integrator",
+        "title": "Assemble the patch",
+        "instructions": "Combine both patches on the run branch and rerun the checks.",
+        "depends_on": [
+          "add-rule",
+          "update-docs"
+        ],
+        "write_scope": [
+          "modules/network/staging/*.tf",
+          "docs/network.md"
+        ],
+        "capabilities": [
+          "edit-files",
+          "terraform"
+        ],
+        "checks": [
+          "lint",
+          "terraform-validate",
+          "terraform-plan"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "gpt-codex",
+          "manufacturer": "openai",
+          "reason": "qualified implementer with the terraform class"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "review",
+        "role": "reviewer",
+        "title": "Independent review",
+        "instructions": "Review the integrated diff against the ticket requirements.",
+        "depends_on": [
+          "integrate"
+        ],
+        "capabilities": [
+          "read-repo"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-sonnet",
+          "manufacturer": "anthropic",
+          "reason": "qualified reviewer of another manufacturer"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      }
+    ],
+    "estimate": {
+      "basis": "subscription"
+    }
+  },
+  "patch": {
+    "subject": {
+      "base_revision": "1111111111111111111111111111111111111111",
+      "head_revision": "2222222222222222222222222222222222222222",
+      "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+    },
+    "diff": {
+      "artifact_id": "art_00000000000000000000000000000001",
+      "run_id": "run_000000000000000000000000000000a1",
+      "kind": "diff",
+      "digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "size_bytes": 2048,
+      "media_type": "text/x-diff",
+      "created_at": "2026-12-02T10:09:00Z",
+      "base_revision": "1111111111111111111111111111111111111111",
+      "head_revision": "2222222222222222222222222222222222222222",
+      "retain_until": "2026-12-09T10:09:00Z"
+    },
+    "branch": "autoroute/run_000000000000000000000000000000a1",
+    "merge_request_url": "https://gitlab.example.com/acme/infra-live/-/merge_requests/731"
+  },
+  "agent_runs": [
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000001",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "classify",
+      "attempt": 1,
+      "role": "classifier",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "classifier",
+      "workspace": {
+        "kind": "none",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:00:00Z",
+      "finished_at": "2026-12-02T10:00:20Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000002",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "plan",
+      "attempt": 1,
+      "role": "planner",
+      "model": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-sonnet-5-5",
+        "actual_model": "claude-sonnet-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "planner",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:00:20Z",
+      "finished_at": "2026-12-02T10:01:30Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000003",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "inspect-network",
+      "attempt": 1,
+      "role": "investigator",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "reviewer",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:01:30Z",
+      "finished_at": "2026-12-02T10:03:00Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000004",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "inspect-monitoring",
+      "attempt": 1,
+      "role": "investigator",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "reviewer",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:01:30Z",
+      "finished_at": "2026-12-02T10:02:40Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000005",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "add-rule",
+      "attempt": 1,
+      "role": "implementer",
+      "model": {
+        "registry_id": "gpt-codex",
+        "manufacturer": "openai",
+        "runtime_adapter": "codex",
+        "requested_model": "gpt-6.2-astra",
+        "actual_model": "gpt-6.2-astra"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "worker",
+      "workspace": {
+        "kind": "worktree",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": true
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "input_tokens": 41200,
+        "cached_input_tokens": 30100,
+        "output_tokens": 3900,
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:03:00Z",
+      "finished_at": "2026-12-02T10:07:00Z",
+      "artifacts": [
+        {
+          "artifact_id": "art_00000000000000000000000000000002",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "log",
+          "digest": "sha256:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "size_bytes": 2048,
+          "media_type": "text/plain",
+          "created_at": "2026-12-02T10:07:00Z"
+        }
+      ]
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000006",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "update-docs",
+      "attempt": 1,
+      "role": "implementer",
+      "model": {
+        "registry_id": "gpt-codex",
+        "manufacturer": "openai",
+        "runtime_adapter": "codex",
+        "requested_model": "gpt-6.2-astra",
+        "actual_model": "gpt-6.2-astra"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "worker",
+      "workspace": {
+        "kind": "worktree",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": true
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:03:00Z",
+      "finished_at": "2026-12-02T10:05:00Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000007",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "integrate",
+      "attempt": 1,
+      "role": "integrator",
+      "model": {
+        "registry_id": "gpt-codex",
+        "manufacturer": "openai",
+        "runtime_adapter": "codex",
+        "requested_model": "gpt-6.2-astra",
+        "actual_model": "gpt-6.2-astra"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "worker",
+      "workspace": {
+        "kind": "worktree",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": true
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "input_tokens": 22000,
+        "output_tokens": 1500,
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:07:00Z",
+      "finished_at": "2026-12-02T10:09:00Z",
+      "artifacts": [
+        {
+          "artifact_id": "art_00000000000000000000000000000001",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "diff",
+          "digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+          "size_bytes": 2048,
+          "media_type": "text/x-diff",
+          "created_at": "2026-12-02T10:09:00Z",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "2222222222222222222222222222222222222222",
+          "retain_until": "2026-12-09T10:09:00Z"
+        }
+      ]
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000008",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "reassess",
+      "attempt": 1,
+      "role": "classifier",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "classifier",
+      "workspace": {
+        "kind": "none",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:09:00Z",
+      "finished_at": "2026-12-02T10:09:20Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000009",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "review",
+      "attempt": 1,
+      "role": "reviewer",
+      "model": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-sonnet-5-5",
+        "actual_model": "claude-sonnet-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "reviewer",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "2222222222222222222222222222222222222222",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "unknown"
+        }
+      },
+      "started_at": "2026-12-02T10:12:00Z",
+      "finished_at": "2026-12-02T10:15:00Z"
+    }
+  ],
+  "reviews": [
+    {
+      "contract_version": "1",
+      "review_id": "rev_00000000000000000000000000000001",
+      "run_id": "run_000000000000000000000000000000a1",
+      "reviewer": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "agent_run_id": "arun_00000000000000000000000000000009"
+      },
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "2222222222222222222222222222222222222222",
+        "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+      },
+      "contributors": [
+        "openai"
+      ],
+      "inputs": {
+        "requirements": [
+          "sha256:137120e3b008e522365f3180b57341ddda483f0990e967f940d310e16001a33e",
+          "sha256:8baa974b5475058fada33d6415d7793d486bcc6c30639d4aa81bed699e6fe256"
+        ],
+        "evidence": [
+          "ev_00000000000000000000000000000001",
+          "ev_00000000000000000000000000000002",
+          "ev_00000000000000000000000000000003"
+        ],
+        "implementer_rationale_included": false
+      },
+      "round": 1,
+      "opinion": {
+        "contract_version": "1",
+        "findings": [
+          {
+            "id": "cidr-comment",
+            "severity": "suggestion",
+            "title": "Name the office range",
+            "body": "Add a description to the rule.",
+            "file": "modules/network/staging/sg.tf",
+            "line": 42,
+            "evidence": "The rule has no description attribute.",
+            "uncertainty": "low"
+          }
+        ],
+        "verdict": "approve"
+      },
+      "created_at": "2026-12-02T10:15:00Z"
+    }
+  ],
+  "evidence": [
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000001",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "lint",
+      "kind": "lint",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "2222222222222222222222222222222222222222",
+        "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "trusted_runner",
+        "id": "router-runner@gateway"
+      },
+      "started_at": "2026-12-02T10:09:20Z",
+      "finished_at": "2026-12-02T10:09:35Z",
+      "artifacts": [
+        {
+          "artifact_id": "art_00000000000000000000000000000003",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "log",
+          "digest": "sha256:a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "size_bytes": 2048,
+          "media_type": "text/plain",
+          "created_at": "2026-12-02T10:09:35Z"
+        }
+      ]
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000002",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "terraform-validate",
+      "kind": "terraform_validate",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "2222222222222222222222222222222222222222",
+        "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "trusted_runner",
+        "id": "router-runner@gateway"
+      },
+      "started_at": "2026-12-02T10:09:35Z",
+      "finished_at": "2026-12-02T10:09:50Z"
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000003",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "terraform-plan",
+      "kind": "terraform_plan",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "2222222222222222222222222222222222222222",
+        "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "external_ci",
+        "id": "gitlab:pipeline/48600",
+        "job": "plan:staging",
+        "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48600"
+      },
+      "started_at": "2026-12-02T10:10:00Z",
+      "finished_at": "2026-12-02T10:12:00Z",
+      "plan_digest": "sha256:b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+      "destructive_changes": 0,
+      "replacements": 0,
+      "artifacts": [
+        {
+          "artifact_id": "art_00000000000000000000000000000004",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "iac_plan",
+          "digest": "sha256:b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "size_bytes": 2048,
+          "media_type": "application/json",
+          "created_at": "2026-12-02T10:12:00Z",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "2222222222222222222222222222222222222222"
+        }
+      ]
+    }
+  ],
+  "contributors": [
+    {
+      "model": "gpt-codex",
+      "manufacturer": "openai",
+      "roles": [
+        "implementer",
+        "integrator"
+      ]
+    }
+  ],
+  "gate": {
+    "decided_by": "policy",
+    "policy_version": "3/1/4",
+    "registry_in_force": null,
+    "unbound": [],
+    "foreign_inputs": [],
+    "run_id": "run_000000000000000000000000000000a1",
+    "subject": {
+      "base_revision": "1111111111111111111111111111111111111111",
+      "head_revision": "2222222222222222222222222222222222222222",
+      "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+    },
+    "decision": "accepted",
+    "required_checks": [
+      "lint",
+      "terraform-validate",
+      "terraform-plan"
+    ],
+    "evidence": [
+      "ev_00000000000000000000000000000001",
+      "ev_00000000000000000000000000000002",
+      "ev_00000000000000000000000000000003"
+    ],
+    "blockers": []
+  },
+  "external_actions": [
+    {
+      "key": "push-run-branch",
+      "revision": "2222222222222222222222222222222222222222",
+      "state": "confirmed"
+    },
+    {
+      "key": "open-merge-request",
+      "state": "confirmed"
+    }
+  ],
+  "cost": {
+    "measured": {
+      "basis": "unknown"
+    },
+    "estimated": {
+      "basis": "unknown"
+    },
+    "by_model": [
+      {
+        "model": "claude-haiku",
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "model": "claude-sonnet",
+        "cost": {
+          "basis": "unknown"
+        }
+      },
+      {
+        "model": "gpt-codex",
+        "cost": {
+          "basis": "subscription"
+        }
+      }
+    ],
+    "unknown_usage_runs": 1
+  },
+  "deployed": false,
+  "finished_at": "2026-12-02T10:15:30Z"
+}

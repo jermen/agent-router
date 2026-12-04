@@ -1,0 +1,12 @@
+{
+  "why": "A subscription login of the vendor's client is not pointed at another provider's endpoint.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/0/provider",
+      "value": "some-gateway"
+    }
+  ],
+  "error": "never by a reseller or a gateway"
+}

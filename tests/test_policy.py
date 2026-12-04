@@ -22,8 +22,10 @@ from agent_router.contracts import (
     Sensitivity,
     TrustedPolicy,
     effective_policy,
+    restricted,
     source_allowed,
 )
+from agent_router.contracts.base import glob_matches
 
 VALID = ROOT / "fixtures/v1/valid"
 
@@ -72,8 +74,16 @@ def test_project_narrows() -> None:
 
 
 WIDENING: list[tuple[str, dict[str, Any], str]] = [
-    ("forbidden provider", {"allowed_manufacturers": ["anthropic", "xai"]}, "adds ['xai']"),
-    ("new capability", {"allowed_capabilities": ["read-repo", "deploy"]}, "adds ['deploy']"),
+    (
+        "forbidden provider",
+        {"allowed_manufacturers": ["anthropic", "xai"]},
+        "allowed_manufacturers: item 2 is outside the ceiling",
+    ),
+    (
+        "new capability",
+        {"allowed_capabilities": ["read-repo", "deploy"]},
+        "allowed_capabilities: item 2 is outside the ceiling",
+    ),
     ("higher sensitivity", {"max_sensitivity": "restricted"}, "max_sensitivity is above"),
     (
         "bigger budget",
@@ -101,9 +111,13 @@ WIDENING: list[tuple[str, dict[str, Any], str]] = [
         },
         "replace a trusted floor",
     ),
-    ("another project", {"project": "shop"}, "is not granted to tenant"),
+    ("another project", {"project": "shop"}, "the project is not granted to tenant"),
     ("no manufacturers", {"allowed_manufacturers": []}, "allowed_manufacturers is empty"),
-    ("another provider", {"allowed_providers": ["anthropic", "bedrock"]}, "adds ['bedrock']"),
+    (
+        "another provider",
+        {"allowed_providers": ["anthropic", "bedrock"]},
+        "allowed_providers: item 2 is outside the ceiling",
+    ),
     ("no providers", {"allowed_providers": []}, "allowed_providers is empty"),
 ]
 
@@ -282,3 +296,161 @@ def test_a_policy_version_names_both_policies_apart() -> None:
 def test_required_controls_come_from_the_policy(risk: str, controls: tuple[bool, bool]) -> None:
     policy = effective_policy(TRUSTED, _project(), CONFIG)
     assert policy.controls(RiskLevel(risk)) == controls
+
+
+# --- what is left of an accepted policy under a later trusted policy -----------------------------
+
+
+def _later(change: Any = None, version: str = "4") -> TrustedPolicy:
+    """The trusted policy as the operator has it later, under another version."""
+    document = _load("TrustedPolicy", "acme.yaml")
+    document["version"] = version
+    if change is not None:
+        change(document)
+    return TrustedPolicy.parse(document)
+
+
+def _grant(document: dict[str, Any]) -> dict[str, Any]:
+    grant: dict[str, Any] = next(g for g in document["grants"] if g["project"] == "infra")
+    return grant
+
+
+def test_a_restricted_policy_is_named_after_both_its_sources() -> None:
+    """One name is one policy: a decision can be made again from the name it records."""
+    accepted = effective_policy(TRUSTED, _project(), CONFIG)
+    medium = RiskLevel.MEDIUM
+    assert (accepted.version, accepted.controls(medium)) == ("3/0", (True, False))
+
+    stricter = restricted(
+        accepted, _later(lambda policy: policy.update(human_approval_from="medium"))
+    )
+    assert stricter is not None
+    assert (stricter.version, stricter.controls(medium)) == ("3/0/4", (True, True))
+    assert (stricter.trusted_version, stricter.project_version) == ("3", "0")
+    assert stricter.restricted_by == "4"
+    # The same two sources give the same policy, whenever they are asked.
+    assert stricter == restricted(
+        accepted, _later(lambda policy: policy.update(human_approval_from="medium"))
+    )
+
+    # A version names one content: the accepted version restricts nothing.
+    assert restricted(accepted, TRUSTED) is accepted
+    # A later version that takes nothing from this run leaves it its policy and
+    # its name: what the run recorded so far is not made stale by it.
+    wider = _later(lambda policy: policy["budget"].update(max_parallel=16))
+    assert restricted(accepted, wider) is accepted
+    assert restricted(accepted, _later()) is accepted
+    # What restricts is applied to what was accepted, never to what was left of it.
+    with pytest.raises(ValueError, match="from the one that was accepted"):
+        restricted(stricter, _later(version="5"))
+
+
+def test_a_narrowed_grant_leaves_the_part_inside_it() -> None:
+    """Of two roots where one lies inside the other, the inner one is what both allow."""
+    accepted = effective_policy(TRUSTED, _project(), CONFIG)
+    assert accepted.openviking_roots == ("viking://resources/acme/",)
+
+    def narrow(policy: dict[str, Any]) -> None:
+        _grant(policy)["openviking_roots"] = [
+            "viking://resources/acme/ops/",
+            "viking://resources/elsewhere/",
+        ]
+
+    policy = restricted(accepted, _later(narrow))
+    assert policy is not None
+    assert policy.openviking_roots == ("viking://resources/acme/ops/",)
+    assert source_allowed(policy, "openviking", "viking://resources/acme/ops/runbooks/dns.md")
+    assert not source_allowed(policy, "openviking", "viking://resources/acme/finance/q3.md")
+    assert not source_allowed(policy, "openviking", "viking://resources/elsewhere/notes.md")
+
+    # The other way round: a project that reads a subtree keeps the subtree,
+    # whether the grant around it stays or is replaced by a wider one.
+    config = _load("ProjectConfig", "infra.yaml")
+    config["context"]["openviking_roots"] = ["viking://resources/acme/ops/"]
+    inner = effective_policy(TRUSTED, _project(), ProjectConfig.parse(config))
+
+    def widen(policy: dict[str, Any]) -> None:
+        _grant(policy)["openviking_roots"] = ["viking://resources/"]
+
+    assert restricted(inner, _later(widen)) is inner
+
+    def away(policy: dict[str, Any]) -> None:
+        _grant(policy)["openviking_roots"] = ["viking://resources/acme/finance/"]
+
+    moved = restricted(inner, _later(away))
+    assert moved is not None and moved.openviking_roots == ()
+
+
+def test_a_grant_that_is_only_listed_differently_restricts_nothing() -> None:
+    """Roots are compared by what they cover. Saying the same another way takes nothing.
+
+    A restricted policy has another name, and what a run recorded under the
+    accepted name would be stale under it. That is for a restriction, not for
+    a list the operator rearranged.
+    """
+    accepted = effective_policy(TRUSTED, _project(), CONFIG)
+    acme = "viking://resources/acme/"
+
+    def listed(*roots: str) -> TrustedPolicy:
+        return _later(lambda policy: _grant(policy).update(openviking_roots=list(roots)))
+
+    for same in (
+        listed(acme, "viking://resources/acme/ops/"),
+        listed("viking://resources/acme/ops/", acme),
+        listed(acme, acme.rstrip("/")),
+        listed("viking://resources/elsewhere/", acme),
+        listed("viking://resources/"),
+    ):
+        assert restricted(accepted, same) is accepted
+
+    # A project that reads two subtrees, one inside the other, has said one thing twice.
+    config = _load("ProjectConfig", "infra.yaml")
+    config["context"]["openviking_roots"] = [acme + "ops/", acme + "ops/runbooks/"]
+    twice = effective_policy(TRUSTED, _project(), ProjectConfig.parse(config))
+    assert restricted(twice, listed(acme)) is twice
+    narrowed = restricted(twice, listed(acme + "ops/runbooks/"))
+    assert narrowed is not None and narrowed.version == "3/0/4"
+    assert narrowed.openviking_roots == (acme + "ops/runbooks/",)
+
+
+def test_a_floor_the_operator_changed_applies_beside_what_it_was() -> None:
+    """A rule under the id it had is not merged with what it was.
+
+    A merged rule gives a path a level and a reason that neither version of the
+    rule gave it. Both rules stay, and each matches for itself.
+    """
+    accepted = effective_policy(TRUSTED, _project(), CONFIG)
+
+    def rewrite(policy: dict[str, Any]) -> None:
+        rule = next(rule for rule in policy["risk_floors"] if rule["id"] == "ci-and-policy")
+        rule.clear()
+        rule.update(
+            id="ci-and-policy", min_risk="medium", reason="Documentation", paths=["docs/**"]
+        )
+        policy["risk_floors"].append(
+            {"id": "dns", "min_risk": "high", "reason": "DNS", "paths": ["dns/**"]}
+        )
+
+    policy = restricted(accepted, _later(rewrite))
+    assert policy is not None and policy.version == "3/0/4"
+    assert policy.risk_floors == accepted.risk_floors
+    assert [(rule.id, revision) for rule, revision in policy.floors()] == [
+        ("destructive-iac", None),
+        ("identity-and-secrets", None),
+        ("ci-and-policy", None),
+        ("ci-and-policy", "4"),
+        ("dns", "4"),
+    ]
+
+    def matching(path: str) -> list[tuple[str, str, str | None]]:
+        return [
+            (rule.min_risk.value, rule.reason, revision)
+            for rule, revision in policy.floors()
+            if any(glob_matches(glob, path) for glob in rule.paths)
+        ]
+
+    ci = "Pipeline definitions and router policy decide what the gate checks"
+    assert matching("docs/new/guide.md") == [("medium", "Documentation", "4")]
+    assert matching("ci/deploy.yml") == [("high", ci, None)]
+    assert matching("dns/zone.tf") == [("high", "DNS", "4")]
+    assert matching("README.md") == []

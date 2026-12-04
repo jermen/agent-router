@@ -1,0 +1,80 @@
+contract_version: '1'
+tenant: acme
+version: '5'
+grants:
+- project: infra
+  principals:
+  - alice
+  - bob
+  jira_projects:
+  - OPS
+  openviking_roots:
+  - viking://resources/acme/
+allowed_modes:
+- plan
+- execute
+allowed_manufacturers:
+- anthropic
+- openai
+- moonshot
+allowed_providers:
+- anthropic
+- openai
+- moonshot
+allowed_capabilities:
+- read-repo
+- edit-files
+- terraform
+- monitoring-read
+profiles:
+- profile: planner
+  capabilities:
+  - read-repo
+  - monitoring-read
+- profile: reviewer
+  capabilities:
+  - read-repo
+  - monitoring-read
+- profile: worker
+  capabilities:
+  - read-repo
+  - edit-files
+  - terraform
+max_sensitivity: confidential
+budget:
+  max_cost_usd: '20.00'
+  max_agent_runs: 16
+  max_parallel: 4
+limits:
+  max_nodes: 12
+  max_depth: 5
+  max_fan_out: 4
+  max_retries: 2
+  max_lineage_depth: 1
+review_from: medium
+human_approval_from: high
+risk_floors:
+- id: destructive-iac
+  min_risk: high
+  reason: Terraform resource removal or replacement
+  keywords:
+  - destroy
+  - force_destroy
+  - prevent_destroy
+- id: identity-and-secrets
+  min_risk: high
+  reason: IAM, secrets and credentials
+  paths:
+  - '**/iam/**'
+  - '**/secrets/**'
+  keywords:
+  - aws_iam_
+  - vault_policy
+- id: ci-and-policy
+  min_risk: high
+  reason: Pipeline definitions and router policy decide what the gate checks
+  paths:
+  - .gitlab-ci.yml
+  - ci/**
+  - .github/workflows/**
+  - .agent-router/**

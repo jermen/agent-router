@@ -1,0 +1,12 @@
+{
+  "why": "A policy that nothing restricted has the floors it was accepted with and no later ones.",
+  "base": "under-a-restricted-policy.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/effective/policy_version",
+      "value": "3/1"
+    }
+  ],
+  "error": "a floor of a later version is of the version that restricts the policy"
+}

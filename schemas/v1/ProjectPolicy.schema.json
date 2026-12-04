@@ -45,6 +45,35 @@
       "title": "Mode",
       "type": "string"
     },
+    "ProfileCapabilities": {
+      "additionalProperties": false,
+      "description": "What the child runtimes of one tool profile may be given.\n\nThe profile of a role is portable; the endpoints that serve it are local\n(``EndpointBinding.profiles``). The operator sets each profile's ceiling in\nthe trusted policy and a repository can narrow it for its own project, so\ntwo projects on one machine can give their reviewers different reach.",
+      "properties": {
+        "capabilities": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "planner",
+            "reviewer",
+            "worker"
+          ],
+          "title": "Profile",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile",
+        "capabilities"
+      ],
+      "title": "ProfileCapabilities",
+      "type": "object"
+    },
     "RiskFloorRule": {
       "additionalProperties": false,
       "description": "Deterministic floor: matching paths or keywords raise the minimum risk.",
@@ -114,7 +143,7 @@
   "$id": "urn:agent-router:schema:v1:ProjectPolicy",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Repository-owned policy. Every field can only narrow the trusted policy.\n\n``None`` inherits the ceiling; an empty list of capabilities means none at\nall. Risk floors are added to the trusted ones.",
+  "description": "Repository-owned policy. Every field can only narrow the trusted policy.\n\n``None`` inherits the ceiling; an empty list of capabilities means none at\nall. A profile that is listed is narrowed to what is listed, one that is not\ninherits. Risk floors are added to the trusted ones.",
   "properties": {
     "allowed_capabilities": {
       "anyOf": [
@@ -216,6 +245,14 @@
         }
       ],
       "default": null
+    },
+    "profiles": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProfileCapabilities"
+      },
+      "title": "Profiles",
+      "type": "array"
     },
     "project": {
       "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",

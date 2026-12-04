@@ -26,6 +26,20 @@ allowed_capabilities:
 - edit-files
 - terraform
 - monitoring-read
+profiles:
+- profile: planner
+  capabilities:
+  - read-repo
+  - monitoring-read
+- profile: reviewer
+  capabilities:
+  - read-repo
+  - monitoring-read
+- profile: worker
+  capabilities:
+  - read-repo
+  - edit-files
+  - terraform
 max_sensitivity: confidential
 budget:
   max_cost_usd: '20.00'

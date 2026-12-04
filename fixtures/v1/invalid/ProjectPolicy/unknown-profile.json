@@ -1,0 +1,15 @@
+{
+  "why": "The router's own profile is not a project's to set.",
+  "base": "infra-narrowing.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/profiles/-",
+      "value": {
+        "profile": "router",
+        "capabilities": []
+      }
+    }
+  ],
+  "error": "Input should be"
+}

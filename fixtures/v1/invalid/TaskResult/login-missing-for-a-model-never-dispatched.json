@@ -1,0 +1,12 @@
+{
+  "why": "A decision names a missing login for the models whose work it was asked about. A model the run never dispatched is not the decision's business.",
+  "base": "execute-blocked-login-lost.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/gate/unbound/-",
+      "value": "gemini-cli"
+    }
+  ],
+  "error": "a gate decision names a missing login of a model the run dispatched"
+}

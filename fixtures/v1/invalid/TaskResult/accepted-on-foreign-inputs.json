@@ -1,0 +1,14 @@
+{
+  "why": "A gate that was given inputs of another run refuses to decide. A decision that names such an input accepts nothing and rests on nothing else.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/foreign_inputs",
+      "value": [
+        "registry"
+      ]
+    }
+  ],
+  "error": "a decision on inputs that were not the run's is a refusal that rests on nothing else"
+}

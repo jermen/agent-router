@@ -116,7 +116,7 @@ that no role stack lists an `agent-router` tool.
 
 | Mode | Meaning | Status in the MVP |
 | --- | --- | --- |
-| `native_subscription` + `personal_interactive` | The user's own login in the vendor's CLI, delegation the user triggered from their own session | Supported once verified per provider and recorded with a dated source in the registry (TCD-63) |
+| `native_subscription` + `personal_interactive` | The user's own login in the vendor's CLI, delegation the user triggered from their own session | Supported once verified per provider and recorded with a dated source in the registry; what was read is in [use-modes.md](../use-modes.md) |
 | `native_subscription` + `unattended` | Shared or scheduled use of a personal subscription | Disabled. A registry entry that records it as verified does not validate |
 | `api_key` + either use mode | Paid API under an organisation key from a secret store | Supported per model once verified; never a silent fallback from a subscription |
 
@@ -129,8 +129,9 @@ schema refuses an enabled model without a verified mode.
 does not depend on that record to know a fallback when it sees one: any later
 attempt of a node on another model is decided as a fallback of the attempt before
 it, and one that does not name a failed attempt is refused (ADR 0005). When the edge
-leads from a model that is not metered to one that is, the request must state a
-budget above zero (`TaskRequest.budget`); that amount is the caller's consent.
+leads from a model that is not metered to one that may bill (a metered model, or
+one whose price is unknown: only a subscription is known not to bill per use),
+the request must state a budget above zero (`TaskRequest.budget`); that amount is the caller's consent.
 Without it the dispatch is refused before it happens, the run ends `blocked` with
 `paid_fallback_consent`, and the person can submit again with a budget. Eligibility,
 policy and qualification are checked for the fallback model exactly as for the first
@@ -143,4 +144,4 @@ tenant under the same credential reference (exclusion reason `account`), so a
 shared registry never makes one person's installation run on another's login, and
 an adapter is never left with two answers about which login to use. The binding is
 configuration. That the login behind it exists and belongs to the person is
-verified on the installation (TCD-63, TCD-66).
+verified on the installation: readiness in ADR 0009, the login itself in TCD-64.

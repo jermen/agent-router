@@ -79,13 +79,11 @@ class CheckDef(Contract):
     @model_validator(mode="after")
     def _one_runner(self) -> Self:
         if (self.argv is None) == (self.ci_job is None) or self.argv == ():
-            raise ValueError(f"check '{self.id}' is either an argument vector or a CI job")
+            raise ValueError("a check is either an argument vector or a CI job")
         if (self.ci_job is not None) != bool(self.ci_definition):
-            raise ValueError(
-                f"check '{self.id}': a CI job names the files that define it, a local one has none"
-            )
+            raise ValueError("a CI job names the files that define it, a local check has none")
         if not all(is_relative_glob(pattern) for pattern in self.ci_definition):
-            raise ValueError(f"check '{self.id}' has a definition path outside the repository")
+            raise ValueError("a check has a definition path outside the repository")
         return self
 
     def defined_by(self, paths: Iterable[str]) -> bool:
@@ -109,6 +107,14 @@ class ContextConfig(Contract):
 
 
 class ProjectConfig(VersionedContract):
+    """A repository's own description of its project.
+
+    It is read from a commit anybody with push access can write, and the text
+    of a refusal goes to the caller's agent, to logs and to tickets. What a
+    rule here says about a document it refuses therefore names places, never
+    values. The same holds for every contract a project document is made of.
+    """
+
     project: Slug
     version: Version
     repositories: tuple[RepositoryDef, ...] = Field(min_length=1)
@@ -120,11 +126,16 @@ class ProjectConfig(VersionedContract):
         checks = tuple(check.id for check in self.checks)
         if not unique(checks) or not unique(tuple(repo.id for repo in self.repositories)):
             raise ValueError("repository and check ids must be unique")
-        for repo in self.repositories:
-            missing = set(repo.required_checks) - set(checks)
+        for place, repo in enumerate(self.repositories):
+            missing = [
+                str(item + 1)
+                for item, check in enumerate(repo.required_checks)
+                if check not in checks
+            ]
             if missing:
                 raise ValueError(
-                    f"repository '{repo.id}' requires undefined checks {sorted(missing)}"
+                    f"repositories: item {place + 1} requires undefined checks "
+                    f"(required_checks: item {', '.join(missing)})"
                 )
         return self
 
@@ -144,9 +155,9 @@ class RiskFloorRule(Contract):
     @model_validator(mode="after")
     def _matches_something(self) -> Self:
         if not self.paths and not self.keywords:
-            raise ValueError(f"risk floor '{self.id}' matches nothing")
+            raise ValueError("a risk floor matches nothing")
         if not all(is_relative_glob(pattern) for pattern in self.paths):
-            raise ValueError(f"risk floor '{self.id}' has a path outside the repository")
+            raise ValueError("a risk floor has a path outside the repository")
         return self
 
 
@@ -162,6 +173,36 @@ class DelegationLimits(Contract):
     max_fan_out: int = Field(ge=1, le=16)
     max_retries: int = Field(ge=0, le=5)
     max_lineage_depth: int = Field(ge=1, le=MAX_LINEAGE_DEPTH)
+
+
+#: The child runtimes a tool profile is for. The router's own profile reads
+#: context and is not something a run's models are given.
+ChildProfile = Literal["planner", "reviewer", "worker"]
+CHILD_PROFILES: tuple[ChildProfile, ...] = ("planner", "reviewer", "worker")
+
+
+class ProfileCapabilities(Contract):
+    """What the child runtimes of one tool profile may be given.
+
+    The profile of a role is portable; the endpoints that serve it are local
+    (``EndpointBinding.profiles``). The operator sets each profile's ceiling in
+    the trusted policy and a repository can narrow it for its own project, so
+    two projects on one machine can give their reviewers different reach.
+    """
+
+    profile: ChildProfile
+    capabilities: tuple[Slug, ...]
+
+    @model_validator(mode="after")
+    def _listed_once(self) -> Self:
+        if not unique(self.capabilities):
+            raise ValueError(f"profile '{self.profile}' lists a capability twice")
+        return self
+
+
+def _profiles_once(profiles: tuple[ProfileCapabilities, ...]) -> None:
+    if not unique(tuple(entry.profile for entry in profiles)):
+        raise ValueError("a profile is defined once")
 
 
 class ProjectGrant(Contract):
@@ -190,6 +231,9 @@ class TrustedPolicy(VersionedContract):
     #: Who may serve a model. A reseller of an allowed manufacturer is a separate decision.
     allowed_providers: tuple[Slug, ...] = Field(min_length=1)
     allowed_capabilities: tuple[Slug, ...]
+    #: Per tool profile, the part of ``allowed_capabilities`` its child runtimes
+    #: may be given. A profile that is not listed may be given all of them.
+    profiles: tuple[ProfileCapabilities, ...] = ()
     max_sensitivity: Sensitivity
     budget: Budget
     limits: DelegationLimits
@@ -201,6 +245,12 @@ class TrustedPolicy(VersionedContract):
     def _sound(self) -> Self:
         if not unique(tuple(grant.project for grant in self.grants)):
             raise ValueError("a project is granted once")
+        _profiles_once(self.profiles)
+        for entry in self.profiles:
+            if set(entry.capabilities) - set(self.allowed_capabilities):
+                raise ValueError(
+                    f"profile '{entry.profile}' has a capability outside allowed_capabilities"
+                )
         if not unique(tuple(rule.id for rule in self.risk_floors)):
             raise ValueError("risk floor ids must be unique")
         if risk_rank(self.human_approval_from) > risk_rank(RiskLevel.HIGH):
@@ -214,7 +264,8 @@ class ProjectPolicy(VersionedContract):
     """Repository-owned policy. Every field can only narrow the trusted policy.
 
     ``None`` inherits the ceiling; an empty list of capabilities means none at
-    all. Risk floors are added to the trusted ones.
+    all. A profile that is listed is narrowed to what is listed, one that is not
+    inherits. Risk floors are added to the trusted ones.
     """
 
     project: Slug
@@ -223,26 +274,43 @@ class ProjectPolicy(VersionedContract):
     allowed_manufacturers: tuple[Slug, ...] | None = None
     allowed_providers: tuple[Slug, ...] | None = None
     allowed_capabilities: tuple[Slug, ...] | None = None
+    profiles: tuple[ProfileCapabilities, ...] = ()
     max_sensitivity: Sensitivity | None = None
     budget: Budget | None = None
     review_from: RiskLevel | None = None
     human_approval_from: RiskLevel | None = None
     risk_floors: tuple[RiskFloorRule, ...] = ()
 
+    @model_validator(mode="after")
+    def _sound(self) -> Self:
+        _profiles_once(self.profiles)
+        return self
+
 
 class EffectivePolicy(Contract):
-    """Result of narrowing; recorded with the run by the versions of its sources."""
+    """Result of narrowing; recorded with the run by the versions of its sources.
+
+    ``version`` names exactly one policy. The policy a run was accepted under
+    is the pair of its sources. What is left of it under a later trusted policy
+    (``restricted``) is another policy and says which version restricted it, so
+    a decision made under it can be made again from what the decision names.
+    """
 
     tenant: Slug
     project: Slug
     trusted_version: Version
     project_version: Version
     config_version: Version
+    #: The later version of the trusted policy this policy was restricted by.
+    #: ``None``: the policy as it was accepted.
+    restricted_by: Version | None = None
     principals: tuple[Slug, ...]
     allowed_modes: tuple[Mode, ...]
     allowed_manufacturers: tuple[Slug, ...]
     allowed_providers: tuple[Slug, ...]
     allowed_capabilities: tuple[Slug, ...]
+    #: Every child profile, with what its runtimes may be given in this project.
+    profiles: tuple[ProfileCapabilities, ...]
     jira_projects: tuple[JiraProject, ...]
     openviking_roots: tuple[VikingRoot, ...]
     max_sensitivity: Sensitivity
@@ -250,12 +318,50 @@ class EffectivePolicy(Contract):
     limits: DelegationLimits
     review_from: RiskLevel
     human_approval_from: RiskLevel
+    #: The floors the run was accepted with. Nothing is taken from them later.
     risk_floors: tuple[RiskFloorRule, ...]
+    #: The floors of the restricting version that the accepted ones do not
+    #: contain word for word. They apply beside the accepted floors, each by
+    #: its own matchers, at its own level and for its own reason.
+    later_floors: tuple[RiskFloorRule, ...] = ()
+
+    @model_validator(mode="after")
+    def _every_profile(self) -> Self:
+        if tuple(entry.profile for entry in self.profiles) != CHILD_PROFILES:
+            raise ValueError("an effective policy states every child profile, once and in order")
+        for entry in self.profiles:
+            if set(entry.capabilities) - set(self.allowed_capabilities):
+                raise ValueError(
+                    f"profile '{entry.profile}' has a capability outside allowed_capabilities"
+                )
+        if self.restricted_by == self.trusted_version:
+            raise ValueError("a policy is restricted by another version than its own")
+        if self.later_floors and self.restricted_by is None:
+            raise ValueError("later floors come from the version that restricts the policy")
+        if not unique(tuple(rule.id for rule in self.later_floors)):
+            raise ValueError("risk floor ids must be unique")
+        return self
 
     @property
     def version(self) -> str:
-        """What a decision records as its ``policy_version``."""
-        return f"{self.trusted_version}/{self.project_version}"
+        """What a decision records as its ``policy_version``. One name, one policy."""
+        accepted = f"{self.trusted_version}/{self.project_version}"
+        return accepted if self.restricted_by is None else f"{accepted}/{self.restricted_by}"
+
+    def floors(self) -> tuple[tuple[RiskFloorRule, Version | None], ...]:
+        """Every floor that applies, with the later version it is from (``None``: as accepted).
+
+        A rule is known by its id and that version together: the operator may
+        have changed a rule since under the id it had, and then both apply.
+        """
+        return (
+            *((rule, None) for rule in self.risk_floors),
+            *((rule, self.restricted_by) for rule in self.later_floors),
+        )
+
+    def capabilities_of(self, profile: ChildProfile) -> tuple[Slug, ...]:
+        """What the child runtimes of a tool profile may be given in this project."""
+        return next(entry.capabilities for entry in self.profiles if entry.profile == profile)
 
     def controls(self, risk: RiskLevel) -> tuple[bool, bool]:
         """What a risk level demands: (independent review, human approval).
@@ -289,18 +395,21 @@ def effective_policy(
         violations.append("project configuration and project policy name different projects")
     grant = next((g for g in trusted.grants if g.project == project.project), None)
     if grant is None:
-        violations.append(
-            f"project '{project.project}' is not granted to tenant '{trusted.tenant}'"
-        )
+        violations.append(f"the project is not granted to tenant '{trusted.tenant}'")
+
+    def beyond(name: str, places: list[int], ceiling: str = "the ceiling") -> None:
+        # A violation says where, not what: the value is somebody's text, and a
+        # refusal repeats nothing of a document.
+        if places:
+            items = ", ".join(str(place + 1) for place in places)
+            violations.append(f"{name}: item {items} is outside {ceiling}")
 
     def subset[T](
         name: str, wanted: tuple[T, ...] | None, ceiling: tuple[T, ...], *, may_be_empty: bool
     ) -> tuple[T, ...]:
         if wanted is None:
             return ceiling
-        extra = [str(value) for value in wanted if value not in ceiling]
-        if extra:
-            violations.append(f"{name} adds {sorted(extra)}")
+        beyond(name, [place for place, value in enumerate(wanted) if value not in ceiling])
         if not wanted and not may_be_empty:
             violations.append(f"{name} is empty")
         return tuple(value for value in ceiling if value in wanted)
@@ -327,18 +436,47 @@ def effective_policy(
         may_be_empty=True,
     )
 
+    # A profile's ceiling is the operator's, inside what the project left of the
+    # capabilities; the project can take from it and add nothing.
+    operator = {entry.profile: entry.capabilities for entry in trusted.profiles}
+    narrowed = {entry.profile: entry.capabilities for entry in project.profiles}
+    profiles = tuple(
+        ProfileCapabilities(
+            profile=name,
+            capabilities=subset(
+                f"profiles.{name}",
+                narrowed.get(name),
+                tuple(
+                    capability
+                    for capability in operator.get(name, trusted.allowed_capabilities)
+                    if capability in capabilities
+                ),
+                may_be_empty=True,
+            ),
+        )
+        for name in CHILD_PROFILES
+    )
+
     granted_jira = grant.jira_projects if grant else ()
     granted_roots = grant.openviking_roots if grant else ()
-    extra_jira = sorted(set(config.context.jira_projects) - set(granted_jira))
-    if extra_jira:
-        violations.append(f"context.jira_projects adds {extra_jira}")
-    extra_roots = sorted(
-        root
-        for root in config.context.openviking_roots
-        if not any(_within(root, ceiling) for ceiling in granted_roots)
+    beyond(
+        "context.jira_projects",
+        [
+            place
+            for place, key in enumerate(config.context.jira_projects)
+            if key not in granted_jira
+        ],
+        "the grant",
     )
-    if extra_roots:
-        violations.append(f"context.openviking_roots adds {extra_roots}")
+    beyond(
+        "context.openviking_roots",
+        [
+            place
+            for place, root in enumerate(config.context.openviking_roots)
+            if not any(_within(root, ceiling) for ceiling in granted_roots)
+        ],
+        "the grant",
+    )
 
     sensitivity = project.max_sensitivity or trusted.max_sensitivity
     if sensitivity_rank(sensitivity) > sensitivity_rank(trusted.max_sensitivity):
@@ -381,6 +519,7 @@ def effective_policy(
         allowed_manufacturers=manufacturers,
         allowed_providers=providers,
         allowed_capabilities=capabilities,
+        profiles=profiles,
         jira_projects=config.context.jira_projects,
         openviking_roots=config.context.openviking_roots,
         max_sensitivity=sensitivity,
@@ -389,6 +528,130 @@ def effective_policy(
         review_from=review_from,
         human_approval_from=human_from,
         risk_floors=trusted.risk_floors + project.risk_floors,
+    )
+
+
+def _outermost(roots: Iterable[str]) -> tuple[str, ...]:
+    """The roots that lie in no other of them, each once: the same subtrees, said shortest."""
+    kept: list[str] = []
+    for root in roots:
+        if not any(_within(root, other) for other in kept):
+            kept = [other for other in kept if not _within(other, root)] + [root]
+    return tuple(kept)
+
+
+def restricted(policy: EffectivePolicy, trusted: TrustedPolicy) -> EffectivePolicy | None:
+    """What is left of an accepted policy under the operator's policy of today.
+
+    A run keeps the policy it was accepted under for what it may do at most.
+    The operator's policy of today can only take from it: every list is the
+    part both allow, every number and level the stricter of the two, and the
+    floors of today apply beside the accepted ones. Nothing that was added to
+    the ceiling since is given to the run.
+
+    The result is a function of its two arguments and of nothing else, and it
+    is named after both: the accepted versions stay, they say what the run was
+    pinned to, and ``restricted_by`` says whose restrictions were applied. A
+    record made under it names it (``EffectivePolicy.version``), and whoever
+    has the accepted policy and that version of the trusted policy gets the
+    same policy again. A version names one content, so the trusted policy of
+    the accepted version restricts nothing.
+
+    ``None`` when the project is no longer the tenant's or no longer granted,
+    or when no mode is left: there is nothing to continue under.
+    """
+    if policy.restricted_by is not None:
+        raise ValueError("a policy is restricted from the one that was accepted")
+    if trusted.version == policy.trusted_version:
+        return policy
+    grant = next((g for g in trusted.grants if g.project == policy.project), None)
+    modes = tuple(mode for mode in policy.allowed_modes if mode in trusted.allowed_modes)
+    if trusted.tenant != policy.tenant or grant is None or not modes:
+        return None
+
+    def both[T](pinned: tuple[T, ...], today: tuple[T, ...]) -> tuple[T, ...]:
+        return tuple(value for value in pinned if value in today)
+
+    capabilities = both(policy.allowed_capabilities, trusted.allowed_capabilities)
+    operator = {entry.profile: entry.capabilities for entry in trusted.profiles}
+    profiles = tuple(
+        ProfileCapabilities(
+            profile=entry.profile,
+            capabilities=tuple(
+                capability
+                for capability in entry.capabilities
+                if capability in capabilities
+                and capability in operator.get(entry.profile, trusted.allowed_capabilities)
+            ),
+        )
+        for entry in policy.profiles
+    )
+
+    def lower(pinned: RiskLevel, today: RiskLevel) -> RiskLevel:
+        return pinned if risk_rank(pinned) <= risk_rank(today) else today
+
+    # Of two roots where one lies inside the other, the inner one is what both
+    # allow. A grant that was narrowed to a subtree leaves that subtree. A grant
+    # that names a subtree beside the root around it allows what it allowed
+    # before: roots are compared by what they cover, not by how they are listed.
+    inner: list[str] = []
+    for root in policy.openviking_roots:
+        for ceiling in grant.openviking_roots:
+            if _within(root, ceiling):
+                inner.append(root)
+            elif _within(ceiling, root):
+                inner.append(ceiling)
+    covered = _outermost(inner)
+    roots = (
+        policy.openviking_roots
+        if set(covered) == set(_outermost(policy.openviking_roots))
+        else covered
+    )
+
+    stricter_sensitivity = min(
+        policy.max_sensitivity, trusted.max_sensitivity, key=sensitivity_rank
+    )
+    left = {
+        "restricted_by": trusted.version,
+        "principals": both(policy.principals, grant.principals),
+        "allowed_modes": modes,
+        "allowed_manufacturers": both(policy.allowed_manufacturers, trusted.allowed_manufacturers),
+        "allowed_providers": both(policy.allowed_providers, trusted.allowed_providers),
+        "allowed_capabilities": capabilities,
+        "profiles": profiles,
+        "jira_projects": both(policy.jira_projects, grant.jira_projects),
+        "openviking_roots": roots,
+        "max_sensitivity": stricter_sensitivity,
+        "budget": Budget(
+            **{
+                name: min(getattr(policy.budget, name), getattr(trusted.budget, name))
+                for name in Budget.model_fields
+            }
+        ),
+        "limits": DelegationLimits(
+            **{
+                name: min(getattr(policy.limits, name), getattr(trusted.limits, name))
+                for name in DelegationLimits.model_fields
+            }
+        ),
+        "review_from": lower(policy.review_from, trusted.review_from),
+        "human_approval_from": lower(policy.human_approval_from, trusted.human_approval_from),
+        # A rule the operator changed under the id it had is not merged with
+        # what it was: a merged rule would give a path a level and a reason
+        # that neither version gave it. Both stay, and each matches for itself.
+        "later_floors": tuple(
+            rule for rule in trusted.risk_floors if rule not in policy.risk_floors
+        ),
+    }
+    if all(
+        getattr(policy, name) == value for name, value in left.items() if name != "restricted_by"
+    ):
+        # Today's policy takes nothing from this run. It goes on under the
+        # policy it was accepted under, and under that policy's name: what was
+        # recorded so far is not made stale by a change that is not about it.
+        return policy
+    return EffectivePolicy(
+        **{name: getattr(policy, name) for name in EffectivePolicy.model_fields} | left
     )
 
 

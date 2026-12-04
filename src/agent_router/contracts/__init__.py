@@ -29,6 +29,7 @@ from .project import (
     ProjectPolicy,
     TrustedPolicy,
     effective_policy,
+    restricted,
     source_allowed,
 )
 from .registry import ModelRegistry
@@ -109,6 +110,7 @@ __all__ = [
     "decide",
     "dispatch_blocker",
     "effective_policy",
+    "restricted",
     "gate_blockers",
     "push_blockers",
     "source_allowed",

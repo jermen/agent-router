@@ -41,6 +41,9 @@ class ErrorCode(StrEnum):
     PROJECT_NOT_AUTHORIZED = "project_not_authorized"
     WORKSPACE_NOT_AUTHORIZED = "workspace_not_authorized"
     MODE_NOT_ALLOWED = "mode_not_allowed"
+    #: The project's own documents at the pinned revision do not validate, ask for
+    #: more than the operator allows, or reuse a version for other content.
+    INVALID_CONFIGURATION = "invalid_configuration"
     NOT_FOUND = "not_found"
     IDEMPOTENCY_CONFLICT = "idempotency_conflict"
     RECURSION_DENIED = "recursion_denied"

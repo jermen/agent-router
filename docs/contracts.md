@@ -37,8 +37,9 @@ Three levels of checking, each stronger than the one before:
    consistent with itself.
 3. **The decisions** (`agent_router.contracts.gate`) compare records with trusted
    inputs no document can supply about itself: the pinned project configuration, the
-   effective policy, the pinned registry, the bindings of the machine, the
-   eligibility decision, the stated budget. `dispatch_blocker` decides whether a
+   accepted policy and what is in force of it, the pinned registry and the one in
+   force, the logins of the machine, the eligibility decision, the stated budget.
+   `dispatch_blocker` decides whether a
    model may run a role, `push_blockers` whether a branch may be pushed for CI, and
    `decide` whether a patch may be handed over
    ([ADR 0005](adr/0005-untrusted-output-evidence-and-review.md)).
@@ -71,7 +72,7 @@ See [ADR 0004](adr/0004-asynchronous-run-lifecycle.md) for semantics.
 
 | Tool | Request | Response | Errors |
 | --- | --- | --- | --- |
-| `task_submit` | `TaskRequest` | `SubmitResponse` | `invalid_request`, `project_not_authorized`, `workspace_not_authorized`, `mode_not_allowed`, `idempotency_conflict`, `recursion_denied` |
+| `task_submit` | `TaskRequest` | `SubmitResponse` | `invalid_request`, `project_not_authorized`, `workspace_not_authorized`, `mode_not_allowed`, `invalid_configuration`, `idempotency_conflict`, `recursion_denied` |
 | `task_status` | `RunRef` | `RunStatus` | `not_found`, `recursion_denied` |
 | `task_result` | `RunRef` | `TaskResult` | `not_found`, `not_ready`, `result_expired`, `recursion_denied` |
 | `task_cancel` | `CancelRequest` | `CancelResponse` | `not_found`, `recursion_denied` |
@@ -88,7 +89,28 @@ Internal transitions use `mode_violation`, `dispatch_denied` and
   document, a JSON-pointer patch and the expected error fragment.
 * `fixtures/v1/journeys/` names the documents of one whole run: request, identity,
   context and result, with the project, policies, registry and local bindings they
-  ran under. The check joins them: the identity fingerprints that request, the
+  ran under. Where something changed on the run's way, a journey names that as
+  well: every later trusted policy the run went on under, in the order it met
+  them (`later_policies`), the registry the run ended under
+  (`registry_in_force`) and the machine's bindings when it ended
+  (`later_bindings`). A run meets the operator's policy where it is refreshed,
+  before a dispatch and for the hand-over, so a policy that came and went while
+  the run did nothing is not part of its history and is not named. Each record is read by the policy it
+  names, and the records follow each other as the policies did: one that names
+  the accepted policy after one that names a restricted policy needs a later
+  trusted policy that took the restriction back. A version names one content
+  through a journey as it does in an installation: two trusted policies of one
+  version are the same document, and so is a later registry of the pinned
+  version. Every later policy a journey names still admits the run's caller in
+  its mode, since a run does not go on under one that does not. The risk
+  assessment of a result no gate decided about is of a policy the run went on
+  under. Who could receive the data is compared with the bindings the context
+  was built on, the gate's decision with those of the end. One decision is
+  compared and not made again: where the gate was given inputs that were not
+  the run's, the journey says which (`expect.foreign_inputs`) and the result
+  must carry exactly that refusal (`journeys/execute-blocked-foreign-inputs.yaml`);
+  a result without a gate's record does not stand in for it.
+  The check joins them: the identity fingerprints that request, the
   eligibility decision is what the registry, policy and bindings give, every
   dispatch was allowed and is a node of the plan or one of the router's own steps
   (`classify`, `plan`, `reassess`), the recorded times are a possible schedule

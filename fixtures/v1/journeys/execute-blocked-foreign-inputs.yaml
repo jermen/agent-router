@@ -1,0 +1,21 @@
+description: The same task where the gate was asked with a registry that is not the one the run pinned.
+  It refused to decide and named the input; nothing of the candidate was looked at. Such a refusal is
+  kept as it was recorded and is not made again from the run's own documents, which answer another question.
+  The journey says which inputs were not the run's, and the record is compared with that.
+request: TaskRequest/execute-jira-with-instructions.json
+identity: RunIdentity/root-execute.json
+context: TaskContext/jira-and-openviking.json
+result: TaskResult/execute-blocked-foreign-inputs.json
+project: ProjectConfig/infra.yaml
+trusted_policy: TrustedPolicy/acme.yaml
+registry: ModelRegistry/three-manufacturers.yaml
+bindings: LocalBindings/gateway.yaml
+project_policy: ProjectPolicy/infra-narrowing.yaml
+changed_paths:
+- modules/network/staging/sg.tf
+- docs/network.md
+expect:
+  blockers:
+  - stale_evidence
+  foreign_inputs:
+  - registry

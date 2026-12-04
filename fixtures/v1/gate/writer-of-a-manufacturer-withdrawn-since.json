@@ -1,0 +1,27 @@
+{
+  "why": "The later trusted policy also withdraws the manufacturer whose model wrote the patch. The dispatches were the run's to make when it made them; their work is not handed over under the policy in force.",
+  "journey": "execute-accepted-restricted",
+  "patch": {
+    "later_policies": [
+      {
+        "op": "replace",
+        "path": "/0/allowed_manufacturers",
+        "value": [
+          "anthropic",
+          "moonshot"
+        ]
+      },
+      {
+        "op": "replace",
+        "path": "/0/allowed_providers",
+        "value": [
+          "anthropic",
+          "moonshot"
+        ]
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

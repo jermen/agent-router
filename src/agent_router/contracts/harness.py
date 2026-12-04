@@ -42,7 +42,15 @@ from pydantic import ValidationError
 
 from . import CONTRACTS
 from .api import ErrorCode
-from .base import Contract, Mode, RiskLevel, Role, UseMode, glob_matches, sensitivity_rank
+from .base import (
+    Contract,
+    Mode,
+    RiskLevel,
+    Role,
+    UseMode,
+    glob_matches,
+    sensitivity_rank,
+)
 from .gate import (
     GateInputs,
     decide,
@@ -73,6 +81,7 @@ from .project import (
     ProjectPolicy,
     TrustedPolicy,
     effective_policy,
+    restricted,
     source_allowed,
 )
 from .registry import ModelRegistry
@@ -507,10 +516,35 @@ JOURNEY_DOCUMENTS: dict[str, type[Contract]] = {
     "bindings": LocalBindings,
 }
 
+#: What changed while the run was going, where a journey tells of that: every
+#: later trusted policy the run went on under, in order, the registry as it was
+#: when the run ended, and the machine's bindings as they were then. A run meets
+#: the operator's policy where it is refreshed, before a dispatch and for the
+#: hand-over (``Configuration.refresh``). A policy that came and went between
+#: two of those moments is no part of the run's history and is not named.
+JOURNEY_LATER: dict[str, type[Contract]] = {
+    "later_policies": TrustedPolicy,
+    "registry_in_force": ModelRegistry,
+    "later_bindings": LocalBindings,
+}
+#: The roles of a manifest that name several documents, in order.
+JOURNEY_LISTS = frozenset({"later_policies"})
+
 
 @dataclass(frozen=True)
 class Journey:
-    """One run told by all of its documents."""
+    """One run told by all of its documents.
+
+    A run is accepted under one policy and goes on under what the operator's
+    documents of each later moment leave of it (ADR 0009): less, or the whole
+    of it again when a restriction was taken back. Each record names the policy
+    it was made under and is read by that one (``named``), and the records
+    follow each other as the policies did (``follows``).
+
+    The machine is of a moment as well. The context was built on the logins
+    the machine had then (``bindings``); the gate decides on those it has when
+    it is asked (``later_bindings``, where they differ).
+    """
 
     request: TaskRequest
     identity: RunIdentity
@@ -524,9 +558,62 @@ class Journey:
     use_mode: UseMode
     #: What the final diff touches. The diff itself is not part of any document.
     changed_paths: frozenset[str]
+    #: The later trusted policies the run went on under, in the order it met them.
+    later_policies: tuple[TrustedPolicy, ...] = ()
+    registry_in_force: ModelRegistry | None = None
+    later_bindings: LocalBindings | None = None
 
     def policy(self) -> EffectivePolicy:
+        """The policy the run was accepted under."""
         return effective_policy(self.trusted_policy, self.project_policy, self.project)
+
+    def stages(self) -> tuple[EffectivePolicy, ...]:
+        """The policies the run went on under, in order, the accepted one first.
+
+        Each later one is what that trusted policy leaves of the accepted
+        policy, never of the stage before it: a restriction that is taken back
+        gives the run its accepted policy again, under the accepted name.
+
+        Raises ``ValueError`` when a later trusted policy leaves nothing: such
+        a run does not go on, and has no further records to tell of. Neither
+        does one whose caller or mode a later policy no longer admits; that is
+        compared where the run's identity is (``check_journey``).
+        """
+        accepted = self.policy()
+        stages = [accepted]
+        for trusted in self.later_policies:
+            left = restricted(accepted, trusted)
+            if left is None:
+                raise ValueError("a later trusted policy leaves the run nothing to go on under")
+            stages.append(left)
+        return tuple(stages)
+
+    def in_force(self) -> EffectivePolicy:
+        """The policy the run ended under: the accepted one, or what was left of it."""
+        return self.stages()[-1]
+
+    def named(self, policy_version: str) -> EffectivePolicy | None:
+        """The policy one of the run's records names, or ``None`` when it is none of the run's."""
+        return next((policy for policy in self.stages() if policy.version == policy_version), None)
+
+    def follows(self, names: Sequence[str]) -> bool:
+        """Whether records that name these policies, in this order, tell of this run.
+
+        A record is made under the policy in force at its moment, and the run
+        moves through its stages one way. Several records may be of one stage
+        and a stage may leave no record. A name no stage has is not judged
+        here: whichever record carries it is refused for that on its own.
+        """
+        stages = [stage.version for stage in self.stages()]
+        at = 0
+        for name in names:
+            if name not in stages:
+                continue
+            while at < len(stages) and stages[at] != name:
+                at += 1
+            if at == len(stages):
+                return False
+        return True
 
     def gate_inputs(self) -> GateInputs:
         return GateInputs.for_run(
@@ -534,9 +621,11 @@ class Journey:
             identity=self.identity,
             context=self.context,
             project=self.project,
-            policy=self.policy(),
+            policy=self.in_force(),
+            accepted=self.policy(),
             registry=self.registry,
-            bindings=self.bindings,
+            in_force=self.registry_in_force,
+            bindings=self.later_bindings or self.bindings,
             changed_paths=self.changed_paths,
         )
 
@@ -549,11 +638,22 @@ def journeys(root: Path) -> Iterator[tuple[str, dict[str, Any]]]:
 def load_journey(
     root: Path, manifest: Mapping[str, Any], patches: Mapping[str, Any] | None = None
 ) -> Journey:
-    """Parse the documents a journey names, optionally mutated (see ``gate_cases``)."""
+    """Parse the documents a journey names, optionally mutated (see ``gate_cases``).
+
+    A role that names several documents is patched as the list of them: the
+    path of an operation starts with the position of the document it is for.
+    """
     parsed: dict[str, Any] = {}
-    for role, model in JOURNEY_DOCUMENTS.items():
-        document = _load(root / FIXTURE_DIR / "valid" / manifest[role])
-        parsed[role] = model.parse(apply_patch(document, (patches or {}).get(role, [])))
+    valid = root / FIXTURE_DIR / "valid"
+    for role, model in (JOURNEY_DOCUMENTS | JOURNEY_LATER).items():
+        if role in JOURNEY_LATER and role not in manifest:
+            continue
+        changes = (patches or {}).get(role, [])
+        if role in JOURNEY_LISTS:
+            documents = apply_patch([_load(valid / name) for name in manifest[role]], changes)
+            parsed[role] = tuple(model.parse(document) for document in documents)
+        else:
+            parsed[role] = model.parse(apply_patch(_load(valid / manifest[role]), changes))
     return Journey(
         **parsed,
         use_mode=UseMode(manifest.get("use_mode", "personal_interactive")),
@@ -739,6 +839,20 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
     ran is in the pinned registry, bound on this machine and eligible, the plan
     was carried out in a possible order, and the gate reaches the decision the
     result reports.
+
+    A record is read by the policy it names. In a run the operator restricted
+    on its way, the context and the plan were made under the accepted policy
+    and stay valid under it; the gate decides under what is in force at the
+    end, and finds what the earlier records lack for that. The same holds for
+    the machine: who could receive the data was decided on the logins it had
+    when the context was built, and the gate decides on those it has at the end.
+
+    One decision is not made again here. A gate that was given inputs which
+    were not the run's refused without looking at the candidate, and the run's
+    own documents answer another question (ADR 0009). The manifest says which
+    inputs those were (``expect.foreign_inputs``), and the recorded refusal is
+    compared with that. A result cannot choose this path for itself: without
+    the manifest's word a decision that names foreign inputs is a problem.
     """
     try:
         journey = load_journey(root, manifest)
@@ -761,6 +875,22 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
     )
     versions = identity.config_versions
     level = RiskLevel(result.risk.effective.risk) if result.risk is not None else None
+
+    # A version names one content. A restriction and its reversal are two
+    # versions of the trusted policy, and a registry that changed has another.
+    known: dict[str, TrustedPolicy] = {}
+    for trusted in (journey.trusted_policy, *journey.later_policies):
+        expect(
+            known.setdefault(trusted.version, trusted) == trusted,
+            f"policies: version '{trusted.version}' of the trusted policy names two contents",
+        )
+    later_registry = journey.registry_in_force
+    expect(
+        later_registry is None
+        or later_registry.version != journey.registry.version
+        or later_registry == journey.registry,
+        "registry: the version the run pinned names two contents",
+    )
 
     # Request and identity.
     expect(request.fingerprint() == identity.request_fingerprint, "identity: request fingerprint")
@@ -790,25 +920,33 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
         # Not the documents of one run: there is nothing further to compare.
         return [*problems, str(error)]
 
-    # This machine: the principal and the workspace are bound here.
+    # This machine: the principal and the workspace are bound here, from the
+    # first record to the last. A run whose caller or workspace the machine no
+    # longer serves does not go on (``Configuration.refresh``).
+    machine = {"": journey.bindings}
+    if journey.later_bindings is not None:
+        machine[" when the run ended"] = journey.later_bindings
+    for when, bindings in machine.items():
+        expect(
+            any(
+                (bound.principal, bound.tenant)
+                == (identity.principal.id, identity.principal.tenant)
+                for bound in bindings.identities
+            ),
+            f"bindings: the principal is bound on this machine{when}",
+        )
+        expect(
+            any(
+                (workspace.repository, workspace.path)
+                == (identity.workspace.repository, identity.workspace.root)
+                for project in bindings.projects
+                if project.project == identity.project
+                for workspace in project.workspaces
+            ),
+            f"bindings: the workspace is bound to the project on this machine{when}",
+        )
+    # Who may receive the data was decided on the machine as the context met it.
     bindings = journey.bindings
-    expect(
-        any(
-            (bound.principal, bound.tenant) == (identity.principal.id, identity.principal.tenant)
-            for bound in bindings.identities
-        ),
-        "bindings: the principal is bound on this machine",
-    )
-    expect(
-        any(
-            (workspace.repository, workspace.path)
-            == (identity.workspace.repository, identity.workspace.root)
-            for project in bindings.projects
-            if project.project == identity.project
-            for workspace in project.workspaces
-        ),
-        "bindings: the workspace is bound to the project on this machine",
-    )
 
     # Context: what was read, and who may see it.
     expect(context.tenant == policy.tenant, "context: tenant")
@@ -825,20 +963,22 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
             issue not in by_kind or by_kind[issue].purpose == "requirement",
             "context: the Jira issue of the request is a requirement",
         )
+    eligibility = context.eligibility
+    named = journey.named(eligibility.policy_version)
+    expect(named is not None, "context: eligibility policy version")
+    then = named or policy
     for item in context.items:
         expect(
-            source_allowed(policy, item.source.kind, item.source.uri),
+            source_allowed(then, item.source.kind, item.source.uri),
             f"context: source of '{item.id}' is outside the project's grant",
         )
-    eligibility = context.eligibility
-    expect(eligibility.policy_version == policy.version, "context: eligibility policy version")
     expect(
-        sensitivity_rank(eligibility.max_sensitivity) <= sensitivity_rank(policy.max_sensitivity),
+        sensitivity_rank(eligibility.max_sensitivity) <= sensitivity_rank(then.max_sensitivity),
         "context: sensitivity above policy",
     )
     reasons = {
         entry.id: entry.exclusion(
-            policy, bindings, sensitivity=eligibility.max_sensitivity, use_mode=journey.use_mode
+            then, bindings, sensitivity=eligibility.max_sensitivity, use_mode=journey.use_mode
         )
         for entry in journey.registry.models
     }
@@ -857,10 +997,11 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
     expect((result.run_id, result.project, result.mode) == mine, "result: run")
     plan = result.plan
     if plan is not None:
-        expect(plan.limits == PlanLimits.from_policy(policy), "result: plan limits from policy")
+        of_plan = journey.named(plan.limits.policy_version) or policy
+        expect(plan.limits == PlanLimits.from_policy(of_plan), "result: plan limits from policy")
         for node in plan.nodes:
             expect(
-                set(node.capabilities) <= set(policy.allowed_capabilities),
+                set(node.capabilities) <= set(of_plan.allowed_capabilities),
                 f"result: capabilities of '{node.id}' allowed by policy",
             )
             if node.routing is None or node.routing.model is None:
@@ -934,11 +1075,70 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
         if result.patch.branch is not None:
             expect(not push_blockers(inputs), "diff: a patch that redefines its CI job was pushed")
 
+    # The records follow each other as the policies did. One that names the
+    # accepted policy after one that names what was left of it tells of a
+    # restriction that was taken back, and the journey says which later trusted
+    # policy did that, or the records are not of one run. A refusal for inputs
+    # that were not the run's was made under no policy and has no place in the order.
+    gate, candidate = result.gate, result.candidate()
+    refused_to_decide = gate is not None and bool(gate.foreign_inputs)
+    names = [
+        eligibility.policy_version,
+        *([plan.limits.policy_version] if plan is not None else []),
+        *([result.risk.effective.policy_version] if result.risk is not None else []),
+        *([gate.policy_version] if gate is not None and not refused_to_decide else []),
+    ]
+    expect(journey.follows(names), "result: no record goes back to the policy before a restriction")
+    # Where no gate compares the risk assessment with the policy in force, its
+    # name is resolved here: a plan's risk is of a policy the run went on under.
+    if result.risk is not None and (candidate is None or refused_to_decide):
+        expect(
+            journey.named(result.risk.effective.policy_version) is not None,
+            "result: risk policy version",
+        )
+    # A run goes on only under a policy that still admits its caller in its
+    # mode (``Configuration.refresh``). The accepted one was compared above;
+    # every later one the journey names is one the run went on under, to the
+    # hand-over under the last.
+    for trusted, stage in zip(journey.later_policies, journey.stages()[1:], strict=True):
+        expect(
+            identity.principal.id in stage.principals and identity.mode in stage.allowed_modes,
+            f"policies: version '{trusted.version}' of the trusted policy does not admit the "
+            "run's caller in its mode",
+        )
+
     # Decisions: every dispatch was allowed, and the gate decides what the result reports.
     wanted = sorted(manifest.get("expect", {}).get("blockers", []))
     reported = sorted({blocker.code for blocker in result.blockers})
-    candidate = result.candidate()
-    if candidate is not None:
+    expected_foreign = tuple(manifest.get("expect", {}).get("foreign_inputs", ()))
+    if gate is None and expected_foreign:
+        # The manifest tells of a refusal. A result that reports the same
+        # blocker code for a reason of its own is not that refusal.
+        expect(False, "gate: the refusal for foreign inputs is recorded")
+    elif gate is not None and (refused_to_decide or expected_foreign):
+        # Kept as recorded and never made again. That it is of this run and
+        # about the returned patch, and that it holds the blockers of the
+        # inputs it names and no other, is what ``TaskResult`` validates.
+        expect(
+            gate.foreign_inputs == expected_foreign,
+            f"gate: expected foreign inputs {list(expected_foreign)}, "
+            f"recorded {list(gate.foreign_inputs)}",
+        )
+        expect(
+            gate.policy_version == f"{versions.trusted_policy}/{versions.project_policy}",
+            "gate: a refusal for foreign inputs carries the run's accepted pair",
+        )
+        codes = sorted({blocker.code for blocker in gate.blockers})
+        expect(codes == wanted, f"gate: expected blockers {wanted}, recorded {codes}")
+        expect(set(codes) <= set(reported), "gate: the result names every blocker the gate found")
+    elif candidate is not None and (candidate.run_id, candidate.project) != (
+        identity.run_id,
+        identity.project,
+    ):
+        # Reported above ("result: run"). The gate has no decision for the
+        # candidate of another run.
+        pass
+    elif candidate is not None:
         decision = decide(candidate, inputs)
         codes = sorted({blocker.code for blocker in decision.blockers})
         expect(codes == wanted, f"gate: expected blockers {wanted}, computed {codes}")
@@ -999,10 +1199,10 @@ def check_gate_case(root: Path, case: Mapping[str, Any]) -> str | None:
             return "the journey has no candidate patch"
         document = candidate.model_dump(mode="json")
         candidate = Candidate.parse(apply_patch(document, case["patch"].get("candidate", [])))
+        codes = sorted({blocker.code for blocker in decide(candidate, inputs).blockers})
     except ValidationError as error:
         return f"a mutated document does not validate: {describe(error)}"
     except (PolicyWideningError, ValueError) as error:
         return str(error)
-    codes = sorted({blocker.code for blocker in decide(candidate, inputs).blockers})
     wanted = sorted(case["blockers"])
     return None if codes == wanted else f"expected blockers {wanted}, the gate found {codes}"

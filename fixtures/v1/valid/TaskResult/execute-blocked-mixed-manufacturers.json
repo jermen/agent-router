@@ -654,6 +654,9 @@
   "gate": {
     "decided_by": "policy",
     "policy_version": "3/1",
+    "registry_in_force": null,
+    "unbound": [],
+    "foreign_inputs": [],
     "run_id": "run_000000000000000000000000000000a1",
     "subject": {
       "base_revision": "1111111111111111111111111111111111111111",

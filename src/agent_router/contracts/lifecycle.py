@@ -31,7 +31,7 @@ from .api import (
     RunStatus,
     SubmitResponse,
 )
-from .base import MAX_DISPATCHES, WRITING_ROLES, Mode, Revision, Slug
+from .base import MAX_DISPATCHES, WRITING_ROLES, Mode, Revision, Slug, accepted_part
 from .identity import ConfigVersions, Lineage, Principal, RunIdentity, WorkspaceRef
 from .result import ActionKey, Blocker, CostSummary, ExternalAction, GateDecision, TaskResult
 from .run import AgentRun, NormalizedError
@@ -377,9 +377,10 @@ class ReferenceLedger:
         """Record the gate's decision for a head. A later head needs a later decision.
 
         The decision must be this run's: made for it, under the policy versions
-        it pinned. One that accepts must also be about a patch from the run's
-        pinned base revision; a refusal of a patch from elsewhere is recorded as
-        the refusal it is. Once the hand-over has begun nothing changes any more.
+        it pinned, restricted since or not. One that accepts must also be about
+        a patch from the run's pinned base revision; a refusal of a patch from
+        elsewhere is recorded as the refusal it is. Once the hand-over has begun
+        nothing changes any more.
         """
         run = self._state.runs[run_id]
         identity = run.identity
@@ -390,7 +391,7 @@ class ReferenceLedger:
         pins = identity.config_versions
         mine = (run_id, f"{pins.trusted_policy}/{pins.project_policy}")
         elsewhere = decision.subject.base_revision != identity.workspace.base_revision
-        if (decision.run_id, decision.policy_version) != mine or (
+        if (decision.run_id, accepted_part(decision.policy_version)) != mine or (
             decision.decision == "accepted" and elsewhere
         ):
             raise LedgerError(ErrorCode.INTERNAL, "the gate decision was not made for this run")

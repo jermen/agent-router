@@ -1,0 +1,52 @@
+{
+  "contract_version": "1",
+  "assessment_id": "risk_00000000000000000000000000000014",
+  "run_id": "run_000000000000000000000000000000a1",
+  "subject": {
+    "kind": "diff",
+    "digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+  },
+  "effective": {
+    "decided_by": "policy",
+    "policy_version": "3/1/4",
+    "risk": "medium",
+    "complexity": "moderate",
+    "requires_independent_review": true,
+    "requires_human_approval": true
+  },
+  "assessed_at": "2026-12-02T10:09:40Z",
+  "claim": {
+    "source": "model",
+    "model": "claude-haiku",
+    "risk": "medium",
+    "complexity": "moderate",
+    "blast_radius": "medium",
+    "uncertainty": "low",
+    "reversibility": "reversible",
+    "production_impact": true,
+    "data_sensitivity": "internal",
+    "required_capabilities": [
+      "edit-files",
+      "terraform"
+    ],
+    "rationale": "Adds one ingress rule in staging.",
+    "dependencies": [
+      "modules/network"
+    ]
+  },
+  "floors": [
+    {
+      "rule": "network-edge",
+      "origin": "project",
+      "min_risk": "medium",
+      "reason": "Touches modules/network"
+    },
+    {
+      "rule": "ci-and-policy",
+      "origin": "trusted",
+      "revision": "4",
+      "min_risk": "medium",
+      "reason": "Documentation"
+    }
+  ]
+}

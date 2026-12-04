@@ -1,0 +1,14 @@
+{
+  "why": "A decision names the models whose login the machine did not have. Work of such a model is not handed over, so an accepted decision names none.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/unbound",
+      "value": [
+        "gpt-codex"
+      ]
+    }
+  ],
+  "error": "a gate does not accept work of a model whose login is not at hand"
+}

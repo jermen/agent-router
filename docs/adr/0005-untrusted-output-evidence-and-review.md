@@ -18,7 +18,10 @@ integration step makes earlier approvals and test results describe something els
 * **Decisions** come from router code: `EffectiveRisk`, `PlanLimits`,
   `DataEligibility`, `GateDecision`. Each carries `decided_by: policy` and the
   policy version it was made under, written as the trusted and the project version
-  apart (`3/1`), so two different pairs never read the same.
+  apart (`3/1`), so two different pairs never read the same. A run that the
+  operator's later policy has restricted goes on under another policy, named with
+  the restricting version as a third part (`3/1/4`, ADR 0009): one name is one
+  policy, and a decision can be made again from the name it carries.
 
 Where a model's output becomes part of a record, the model writes one document and
 the router writes another around it, so there is no field a model fills in about
@@ -103,12 +106,19 @@ interface (ADR 0008).
 records and trusted inputs. A record cannot vouch for what its project requires, so
 every one of them takes `GateInputs`, which the router holds and no model or patch
 supplies: the run identity, the project configuration at the pinned base revision,
-the effective policy, the pinned registry, the bindings of this machine, the
-eligibility decision, the budget the caller stated, the digests of the task's
-requirements, and the paths the final diff changes. `GateInputs.for_run` derives
-them in one place from the request, the identity and the context, and refuses
-documents that are not of one run: another request, another run, another tenant,
-another mode or project.
+the policy the run was accepted under and what is in force of it, the pinned
+registry and the operator's registry of the moment, which logins the machine
+has, the eligibility decision and the sensitivity it was taken for, the budget
+the caller stated, the digests of the task's requirements, and the paths the
+final diff changes. `GateInputs.for_run` derives them in one place from the
+request, the identity, the context and the bindings, and refuses documents that
+are not of one run: another request, another run, another tenant, another mode
+or project. What changed between a run's acceptance and its hand-over, how a
+decision names it and how it is made again is ADR 0009, "What a gate decision
+is made on".
+
+The gate decides about the candidate of the run its inputs are for and raises
+for any other (`decide`): a decision names one run.
 
 Every decision starts by checking the inputs themselves (`pin_blockers`). The
 registry, the policies and the project configuration at hand must be the versions
@@ -116,6 +126,14 @@ the run pinned, the project configuration must be the one the effective policy
 was derived from, all of them must be about the run's project and tenant, and the
 run's repository must be part of the configuration. A valid configuration of a
 later version, with other required checks, does not get to decide for this run.
+Where this check finds something, the decision ends there, for each of the
+three decisions below. The dispatch is refused and the branch is not pushed for
+that reason alone: which CI job a patch redefines is not asked of a
+configuration that is not the run's. The gate names the inputs that were not
+the run's (`GateDecision.foreign_inputs`) and does not examine the candidate
+under them: such a refusal holds the one blocker of each input it names
+(`FOREIGN_INPUT_BLOCKERS`), cites no evidence and states no required checks
+(ADR 0009, "What a gate decision is made on").
 
 | Decision | Function | Asked |
 | --- | --- | --- |
@@ -155,7 +173,8 @@ with no blockers, or `blocked` with every reason. The decision names the run it 
 made for, the policy versions that run pinned and the evidence it rests on. When
 the policy at hand is not the pinned one, that is a blocker (`stale_evidence`,
 naming the input that differs) of a decision that is still this run's and is
-recorded and returned like any other refusal. The ledger records it for that run only
+recorded and returned like any other refusal; it lists the input in
+`foreign_inputs` and says nothing else about the candidate. The ledger records it for that run only
 (`record_gate`, ADR 0004), the merge request is opened on the strength of that
 record, and the `TaskResult` written afterwards carries the same decision.
 `TaskResult` validation only makes a result consistent with itself: a decision is
@@ -180,8 +199,8 @@ The gate blocks, with a named blocker, when:
 | `stale_evidence` | The patch does not start from the pinned base revision, risk was not reassessed on the final diff or was decided under another policy version, the evidence is for another revision, or the registry, policy or project configuration at hand is not the version the run was pinned to |
 | `failed_check` | A required check did not pass, including a CI job that failed before it produced anything |
 | `destructive_change` | The infrastructure plan deletes or replaces resources |
-| `policy_denied` | A dispatch that `dispatch_blocker` would have refused, including a writer that is not qualified for the final risk; a node that changed its model without naming a failed attempt it replaces; a dispatch that is not an attempt of a plan node; contributors that differ from the writers; a repository that is not part of the project; a policy, project configuration and run that do not belong together; a risk assessment that does not follow from the policy: other review or approval requirements than the policy gives for that level, a floor that is not the policy's or not at its level, or a path floor that matches the diff and was not applied |
-| `paid_fallback_consent` | A fallback moved from a model that is not metered to one that is, and the request stated no budget |
+| `policy_denied` | A dispatch that `dispatch_blocker` would have refused, by the run's pins or by what the operator and the machine have taken since (the message says which), including a writer that is not qualified for the final risk; a node that changed its model without naming a failed attempt it replaces; a dispatch that is not an attempt of a plan node; contributors that differ from the writers; a repository that is not part of the project; a policy, project configuration and run that do not belong together; a risk assessment that does not follow from the policy: other review or approval requirements than the policy gives for that level, a floor that is not the policy's or not at its level, or a path floor that matches the diff and was not applied |
+| `paid_fallback_consent` | A fallback moved from a model that is not metered to one that may bill (metered, or of unknown price), and the request stated no budget |
 | `missing_independent_review` | Policy requires review at the final risk level, and no approval as described above comes from a reviewer qualified for that level that was given every requirement of the task. Any such approval counts; the order of the reviews changes nothing |
 | `unresolved_findings` | A review of this diff has an unresolved blocker |
 
@@ -209,7 +228,9 @@ Three things are called "budget" and they are kept apart:
   bound by the policy's ceiling, not by zero and not by nothing.
 * **The consent** is the person's word that metered spending is wanted. A run starts
   on subscriptions where it can. Moving a node from a model that is not metered to
-  one that is needs `TaskRequest.budget` with an amount above zero; without it the
+  one that may bill (a metered model, or one whose price is unknown: an unknown
+  price is not a price of zero) needs `TaskRequest.budget` with an amount above
+  zero; without it the
   dispatch is refused before it happens and the run ends `blocked` with
   `paid_fallback_consent`. The amount is the person's: stated with the command, in
   a form the client bundle defines (TCD-70), passed on unchanged and never added by
