@@ -1,0 +1,11 @@
+{
+  "why": "Every line says which call it is of: that is how its two lines are found.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/call_id"
+    }
+  ],
+  "error": "call_id"
+}

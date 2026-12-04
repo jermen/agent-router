@@ -11,7 +11,9 @@ requires-python = ">=3.12"
 dependencies = [
   "pydantic>=2.11,<3",
   "pyyaml>=6,<7",
-  # The MCP front end (agent-router mcp serve). Pinned: the server API is the SDK's.
+  # The MCP front end (agent-router mcp serve) and the MCP client of the tool
+  # layer (agent_router.tools). Pinned: both APIs are the SDK's. anyio and
+  # httpx2 come with this release and are used the way it uses them.
   "mcp==2.3.0",
 ]
 

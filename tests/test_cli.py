@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import io
+import json
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from conftest import ROOT
 
 from agent_router.cli import main
@@ -23,6 +27,41 @@ def test_export_check_detects_drift(tmp_path: Path) -> None:
     assert main(["contracts", "export", "--check", "--root", str(tmp_path)]) == 1
     assert main(["contracts", "export", "--root", str(tmp_path)]) == 0
     assert schema.read_text() == (ROOT / "schemas/v1/TaskRequest.schema.json").read_text()
+
+
+def test_every_command_takes_its_options_by_their_whole_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One grammar for the whole program: what a check reads is what the program takes."""
+    assert main(["contracts", "export", "--root", str(tmp_path)]) == 0
+    capsys.readouterr()
+    for words in (
+        ["contracts", "export", "--che", "--root", str(tmp_path)],
+        ["contracts", "export", "--check", "--ro", str(tmp_path)],
+        ["contracts", "check", "--roo", str(tmp_path)],
+        ["mcp", "serve", "--sub"],
+        ["mcp", "serve", "--di", str(tmp_path)],
+    ):
+        with pytest.raises(SystemExit) as stopped:
+            main(words)
+        assert stopped.value.code == 2, words
+        assert "unrecognized arguments" in capsys.readouterr().err, words
+    assert main(["contracts", "export", "--check", "--root", str(tmp_path)]) == 0
+
+
+def test_a_stdio_endpoint_without_a_program_is_a_document_that_is_invalid(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Said as any invalid document is, and not as a failure of the program that reads it."""
+    good = ROOT / "fixtures/v1/valid/LocalBindings/laptop-direct-servers.yaml"
+    document = yaml.safe_load(good.read_text())
+    assert document["endpoints"][3]["transport"] == "stdio"
+    document["endpoints"][3]["command"] = []
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(document)))
+    assert main(["contracts", "validate", "LocalBindings", "-"]) == 1
+    said = capsys.readouterr()
+    assert said.err.startswith("invalid LocalBindings: endpoints.3.command: ")
+    assert "at least 1 item" in said.err and "Traceback" not in said.err + said.out
 
 
 def test_validate_reports_a_bad_document(

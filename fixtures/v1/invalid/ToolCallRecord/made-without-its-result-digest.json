@@ -1,0 +1,11 @@
+{
+  "why": "A call that came back says what came back, by digest.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/result_digest"
+    }
+  ],
+  "error": "a call that came back names its result"
+}

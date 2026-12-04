@@ -1,0 +1,12 @@
+{
+  "why": "A call that has not come back has nothing to say about what came back.",
+  "base": "left-the-router.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/result_digest",
+      "value": "sha256:b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+    }
+  ],
+  "error": "a call that has not come back has no result"
+}

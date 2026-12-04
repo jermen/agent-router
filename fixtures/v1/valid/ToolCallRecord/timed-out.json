@@ -1,0 +1,17 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:02:10Z",
+  "call_id": "call_00000000000000000000000000000007",
+  "run_id": "run_000000000000000000000000000000a1",
+  "profile": "planner",
+  "tool": "grafana__search_dashboards",
+  "tool_digest": "sha256:c0d1d47548581d33aaffc6a9172bddb437a4e7002ba8d96762edfae185bffdb7",
+  "outcome": "timeout",
+  "policy_version": "3/1",
+  "arguments_digest": "sha256:a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+  "agent_run_id": "arun_00000000000000000000000000000002",
+  "endpoint": "reviewer-tools",
+  "effect": "read",
+  "argument_count": 1,
+  "duration_ms": 30000
+}

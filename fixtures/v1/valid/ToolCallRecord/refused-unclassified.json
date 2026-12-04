@@ -1,0 +1,13 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:02:10Z",
+  "call_id": "call_00000000000000000000000000000003",
+  "run_id": "run_000000000000000000000000000000a1",
+  "profile": "worker",
+  "tool_digest": "sha256:77f00167cad16f3b60a64062c4d18290e3ecb319f8644d814ff1b5854877a1ed",
+  "outcome": "unclassified",
+  "policy_version": "3/1",
+  "arguments_digest": "sha256:a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+  "agent_run_id": "arun_00000000000000000000000000000004",
+  "argument_count": 1
+}

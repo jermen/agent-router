@@ -43,6 +43,29 @@ class Secret:
     __str__ = __repr__
 
 
+def own(value: object) -> Secret | None:
+    """The router's own copy of a credential's value, taken once. ``None``: there is none.
+
+    A resolver is somebody's code, and what it returns may be more than a
+    value: a ``Secret`` of a kind of its own, which reads its store each time
+    it is asked, or fails when it is. What a decision is made with is read
+    from it here, once, into a ``Secret`` that is nothing but that text. It is
+    a text with something in it that can be written as UTF-8, which is what a
+    mark of it is made of and what is sent. Whatever reading it raises is the
+    caller's to take as a credential that was not read.
+    """
+    if not isinstance(value, Secret):
+        return None
+    found = value.reveal()
+    if not isinstance(found, str):
+        return None
+    text = str.__str__(found)
+    if not text:
+        return None
+    text.encode()
+    return Secret(text)
+
+
 def _from_file(path: str) -> str:
     """A credential from a file of its owner alone: the opened file is judged and read.
 

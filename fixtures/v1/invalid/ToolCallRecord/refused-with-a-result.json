@@ -1,0 +1,12 @@
+{
+  "why": "A call that never left the router has no result.",
+  "base": "refused-unclassified.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/result_bytes",
+      "value": 12
+    }
+  ],
+  "error": "a call that was refused has no result"
+}

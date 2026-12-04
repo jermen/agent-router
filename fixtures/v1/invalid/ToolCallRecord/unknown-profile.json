@@ -1,0 +1,12 @@
+{
+  "why": "A call is made for one of the four tool profiles.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/profile",
+      "value": "classifier"
+    }
+  ],
+  "error": "profile"
+}

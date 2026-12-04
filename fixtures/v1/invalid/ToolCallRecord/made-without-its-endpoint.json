@@ -1,0 +1,11 @@
+{
+  "why": "A call that left the router says where it went.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/endpoint"
+    }
+  ],
+  "error": "a call that left the router names its endpoint and its tool"
+}

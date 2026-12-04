@@ -228,6 +228,23 @@ follow it, and the task interface from a shell. [clients.md](clients.md) has
 them. Where no `--dir` is given, the configuration directory is
 `AGENT_ROUTER_CONFIG_DIR` or `~/.config/agent-router`.
 
+Every command takes its options by their whole names. `--sub` is not
+`--submit` and `--di` is not `--dir`: an option that is cut short is an
+error. A check that reads a command line (`gateway check --inbound`,
+`client status`) reads it by the same grammar as the program does. An entry
+that starts `agent-router mcp serve` with words the program refuses is
+reported as one that serves nothing: its client would start the program and
+the program would end. The same is said of an entry that runs
+`agent-router` with anything else than `mcp serve` (`mcp serv`, `--help`
+first, another command).
+
+This is so for the whole program and not for `mcp serve` alone, and it is a
+change: earlier builds took any prefix that named one option
+(`contracts export --che`), and this one answers it with exit status 2. One
+grammar for every command is meant. A program that takes a shortened option
+in one place and refuses it in another is one whose command lines cannot be
+read by rule. A script that shortened an option writes its whole name.
+
 ```sh
 agent-router usage metrics [--dir DIR] [--project P]
 agent-router usage report [--by model|task-class] [--since T] [--until T] [--as-of T] [--json]
@@ -300,7 +317,7 @@ above.
 | --- | --- | --- |
 | `identities` | Maps a presented credential, or the local process, to a principal and tenant | One credential, one principal |
 | `projects[].workspaces` | Canonical absolute path of each repository of a project | The repository that really contains a request's working directory, links resolved, must be one of them |
-| `endpoints` | MCP servers the router and its child runtimes may reach: stdio command or HTTP URL, and the tool profiles that get each one (`router`, `planner`, `reviewer`, `worker`) | One credential per endpoint, never an identity credential; behind GridCTL one gateway instance per tool surface (ADR 0007) |
+| `endpoints` | MCP servers the router and its child runtimes may reach: stdio command (its program by its whole path, with `cwd` for the directory it is started in, `/` when none is named) or HTTP URL, and the tool profiles that get each one (`router`, `planner`, `reviewer`, `worker`) | One credential per endpoint, never an identity credential; behind GridCTL one gateway instance per tool surface (ADR 0007) |
 | `accounts` | Native runtime logins (`native:<name>`) and their home | The login stays inside the runtime. A subscription model of the registry is eligible only where its account is bound here for the same runtime and tenant |
 | `state_dir` | Ledger database and artifacts | Private to the principal |
 
@@ -378,8 +395,15 @@ a role may be given. It has three layers, like the rest of the policy:
 TCD-66), of the run as it was refreshed for the dispatch: a capability the
 operator has taken from a profile since is gone for running runs too. Which
 profile a role runs under is fixed by the contracts (`PROFILE_FOR_ROLE`); a
-classifier has none and is given no tools. How a capability becomes the tools of
-an endpoint is TCD-66's.
+classifier has none and is given no tools.
+
+A capability becomes tools by the rules of the trusted policy (`tools`): each
+names tools of one server, the capability they realize and what a call does. A
+profile is given a tool when it holds the capability, the effect is within what the
+profile may do at all (a read, for every profile), and an endpoint bound for it
+serves the tool and nothing the profile may not have. A tool no rule names is given to nobody. The rules, the
+bindings and the commands that check them are in [tools.md](tools.md)
+(ADR 0012).
 
 ## Qualification
 

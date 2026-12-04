@@ -1,0 +1,178 @@
+{
+  "$id": "urn:agent-router:schema:v1:ToolCallRecord",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One step of a tool call the router made or refused, without what was said in it.\n\nArguments and results are data of a ticket, a repository or a monitored\nsystem, and the name of a tool nobody classified and the names of a call's\narguments are whatever the caller wrote. The record keeps digests, sizes\nand counts of those, and by name only what the operator's own policy\nnames: a classified tool, its effect, a bound endpoint. So a call can be\nrecognized and counted, and nothing a model or a server wrote can reach a\nlog, whoever writes the log.\n\nA call that leaves the router has two records with one ``call_id``:\n``dispatched`` before it leaves, and what came of it.",
+  "properties": {
+    "agent_run_id": {
+      "anyOf": [
+        {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Agent Run Id"
+    },
+    "argument_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Argument Count",
+      "type": "integer"
+    },
+    "arguments_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Arguments Digest",
+      "type": "string"
+    },
+    "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+    },
+    "call_id": {
+      "pattern": "^call_[0-9a-f]{32}$",
+      "title": "Call Id",
+      "type": "string"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "duration_ms": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "effect": {
+      "anyOf": [
+        {
+          "enum": [
+            "read",
+            "write_workspace",
+            "write_external",
+            "deploy"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Effect"
+    },
+    "endpoint": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Endpoint"
+    },
+    "outcome": {
+      "enum": [
+        "dispatched",
+        "ok",
+        "tool_error",
+        "unclassified",
+        "not_granted",
+        "out_of_scope",
+        "invalid_arguments",
+        "cancelled",
+        "timeout",
+        "unauthenticated",
+        "unavailable"
+      ],
+      "title": "Outcome",
+      "type": "string"
+    },
+    "policy_version": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "profile": {
+      "enum": [
+        "router",
+        "planner",
+        "reviewer",
+        "worker"
+      ],
+      "title": "Profile",
+      "type": "string"
+    },
+    "result_bytes": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Result Bytes",
+      "type": "integer"
+    },
+    "result_digest": {
+      "anyOf": [
+        {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Result Digest"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "tool": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tool"
+    },
+    "tool_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Tool Digest",
+      "type": "string"
+    },
+    "truncated": {
+      "default": false,
+      "title": "Truncated",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "contract_version",
+    "at",
+    "call_id",
+    "run_id",
+    "profile",
+    "tool_digest",
+    "outcome",
+    "policy_version",
+    "arguments_digest"
+  ],
+  "title": "ToolCallRecord",
+  "type": "object"
+}

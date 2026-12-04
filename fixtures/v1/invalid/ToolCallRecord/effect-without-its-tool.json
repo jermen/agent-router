@@ -1,0 +1,11 @@
+{
+  "why": "A tool and its effect are the policy's words, and come together.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/effect"
+    }
+  ],
+  "error": "a tool is named when a rule classifies it, and its effect with it"
+}

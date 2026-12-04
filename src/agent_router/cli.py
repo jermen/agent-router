@@ -13,11 +13,12 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 from pydantic import ValidationError
 
-from . import __version__
+from . import __version__, serving
 from .budget.account import BudgetError
 from .budget.service import Budgets
 from .budget.store import USAGE_FILE, Scope, SqliteUsageStore, UsageStoreError
@@ -25,9 +26,13 @@ from .config import (
     ConfigError,
     ConfigStore,
     Configuration,
+    CredentialError,
     Refused,
+    RunConfiguration,
+    Secret,
     installed_directory,
     readiness_problems,
+    resolve_credential,
 )
 from .contracts import CONTRACTS, Mode, Principal, Sensitivity, UseMode, harness
 from .contracts.api import ErrorCode
@@ -39,6 +44,10 @@ from .interface import refusal
 from .interface.wire import directory as installation
 from .interface.wire import supervisor
 from .telemetry import by_model, by_task_class, render, ticket_summary
+
+if TYPE_CHECKING:
+    from .contracts.project import EndpointBinding
+    from .tools.conformance import Report
 
 
 def _contracts_export(args: argparse.Namespace) -> int:
@@ -151,7 +160,13 @@ def _config_check(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
-def _config_project(args: argparse.Namespace) -> int:
+def _pinned(args: argparse.Namespace, mode: Mode | None) -> RunConfiguration | int:
+    """What a run of a project would be pinned to here. An exit code when it would be refused.
+
+    Without a mode the question is an inspection and starts nothing: it is
+    answered in a mode the project allows, planning before execution. A
+    project that only executes can be inspected as one that only plans can.
+    """
     store = _open(args)
     if store is None:
         return 1
@@ -167,19 +182,35 @@ def _config_project(args: argparse.Namespace) -> int:
         # The directory this process was started in is gone. The path stays as
         # it was given, and the workspace is refused like any that is not there.
         workspace = args.workspace
-    try:
-        run = Configuration(store).authorize(
-            principal,
-            project=args.project,
-            mode=Mode(args.mode),
-            cwd=workspace,
-            record=False,
-        )
-    except Refused as refused:
-        for problem in refused.problems:
-            print(f"FAIL {problem}", file=sys.stderr)
-        print(f"refused: {refused.code.value}: {refused}")
-        return 1
+    modes = [mode] if mode is not None else list(Mode)
+    for at, one in enumerate(modes, 1):
+        try:
+            return Configuration(store).authorize(
+                principal,
+                project=args.project,
+                mode=one,
+                cwd=workspace,
+                record=False,
+            )
+        except Refused as refused:
+            if refused.code is ErrorCode.MODE_NOT_ALLOWED and at < len(modes):
+                continue
+            for problem in refused.problems:
+                print(f"FAIL {problem}", file=sys.stderr)
+            print(f"refused: {refused.code.value}: {refused}")
+            return 1
+    return 1
+
+
+def _inspected(args: argparse.Namespace) -> RunConfiguration | int:
+    """A project as an inspection sees it: in the mode that was named, or in one it allows."""
+    return _pinned(args, Mode(args.mode) if args.mode else None)
+
+
+def _config_project(args: argparse.Namespace) -> int:
+    run = _pinned(args, Mode(args.mode))
+    if isinstance(run, int):
+        return run
     versions = run.versions
     print(f"workspace       {run.workspace.repository} at {run.workspace.base_revision}")
     print(
@@ -197,6 +228,223 @@ def _config_project(args: argparse.Namespace) -> int:
     for excluded in eligibility.excluded:
         print(f"  {excluded.model:<24} excluded ({excluded.reason})")
     return 0
+
+
+# --- tools and gateways -------------------------------------------------------------------------
+
+_PROFILES = ("router", "planner", "reviewer", "worker")
+
+
+def _variable(text: str) -> str:
+    if not text.isascii() or not text.replace("_", "A").isalnum() or text[:1].isdigit():
+        raise argparse.ArgumentTypeError("not the name of an environment variable")
+    return text
+
+
+def _tools_checked(args: argparse.Namespace) -> tuple[Report, bool] | int:
+    """Ask the bound endpoints what they serve, for a project. The report, and whether all could
+    be asked."""
+    import anyio
+
+    from .tools import conformance
+    from .tools import rules as tool_rules
+
+    run = _inspected(args)
+    if isinstance(run, int):
+        return run
+    held: dict[str, Secret] = {}
+    absent: set[str] = set()
+    for binding in run.snapshot.bindings.endpoints:
+        if binding.credential is not None:
+            try:
+                held[binding.name] = resolve_credential(binding.credential)
+            except CredentialError as error:
+                # Its reference is the operator's own word. Its value is never shown.
+                absent.add(binding.name)
+                print(
+                    f"FAIL endpoint {binding.name}: its credential is not there ({error})",
+                    file=sys.stderr,
+                )
+    in_force = tool_rules.in_force(run.snapshot.trusted)
+
+    def secret(binding: EndpointBinding) -> Secret | None:
+        if binding.name in absent:
+            raise CredentialError("the credential is not there")
+        return held.get(binding.name)
+
+    async def check() -> Report:
+        # Every endpoint is in the report, one without its credential as one
+        # that could not be asked: it is not used, and the report says so.
+        return await conformance.check(
+            run.policy,
+            in_force,
+            run.snapshot.bindings.endpoints,
+            secret,
+            lambda: datetime.now(UTC),
+            timeout=args.timeout,
+        )
+
+    return anyio.run(check), not absent
+
+
+def _tools_check(args: argparse.Namespace) -> int:
+    """Whether the endpoints of this installation are what the policy takes them for.
+
+    0, or 1 when an endpoint is not usable for a profile it is bound for: it
+    serves more than the profile may have, answers a caller it should turn
+    away, is opened by another endpoint's credential, or could not be asked.
+    The decision is the one a call and a client's configuration go by
+    (``tools.admission``). A capability that no endpoint serves is said and is
+    no failure: a run that needs it is told so before it starts.
+    """
+    from .tools import conformance
+
+    checked = _tools_checked(args)
+    if isinstance(checked, int):
+        return checked
+    report, whole = checked
+    lines = conformance.lines(report)
+    for line in lines:
+        print(line)
+    if not lines:
+        print("no endpoint is bound")
+    return 0 if whole and report.ok else 1
+
+
+def _tools_list(args: argparse.Namespace) -> int:
+    """The tools one profile is given in a project now, by the endpoints that are usable for it."""
+    checked = _tools_checked(args)
+    if isinstance(checked, int):
+        return checked
+    report, whole = checked
+    seen: set[str] = set()
+    for endpoint in report.endpoints:
+        verdict = endpoint.verdicts.get(args.profile)
+        if verdict is None or not verdict.usable:
+            continue
+        for tool in verdict.tools:
+            if tool.name not in seen:
+                seen.add(tool.name)
+                print(f"{tool.name:<44} {tool.capability:<20} {tool.effect:<16} {verdict.endpoint}")
+    for capability, tools in report.missing.get(args.profile, {}).items():
+        print(
+            f"missing: capability '{capability}' "
+            + (f"({', '.join(tools[:5])})" if tools else "(no rule classifies a tool for it)")
+        )
+    return 0 if whole and report.ok else 1
+
+
+def _gateway_fragment(args: argparse.Namespace) -> int:
+    from .tools import gateway
+
+    directory = os.path.abspath(args.dir) if args.dir else None
+    print(
+        "# For the 'mcp-servers' list of your own GridCTL stack: one gateway per person,\n"
+        "# bound to this machine and behind gateway.auth. Whoever reaches that gateway\n"
+        "# follows the runs of the account it runs under. Check the stack with:\n"
+        "#   agent-router gateway check --inbound <stack.yaml>"
+    )
+    print(yaml.safe_dump([gateway.fragment(directory)], sort_keys=False), end="")
+    return 0
+
+
+def _gateway_stack(args: argparse.Namespace) -> int:
+    from .tools import gateway
+    from .tools import rules as tool_rules
+
+    run = _inspected(args)
+    if isinstance(run, int):
+        return run
+    profiles = tuple(dict.fromkeys(args.profile))
+    stack = gateway.skeleton(
+        tool_rules.in_force(run.snapshot.trusted),
+        run.policy,
+        profiles,
+        name=args.name,
+        token=args.token_variable,
+    )
+    print(gateway.rendered(stack, profiles), end="")
+    return 0
+
+
+def _gridctl_says() -> str | None:
+    """What the installed gridctl says its version is. ``None``: there is none, or it says none."""
+    import shutil
+    import subprocess
+
+    program = shutil.which("gridctl")
+    if program is None:
+        return None
+    try:
+        done = subprocess.run(
+            [program, "version"], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _gateway_check(args: argparse.Namespace) -> int:
+    """Whether a stack file can be what it is meant to be. Nothing in the file is printed.
+
+    0, 1 for a problem, 2 when the file cannot be read as a stack. A file
+    says what a gateway is meant to serve; ``tools check`` asks the running
+    one.
+    """
+    from .tools import gateway
+    from .tools import rules as tool_rules
+
+    try:
+        document = yaml.safe_load(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"cannot read {args.file}: {type(error).__name__}", file=sys.stderr)
+        return 2
+    except (yaml.YAMLError, ValueError):
+        # The parser's message can quote the file, and the file can hold a token.
+        print(f"{args.file} is not well-formed", file=sys.stderr)
+        return 2
+    if not isinstance(document, dict):
+        print(f"{args.file} is not a stack", file=sys.stderr)
+        return 2
+    profiles = tuple(dict.fromkeys(args.profile or ()))
+    if args.allow_submit and not args.inbound:
+        print("--allow-submit is about a person's own stack (--inbound)", file=sys.stderr)
+        return 2
+    if args.inbound:
+        if args.project or profiles:
+            print(
+                "--inbound is about a person's own stack: no project, no profile", file=sys.stderr
+            )
+            return 2
+        found = gateway.inbound(document, allow_submit=args.allow_submit)
+    elif args.project:
+        if not profiles:
+            print("name the profiles the stack is for with --profile", file=sys.stderr)
+            return 2
+        run = _inspected(args)
+        if isinstance(run, int):
+            return run
+        found = gateway.role_stack(
+            document, tool_rules.in_force(run.snapshot.trusted), run.policy, profiles
+        )
+    else:
+        found = gateway.role_stack(document)
+    lines, ok = found.lines(), found.ok
+    if args.installed:
+        said = _gridctl_says()
+        if said is None:
+            lines.append("problem: gridctl is not installed here, or does not say its version")
+            ok = False
+        else:
+            # A requirement that is not written as one is a problem of the file, said above.
+            here = gateway.installed(said, gateway.required(document)[0])
+            lines += here.lines()
+            ok = ok and here.ok
+    for line in lines:
+        print(line)
+    problems = sum(1 for line in lines if line.startswith("problem: "))
+    print(f"{problems} problem(s)")
+    return 0 if ok else 1
 
 
 def _moment(text: str) -> datetime:
@@ -758,12 +1006,17 @@ def _client_status(args: argparse.Namespace) -> int:
                 # part of it that the client never reads alone is no fault.
                 started = read[target].entry
                 refused = entries.unusable(started, client) if read[target].counts else None
+                ended = entries.misstarted(started) if read[target].counts else None
                 if not read[target].counts:
                     pass
                 elif refused is not None:
                     # Whoever wrote it: a client that refuses the entry starts no server.
                     stale = True
                     more = f"; NOT USABLE ({refused}): {client} refuses the entry"
+                elif ended is not None:
+                    # The client takes the entry, and the program it starts ends at once.
+                    stale = True
+                    more = f"; NOT USABLE ({ended})"
                 elif entries.disabled(started, client):
                     more = f"; disabled: {client} does not start it"
                 elif entries.remote(started, client):
@@ -904,7 +1157,8 @@ def _client(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-router", description=__doc__)
+    # Every option by its whole name, in every command (``serving``).
+    parser: argparse.ArgumentParser = serving.Parser(prog="agent-router", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -987,13 +1241,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = commands.add_parser("mcp", help="the task interface as an MCP server")
     actions = mcp.add_subparsers(dest="action", required=True)
     serve = actions.add_parser("serve", help="serve standard input and output")
-    serve.add_argument("--dir", help=directory)
-    serve.add_argument(
-        "--submit",
-        action="store_true",
-        help="also offer task_submit: for a client without the activation hook, where "
-        "starting a run is then left to the model's reading of the command",
-    )
+    serving.options(serve, directory)
     serve.set_defaults(run=_mcp_serve)
 
     client = commands.add_parser(
@@ -1042,6 +1290,79 @@ def build_parser() -> argparse.ArgumentParser:
         "--submit", action="store_true", help="for an entry that offers task_submit as well"
     )
     overhead.set_defaults(run=_client_overhead)
+
+    tools = commands.add_parser("tools", help="the MCP endpoints of this installation")
+    actions = tools.add_subparsers(dest="action", required=True)
+
+    def pinning(command: argparse.ArgumentParser) -> None:
+        command.add_argument("--dir", help=directory)
+        command.add_argument("--workspace", default=".", help="directory inside the repository")
+        command.add_argument("--principal", help="bound principal, when the bindings name several")
+        command.add_argument(
+            "--mode",
+            choices=[mode.value for mode in Mode],
+            help="the mode the project is looked at in (default: one it allows)",
+        )
+
+    def asking(name: str, text: str) -> argparse.ArgumentParser:
+        command = actions.add_parser(name, help=text)
+        command.add_argument("--project", required=True, help="project whose policy is applied")
+        pinning(command)
+        command.add_argument(
+            "--timeout", type=float, default=30.0, help="seconds an endpoint is waited for"
+        )
+        return command
+
+    checked = asking(
+        "check", "ask every bound endpoint what it serves, and hold that against the policy"
+    )
+    checked.set_defaults(run=_tools_check)
+    listed = asking("list", "the tools a profile is given now")
+    listed.add_argument("--profile", required=True, choices=_PROFILES)
+    listed.set_defaults(run=_tools_list)
+
+    gateways = commands.add_parser("gateway", help="the router beside a GridCTL gateway")
+    actions = gateways.add_subparsers(dest="action", required=True)
+    fragment = actions.add_parser(
+        "fragment", help="the server entry that puts the router into your own stack"
+    )
+    fragment.add_argument("--dir", help=directory)
+    fragment.set_defaults(run=_gateway_fragment)
+    stack = actions.add_parser(
+        "stack", help="the skeleton of a stack that serves only what some profiles may have"
+    )
+    stack.add_argument("--project", required=True, help="project whose policy is applied")
+    stack.add_argument(
+        "--profile", action="append", required=True, choices=_PROFILES, help="may be repeated"
+    )
+    stack.add_argument("--name", help="the stack's name (default: the one of ADR 0002)")
+    stack.add_argument(
+        "--token-variable",
+        default="AUTOROUTE_GATEWAY_TOKEN",
+        type=_variable,
+        help="the variable the gateway reads its token from",
+    )
+    pinning(stack)
+    stack.set_defaults(run=_gateway_stack)
+    judged = actions.add_parser("check", help="whether a stack file can be what it is meant to be")
+    judged.add_argument("file", help="the stack file")
+    judged.add_argument(
+        "--inbound", action="store_true", help="it is a person's own stack with the router in it"
+    )
+    judged.add_argument("--project", help="hold its tools against this project's policy")
+    judged.add_argument("--profile", action="append", choices=_PROFILES, help="may be repeated")
+    judged.add_argument(
+        "--installed",
+        action="store_true",
+        help="also hold the stack against the gridctl installed here",
+    )
+    judged.add_argument(
+        "--allow-submit",
+        action="store_true",
+        help="with --inbound: the front end is meant to start tasks too (--submit)",
+    )
+    pinning(judged)
+    judged.set_defaults(run=_gateway_check)
 
     usage = commands.add_parser("usage", help="what the runs of this installation have used")
     actions = usage.add_subparsers(dest="action", required=True)

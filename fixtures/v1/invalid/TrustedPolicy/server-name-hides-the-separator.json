@@ -1,0 +1,12 @@
+{
+  "why": "A gateway's tool names are read back as <server>__<tool>.",
+  "base": "acme-with-tools.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/tools/0/server",
+      "value": "zab__bix"
+    }
+  ],
+  "error": "a server name has no '__'"
+}

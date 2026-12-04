@@ -1,0 +1,12 @@
+{
+  "why": "A rule realizes a capability the policy allows, never another.",
+  "base": "acme-with-tools.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/tools/4/capability",
+      "value": "deploy"
+    }
+  ],
+  "error": "outside allowed_capabilities"
+}

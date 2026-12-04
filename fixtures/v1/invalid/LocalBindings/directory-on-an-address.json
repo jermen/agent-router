@@ -1,0 +1,12 @@
+{
+  "why": "Nothing is started for an endpoint at an address.",
+  "base": "laptop-direct-servers.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/endpoints/1/cwd",
+      "value": "/srv"
+    }
+  ],
+  "error": "cwd is the directory a stdio endpoint's program"
+}

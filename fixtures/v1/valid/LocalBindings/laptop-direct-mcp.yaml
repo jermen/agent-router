@@ -13,7 +13,7 @@ endpoints:
   - router
   transport: stdio
   command:
-  - ov
+  - /usr/local/bin/ov
   - mcp
 - name: atlassian
   profiles:

@@ -53,8 +53,10 @@ ships with and updates this table.
 
 ### Role isolation: the one supported configuration
 
-Verified against the pinned configuration reference, not yet against live access
-controls; TCD-66 owns the conformance check below.
+Read from the pinned configuration reference, and then observed with the pinned
+program on a gateway the tests start (`tests/test_gridctl_live.py`, ADR 0012). Not
+observed on a gateway a person runs: `agent-router tools check` is that check, on
+the installation it is run on.
 
 Each tool surface is its own gateway instance: its own stack file, port and token,
 and only the servers and tools of that surface.
@@ -66,13 +68,21 @@ and only the servers and tools of that surface.
 | `autoroute-reviewer` | Planner, reviewer and investigator runs | Read-only repository and monitoring tools | The router; projected into that run's configuration |
 | `autoroute-worker` | Implementer and integrator runs | Repository-scoped write tools, no deployment tool | The router; projected into that run's configuration |
 
-* A child run's MCP configuration holds the URL and token of its role's stack and
-  nothing else. A classifier run gets no MCP configuration.
+* A child run's MCP configuration holds the URL of its role's stack, the name of
+  the variable its token is in, and nothing else. The token is in the environment of
+  that one process, and is put there only once that client has listed the
+  configuration's servers as all it runs (ADR 0012). A classifier run gets no MCP
+  configuration.
 * The `agent-router` server exists only in the user's gateway. No role stack can
   reach it, so a worker that finds a gateway finds no task tool.
-* Toward the router, the user's gateway presents the static credential of its
-  `agent-router` server entry. The router binds that credential to one principal
-  (ADR 0003); it never trusts a client label the gateway passes along.
+* Toward the router, the user's gateway is an account of the machine and presents
+  no credential. It starts `agent-router mcp serve` as a process of its own, and the
+  supervisor takes the caller from the account at the other end of its socket
+  (ADR 0011, ADR 0012). No client label reaches the router. Whoever reaches that
+  gateway acts as the account it runs under, which is one person only where the
+  gateway serves one person. The account is the whole of the identity claim. (Revised by
+  TCD-66: this said before that the entry carried a static credential bound to a
+  principal. A local-process entry carries none.)
 * `LocalBindings.endpoints[].profiles` says which profile gets which endpoint. An
   endpoint credential belongs to one endpoint and is never an identity credential;
   bindings that share one do not validate
@@ -80,10 +90,17 @@ and only the servers and tools of that surface.
 * Without GridCTL the same rule holds for direct endpoints: one credential per
   endpoint, handed only to the profiles the endpoint lists.
 
-Conformance check (TCD-66), per installation: with each role token, list the tools
-at `/mcp` and at every group endpoint of that stack and compare with the profile's
-allowed set; present each token to every other stack and expect a refusal; confirm
-that no role stack lists an `agent-router` tool.
+Conformance check (`agent-router tools check`, ADR 0012), per installation: with
+each bound credential, list the tools at the bound endpoint and hold them against
+what every profile it is bound for may have; ask each HTTP endpoint again without a
+credential and with a made-up one and expect two refusals; confirm that no two
+endpoints are opened by one credential value and that no role's endpoint lists an
+`agent-router` tool. The check, a call through the router and a child's
+configuration ask one admission decision, so an endpoint the check does not pass is
+not used. A group endpoint is not listed: a binding to one is refused by
+its address. A token is not presented to another stack: a credential goes to the
+endpoint it is bound to and to no other one. (Revised by TCD-66 from the sketch
+that stood here.)
 
 ### ai-rulez
 

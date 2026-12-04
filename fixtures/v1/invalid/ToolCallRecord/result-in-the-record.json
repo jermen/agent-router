@@ -1,0 +1,15 @@
+{
+  "why": "Nor what came back.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/result",
+      "value": "db-7.internal.example is down"
+    }
+  ],
+  "error": [
+    "result",
+    "Extra inputs are not permitted"
+  ]
+}

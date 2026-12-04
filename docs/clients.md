@@ -281,7 +281,7 @@ each keeps every other value of a file it shares.
 | The direct MCP entry | `mcpServers.agent-router` in `.mcp.json`; `[mcp_servers.agent-router]` in `.codex/config.toml` | `agent-router client install` | `agent-router client status` (exit 2) |
 | The same entry for a person, not a project | `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`; `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` | The client's own command (`claude mcp add`, `codex mcp add`); `client status` reads the file where the client keeps it and prints the command | The client |
 | The gateway's entry | `gridctl` in the client's configuration | `gridctl link`; by hand for Codex ([ADR 0007](adr/0007-compatibility-pins.md)) | `gridctl project status` |
-| The router behind the gateway | `mcp-servers[name=agent-router]` in the gateway's stack file | The operator (TCD-66 maintains the fragment) | |
+| The router behind the gateway | `mcp-servers[name=agent-router]` in the gateway's stack file | The operator, from `agent-router gateway fragment` | `agent-router gateway check --inbound <stack>` |
 | What this machine wrote | `~/.local/state/agent-router/client-entries.json` | `agent-router client install` | |
 | Which project a directory is, and its policy | `.agent-router/project.yaml`, `policy.yaml` | The repository's maintainers | [configuration.md](configuration.md) |
 
@@ -562,9 +562,13 @@ mcp-servers:
 
 The tools are then `agent-router__task_status` and so on; with deferred
 discovery the session finds them with `search_tools` and runs them with
-`call_tool`. The command's text says so. Which gateway instance may reach the
-router, and that no child role's gateway can, is TCD-66
-([ADR 0007](adr/0007-compatibility-pins.md)).
+`call_tool`. The command's text says so. `agent-router gateway fragment` prints
+the entry and `agent-router gateway check --inbound <stack>` reads a stack for it.
+The gateway starts the front end under its own account, so whoever reaches that
+gateway follows and cancels the runs of the person it runs for: one gateway per
+person, on this machine, behind its own credential. No child role's endpoint may
+serve these tools, and `agent-router tools check` refuses one that does
+([tools.md](tools.md), [ADR 0012](adr/0012-tools-endpoints-and-the-gateway.md)).
 
 **Directly.** `agent-router client install` (project) or the client's own
 command (person), as above. The tools are `task_status` and so on, shown by
@@ -586,7 +590,8 @@ match from the hook. This keeps routing out of a child's sight. The limit
 that counts is the router's own lineage check. The front end reads the
 variable once, when a client starts it. A gateway has one front end for
 everybody it serves and cannot tell a child among them, which is why a
-child's gateway must not reach the router at all (TCD-66), and why a child is
+child's gateway must not reach the router at all (an endpoint that serves the
+router's tools is given to no profile, [tools.md](tools.md)), and why a child is
 started without the user's client configuration (TCD-64).
 
 ## The command line
@@ -699,7 +704,7 @@ in for it. With `--submit` the first number is about 1620.
 | --- | --- | --- | --- |
 | ai-rulez | `5.15.0` | What it generates from the bundle and the example configuration, in a project and at user scope; that it keeps unrelated hooks, permissions, MCP servers and instruction files; drift, upgrade, removal | `tests/test_bundle.py` runs the release; the pipeline installs it |
 | MCP Python SDK | `2.3.0` | The front end over standard input and output, with the SDK's own client | `tests/test_server.py` |
-| GridCTL | `v1.0.0-rc.3-9-gc1af8634` | The front end as a local-process server of a gateway: the three tools listed under their gateway names to an MCP client at `/mcp`, a status and a refusal carried through | By hand on 2026-12-03, on a gateway started for it. The user's own gateway was not changed |
+| GridCTL | `v1.0.0-rc.3-9-gc1af8634` | The front end as a local-process server of a gateway: the three tools listed under their gateway names to an MCP client at `/mcp`, and the status of a run carried through from the supervisor | `tests/test_gridctl_live.py`, on a gateway the test starts; run with `AGENT_ROUTER_LIVE_GRIDCTL` naming the program, which CI does not do ([tools.md](tools.md)). First by hand on 2026-12-03. The user's own gateway was not changed |
 | Claude Code | `2.1.334` | The hook's answers to events in the shape its documentation gives; the generated skill and hook entry in the documented form; the entry `claude mcp add` writes, and where, with and without `CLAUDE_CONFIG_DIR` | `tests/test_hook.py`, `tests/test_bundle.py`, `tests/test_install.py`; the native command by hand in a scratch home on 2026-12-03. In review the pinned program was run without a model call against the reference ledger: a typed command became one accepted run, a refused plan blocked the prompt, and a main session started with `--agent` sent `agent_type` without `agent_id`. **Not yet run in a live session with a model** |
 | Codex | `0.172.0` | The same, against its documentation and the event schema in its source at that tag; the entry `codex mcp add` writes, and where, with and without `CODEX_HOME`; which variables it hands on to an MCP entry (its source, `codex-rs/rmcp-client/src/utils.rs`) | The same tests; the native command by hand in a scratch home on 2026-12-03. In review the pinned program was observed starting an entry: `AGENT_ROUTER_CONFIG_DIR` was absent, and present with `env_vars` naming it. **Its hook was not yet run in a live, trusted session** |
 

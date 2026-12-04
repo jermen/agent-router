@@ -1,0 +1,51 @@
+contract_version: '1'
+identities:
+- principal: bob
+  tenant: acme
+projects:
+- project: infra
+  workspaces:
+  - repository: infra-live
+    path: /home/bob/src/infra-live
+endpoints:
+- name: openviking
+  profiles:
+  - router
+  server: openviking
+  transport: stdio
+  command:
+  - /usr/local/bin/ov
+  - mcp
+  credential: env:OPENVIKING_API_KEY
+  credential_env: OPENVIKING_API_KEY
+- name: zabbix-read
+  profiles:
+  - router
+  - planner
+  server: zabbix
+  transport: streamable_http
+  url: http://127.0.0.1:8191/mcp
+  credential: file:/home/bob/.config/agent-router/zabbix-read.token
+- name: grafana-legacy
+  profiles:
+  - planner
+  server: grafana
+  transport: sse
+  url: http://127.0.0.1:8192/sse
+  credential: file:/home/bob/.config/agent-router/grafana.token
+- name: repo-read
+  profiles:
+  - planner
+  - reviewer
+  server: repo
+  transport: stdio
+  command:
+  - /usr/local/bin/repo-mcp
+  - --read-only
+  cwd: /srv/repo-mcp
+accounts:
+- name: bob-codex
+  runtime_adapter: codex
+  tenant: acme
+  credential: native:bob-codex
+state_dir: /home/bob/.local/state/agent-router

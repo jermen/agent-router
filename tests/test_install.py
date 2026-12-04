@@ -1437,6 +1437,49 @@ def test_an_entry_its_client_refuses_is_reported_whoever_wrote_it(
     assert install.unusable({"args": ["mcp", "serve"]}, client) == nothing
 
 
+@pytest.mark.parametrize("client", install.CLIENTS)
+def test_a_front_end_started_with_words_it_refuses_is_one_that_serves_nothing(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str], client: str
+) -> None:
+    """Its client takes the entry and starts the program, and the program ends."""
+    root = project(tmp_path)
+    here = ["--project", str(root), "--client", client]
+    target = of(root, client)
+    hooked(root, client)
+    refuses = "the router's front end refuses this command line"
+    other = "this command line does not start the router's front end"
+    for args, why in (
+        (["mcp", "serve", "--no-such-option", "--submit"], refuses),
+        (["mcp", "serve", "--submit", "--sub"], refuses),
+        (["mcp", "serve", "--dir"], refuses),
+        # The program itself, told something else than to serve.
+        (["mcp", "serv", "--submit"], other),
+        (["--help", "mcp", "serve", "--submit"], other),
+        (["contracts", "check"], other),
+        ([], other),
+    ):
+        if target.toml:
+            target.path.write_text(
+                f'[mcp_servers.agent-router]\ncommand = "agent-router"\nargs = {json.dumps(args)}\n'
+            )
+        else:
+            target.path.write_text(
+                json.dumps({"mcpServers": {"agent-router": {**WANTED, "args": args}}})
+            )
+        found = install.present(target) or {}
+        # The entry is one its client reads. What it starts is what serves nothing.
+        assert install.unusable(found, client) is None
+        assert install.misstarted(found) is not None and not install.offers_submit(found)
+        status, out, err = ran(capsys, "status", *here)
+        assert (status, err) == (2, "")
+        first = out.splitlines()[0]
+        assert f"; NOT USABLE ({why}" in first, args
+        assert "started this way it serves nothing)" in first
+        assert f"{client} refuses the entry" not in first
+        # It offers no tool, the one that starts tasks included, and is followed nowhere.
+        assert "task_submit" not in out and "could not be followed" not in out
+
+
 NO_TIME = "is not a time Codex can wait for (seconds, zero or more)"
 NO_MILLISECONDS = "is not a whole number of milliseconds, zero or more"
 NO_HELPER = "http_headers_helper is not a command (a text that is not empty)"

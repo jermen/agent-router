@@ -1,0 +1,15 @@
+{
+  "why": "And which tool it was: only a classified tool leaves.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/tool"
+    },
+    {
+      "op": "remove",
+      "path": "/effect"
+    }
+  ],
+  "error": "a call that left the router names its endpoint and its tool"
+}

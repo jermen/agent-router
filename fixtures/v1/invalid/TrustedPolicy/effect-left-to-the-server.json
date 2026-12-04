@@ -1,0 +1,11 @@
+{
+  "why": "What a call does is the operator's word, not a default and not the server's hint.",
+  "base": "acme-with-tools.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/tools/0/effect"
+    }
+  ],
+  "error": "tools.0.effect"
+}

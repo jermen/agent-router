@@ -1,0 +1,18 @@
+{
+  "why": "Nor their names: those are whatever the caller wrote.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/argument_names",
+      "value": [
+        "hostids",
+        "password=hunter2"
+      ]
+    }
+  ],
+  "error": [
+    "argument_names",
+    "Extra inputs are not permitted"
+  ]
+}
