@@ -50,6 +50,7 @@ from .base import (
     UseMode,
     glob_matches,
     sensitivity_rank,
+    text_digest,
 )
 from .gate import (
     GateInputs,
@@ -84,6 +85,7 @@ from .project import (
     restricted,
     source_allowed,
 )
+from .redaction import redact
 from .registry import ModelRegistry
 from .result import Candidate, CostSummary, GateDecision, TaskResult
 from .review import ReviewResult
@@ -954,7 +956,20 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
     by_kind = {(item.source.kind, item.source.uri): item for item in context.items}
     if request.task.text is not None:
         user = by_kind.get(("user", "request:text"))
-        expect(user is not None and user.text == request.task.text, "context: request text item")
+        # The words as they were made safe to show, named by the words they were made from.
+        expect(
+            user is not None
+            and (
+                (
+                    user.source.revision == text_digest(request.task.text)
+                    and user.text == redact(request.task.text)[0]
+                )
+                # An older context names no words: its text must be the words themselves,
+                # as the gate then requires them (``TaskContext.requirements``).
+                or (user.source.revision is None and user.text == request.task.text)
+            ),
+            "context: request text item",
+        )
     if request.task.jira_key is not None:
         issue = ("jira", f"jira:{request.task.jira_key}")
         omitted = {(o.source.kind, o.source.uri) for o in context.omitted}

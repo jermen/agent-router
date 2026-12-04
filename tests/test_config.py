@@ -1469,8 +1469,12 @@ def test_what_the_operator_took_from_the_policy_since_is_gone_for_a_running_run(
     assert policy.jira_projects == ()
     # The grant was narrowed to a part of what the project read: that part is left.
     assert policy.openviking_roots == ("viking://resources/acme/runbooks/",)
-    assert source_allowed(policy, "openviking", "viking://resources/acme/runbooks/dns.md")
-    assert not source_allowed(policy, "openviking", "viking://resources/acme/finance/q3.md")
+    within = policy.model_copy(update={"max_sensitivity": Sensitivity.INTERNAL})
+    assert source_allowed(within, "openviking", "viking://resources/acme/runbooks/dns.md")
+    assert not source_allowed(within, "openviking", "viking://resources/acme/finance/q3.md")
+    # The ceiling went below what the operator says the sources hold: none of it is read.
+    assert policy.source_sensitivity is Sensitivity.INTERNAL
+    assert not source_allowed(policy, "openviking", "viking://resources/acme/runbooks/dns.md")
     assert policy.max_sensitivity is Sensitivity.PUBLIC
     assert (
         policy.budget.max_cost_usd,

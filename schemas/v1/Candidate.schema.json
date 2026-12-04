@@ -1487,6 +1487,17 @@
           ],
           "default": null
         },
+        "claim_subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RiskSubject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "contract_version": {
           "const": "1",
           "title": "Contract Version",

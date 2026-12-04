@@ -213,12 +213,18 @@ class ProjectGrant(Contract):
     ``openviking_roots`` are the ceiling for the context sources a repository's
     own configuration can name, so two projects behind the same credentials still
     read only what the operator gave each of them.
+
+    ``source_sensitivity`` is the operator's word on what those sources hold:
+    nothing more sensitive than this. Without it, the tenant's ceiling. It is
+    the label of what is read from them; a project whose own ceiling is lower
+    reads nothing from them (ADR 0015).
     """
 
     project: Slug
     principals: tuple[Slug, ...] = Field(min_length=1)
     jira_projects: tuple[JiraProject, ...] = ()
     openviking_roots: tuple[VikingRoot, ...] = ()
+    source_sensitivity: Sensitivity | None = None
 
 
 class TrustedPolicy(VersionedContract):
@@ -326,6 +332,8 @@ class EffectivePolicy(Contract):
     jira_projects: tuple[JiraProject, ...]
     openviking_roots: tuple[VikingRoot, ...]
     max_sensitivity: Sensitivity
+    #: What the granted Jira projects and OpenViking roots hold, in the operator's word.
+    source_sensitivity: Sensitivity
     budget: Budget
     limits: DelegationLimits
     review_from: RiskLevel
@@ -535,6 +543,10 @@ def effective_policy(
         jira_projects=config.context.jira_projects,
         openviking_roots=config.context.openviking_roots,
         max_sensitivity=sensitivity,
+        source_sensitivity=(
+            grant.source_sensitivity if grant and grant.source_sensitivity else None
+        )
+        or trusted.max_sensitivity,
         budget=budget,
         limits=trusted.limits,
         review_from=review_from,
@@ -634,6 +646,12 @@ def restricted(policy: EffectivePolicy, trusted: TrustedPolicy) -> EffectivePoli
         "jira_projects": both(policy.jira_projects, grant.jira_projects),
         "openviking_roots": roots,
         "max_sensitivity": stricter_sensitivity,
+        # The operator's label of the sources only ever goes up: a run reads no less carefully.
+        "source_sensitivity": max(
+            policy.source_sensitivity,
+            grant.source_sensitivity or trusted.max_sensitivity,
+            key=sensitivity_rank,
+        ),
         "budget": Budget(
             **{
                 name: min(getattr(policy.budget, name), getattr(trusted.budget, name))
@@ -670,10 +688,16 @@ def restricted(policy: EffectivePolicy, trusted: TrustedPolicy) -> EffectivePoli
 def source_allowed(policy: EffectivePolicy, kind: str, uri: str) -> bool:
     """Whether a context source lies inside what the policy lets this project read.
 
-    Jira and OpenViking are bounded by the grant. The request itself, the
+    Jira and OpenViking are bounded by the grant, and by what the operator says
+    they hold (``source_sensitivity``): above the project's ceiling, none of
+    them is read or shown, whatever its key or root. The request itself, the
     workspace's own repository and monitoring reads are bounded elsewhere (the
     caller, the workspace binding, the role's tool profile).
     """
+    if kind in ("jira", "openviking") and sensitivity_rank(
+        policy.source_sensitivity
+    ) > sensitivity_rank(policy.max_sensitivity):
+        return False
     if kind == "jira":
         key = uri.removeprefix("jira:").split("#")[0]
         return uri.startswith("jira:") and key.split("-")[0] in policy.jira_projects

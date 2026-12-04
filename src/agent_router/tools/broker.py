@@ -385,6 +385,10 @@ class Broker:
         if failed:
             raise failed[0]
 
+    def bound(self, profile: ToolProfile) -> tuple[str, ...]:
+        """The names of the endpoints bound for a profile now. No credential is read."""
+        return self._admission.bound(profile)
+
     def look(self, terms: Terms | None = None) -> Seen:
         """What is bound now and each endpoint's credential: what one decision is made with.
 
@@ -453,10 +457,19 @@ class Broker:
                 found[tool.name] = Offered(tool, binding.name, described.get(shown, Described()))
         return tuple(found[name] for name in sorted(found))
 
-    async def call(self, caller: Caller, tool: str, arguments: Mapping[str, Any]) -> Result:
+    async def call(
+        self,
+        caller: Caller,
+        tool: str,
+        arguments: Mapping[str, Any],
+        *,
+        endpoint: str | None = None,
+    ) -> Result:
         """Decide a call, make it when it may be made, record it, and say what came of it.
 
-        A cancellation of the caller's own is recorded and passed on.
+        ``endpoint``: only that endpoint may serve the call (a source whose
+        names mean one thing on one site). A cancellation of the caller's own
+        is recorded and passed on.
         """
         began = time.monotonic()
         at = self._clock()
@@ -569,6 +582,8 @@ class Broker:
         failed: EndpointError | None = None
         chosen: EndpointBinding | None = None
         for binding in seen.bound(caller.profile):
+            if endpoint is not None and binding.name != endpoint:
+                continue
             try:
                 verdict = await self.verdict(binding, caller.profile, terms, seen)
             except anyio.get_cancelled_exc_class():

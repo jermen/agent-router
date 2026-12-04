@@ -145,7 +145,7 @@
     },
     "ProjectGrant": {
       "additionalProperties": false,
-      "description": "Which principals may select a project, and what the project may read.\n\nSelecting a project grants nothing more. ``jira_projects`` and\n``openviking_roots`` are the ceiling for the context sources a repository's\nown configuration can name, so two projects behind the same credentials still\nread only what the operator gave each of them.",
+      "description": "Which principals may select a project, and what the project may read.\n\nSelecting a project grants nothing more. ``jira_projects`` and\n``openviking_roots`` are the ceiling for the context sources a repository's\nown configuration can name, so two projects behind the same credentials still\nread only what the operator gave each of them.\n\n``source_sensitivity`` is the operator's word on what those sources hold:\nnothing more sensitive than this. Without it, the tenant's ceiling. It is\nthe label of what is read from them; a project whose own ceiling is lower\nreads nothing from them (ADR 0015).",
       "properties": {
         "jira_projects": {
           "default": [],
@@ -179,6 +179,17 @@
           "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
           "title": "Project",
           "type": "string"
+        },
+        "source_sensitivity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sensitivity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

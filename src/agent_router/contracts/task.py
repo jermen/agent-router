@@ -27,6 +27,7 @@ from .base import (
     text_digest,
     unique,
 )
+from .redaction import redact
 
 
 class TaskSpec(Contract):
@@ -132,9 +133,23 @@ class ContextItem(Contract):
 
 
 class OmittedItem(Contract):
+    """A source that is not in the context, and why.
+
+    ``truncated``: the answer was cut short or holds only part of what it
+    says there is (a page of comments). ``read_limit``: past the number of
+    reads a context may make.
+    """
+
     source: ContextSource
     reason: Literal[
-        "token_budget", "not_authorized", "ineligible_data", "stale", "unavailable", "duplicate"
+        "token_budget",
+        "not_authorized",
+        "ineligible_data",
+        "stale",
+        "unavailable",
+        "duplicate",
+        "truncated",
+        "read_limit",
     ]
 
 
@@ -217,6 +232,13 @@ class TaskContext(VersionedContract):
         say, not by how an item happens to be labelled. A request text that is
         not in the context at all is still required, so nothing can approve the
         run without it.
+
+        The request's words are shown as the router made them safe to show
+        (credentials taken out): what a reviewer is given and must have covered
+        is that item. It names the words it was made from by their digest
+        (``source.revision``), and its text must be what ``redaction.redact``
+        makes of them; a request whose words no such item was made from is
+        required as written, which no review can have been given.
         """
         issue = ("jira", f"jira:{request.task.jira_key}")
         required = {
@@ -227,5 +249,13 @@ class TaskContext(VersionedContract):
             or (item.source.kind, item.source.uri) == issue
         }
         if request.task.text is not None:
-            required.add(text_digest(request.task.text))
+            written = text_digest(request.task.text)
+            shown = redact(request.task.text)[0]
+            if not any(
+                item.source.kind == "user"
+                and item.source.revision == written
+                and item.text == shown
+                for item in self.items
+            ):
+                required.add(written)
         return frozenset(required)
