@@ -26,12 +26,13 @@ state.
   database.
 * Behind the gateway, the supervisor is the HTTP server the gateway connects to.
 * Over direct stdio, the process a client starts is a front end only. It forwards
-  the four task tools to the supervisor through a Unix socket in the state
-  directory, and starts the supervisor in its own session when none answers. Two
+  the four task tools to the supervisor through a Unix socket of its
+  installation, and starts the supervisor in its own session when none answers. Two
   native sessions, a reconnect and a restarted client therefore reach the same
   supervisor, and closing a session does not end a run.
-* The socket accepts only the owning user and lies in the state directory, which no
-  child runtime can reach (ADR 0006).
+* The socket accepts only the owning user and lies in a directory of that user
+  alone which no child runtime can reach (ADR 0006). Where that is: ADR 0011,
+  which moved it out of the state directory.
 * The supervisor exits after a configured idle period with no unfinished run.
 
 **Who may recover.** Only a process that has just taken the lock, once, before it

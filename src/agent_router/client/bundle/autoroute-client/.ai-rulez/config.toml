@@ -1,0 +1,8 @@
+# The autoroute-client bundle: one command, for Claude Code and Codex.
+# A project includes this directory and generates the native forms with
+# ai-rulez. An include brings content only: the hook and the MCP entry are
+# set up by the project (README.md beside this directory says how).
+version = "5.0"
+name = "autoroute-client"
+description = "Explicit hand-over of a task to the agent router"
+builtins = false

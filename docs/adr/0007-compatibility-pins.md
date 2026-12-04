@@ -9,10 +9,10 @@ ships with and updates this table.
 | Component | Pinned version | How it was checked |
 | --- | --- | --- |
 | GridCTL | `v1.0.0-rc.3-9-gc1af8634` | `gridctl version`; `docs/config-schema.md` at commit `c1af8634` |
-| ai-rulez | `5.15.0` | `ai-rulez --version`; configuration, includes and user-scope reference pages |
+| ai-rulez | `5.15.0` | `ai-rulez --version`; configuration, includes and user-scope reference pages; since TCD-70 a development dependency that `tests/test_bundle.py` runs |
 | Claude Code | `2.1.334` | `claude --version`, `claude --help` |
 | Codex CLI | `0.172.0` | `codex --version`, `codex exec --help` |
-| MCP Python SDK | `mcp` 2.x (2.3.0 current) | PyPI metadata; pinned exactly in TCD-70 |
+| MCP Python SDK | `mcp` `2.3.0`, pinned exactly | The front end is written against the SDK's low-level server; `tests/test_server.py` |
 | Python | 3.12 or newer | CI image |
 
 ## Assumptions the design depends on
@@ -41,7 +41,7 @@ ships with and updates this table.
    `block_destructive`). `require_approval` is enforced as block. A denial is an
    in-band tool error.
 5. **Deferred tool discovery** exposes only `search_tools` and `call_tool`; the
-   router's tools are then called as `agent-router__task_submit` through
+   router's tools are then called as `agent-router__task_status` through
    `call_tool`. The client skill must support both the deferred and the full
    surface.
 6. **`gridctl link` owns the gateway entry it writes** and records the configuration
@@ -95,6 +95,12 @@ that no role stack lists an `agent-router` tool.
    settings document, never MCP servers". Files not written by ai-rulez are never
    replaced; shared settings documents get only the keys ai-rulez owns.
 4. Profiles select generated content. They have no runtime effect.
+5. A local include of a project must lie inside the project. A hook is declared
+   by the configuration that generates, never by an include. With
+   `skip_outputs = ["instructions"]`, `[mcp] self_server = false`,
+   `[session_start] generate = false` and `builtins = false` a project gets the
+   bundle's command and the hook entries and nothing of ai-rulez's own
+   (observed with the pinned release, [clients.md](../clients.md)).
 
 ### Native clients
 
@@ -108,7 +114,9 @@ that no role stack lists an `agent-router` tool.
 3. Neither client guarantees that an instruction-only prefix match is deterministic.
    Prefix activation that must be reliable is implemented by a hook or thin entry
    point and proven per pinned version in TCD-70. If a version cannot provide it, that
-   is reported as a compatibility blocker.
+   is reported as a compatibility blocker. Decided in ADR 0011: the hook of
+   `UserPromptSubmit`, proven against each client's documented event; the live
+   sessions are still to be observed ([clients.md](../clients.md), "Limits").
 4. Flags are verified per installed version before use (TCD-64); a missing or changed
    flag fails readiness, it is not guessed around.
 

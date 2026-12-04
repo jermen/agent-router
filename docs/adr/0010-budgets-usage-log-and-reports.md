@@ -479,7 +479,7 @@ the operator's trusted policy and the projects that policy grants to that
 person. `--project` narrows that and cannot widen it. Bindings that serve
 several principals are refused: nothing on the command line can tell which of
 them is asking, and their usage is read through the router, which verifies its
-callers (TCD-70).
+callers (TCD-69).
 
 ### Retention
 
@@ -554,7 +554,7 @@ the closings it made. Each is its own event with the operator's name.
 | A state directory in which SQLite cannot make its journal | TCD-69 | Before accepting work, the integrated ledger must verify that the router can create the SQLite journal files it needs in the configured state directory and name that directory in the startup error if it cannot. The store checks at its opening that the database file can be written; a directory that cannot be written still fails at the first reservation, with nothing changed |
 | Token limits per dispatch, reported usage, runtime version and quota observations | TCD-64, TCD-65 | A dispatch runs under the limits its hold was estimated from; nothing reported is `unknown`, never zero |
 | Calling `keep` and `reserve` with the terms of the moment, the decision kind, reason codes and task class; ending a run on a refusal; waiting on `parallel`; acting on `Reservation.outcome` | TCD-68 | A refusal ends the paid path and never a required control; reason codes are the closed list; a `replay` or `ended` place is not launched a second time |
-| Exposing metrics, reports, `raise_ceiling` and `write_off` through the MCP server; reading on installations that serve several principals; the client bundle's measurement of its context overhead | TCD-70 | The caller's verified identity gives the scope and the name; a raise is the owner's own word, in a form the bundle defines; the bundle reports ordinary and routed prompts apart |
-| Posting the per-ticket summary to Jira | TCD-70 | As a draft the person approves; the summary as it is, nothing added from the result |
+| Exposing metrics, reports, `raise_ceiling` and `write_off` behind the task interface; reading on installations that serve several principals; recording what a client measured of its context overhead | TCD-69 | The caller's verified identity gives the scope and the name; a raise is the owner's own word and is never taken from a tool call; ordinary and routed prompts are reported apart. TCD-70 made the interface, its front ends and the estimate (`agent-router client overhead`, ADR 0011); the supervisor that serves them is here |
+| Posting the per-ticket summary to Jira | TCD-75 | As a draft the person approves; the summary as it is, nothing added from the result. The client bundle does not post |
 | Reports as evidence for model qualification | TCD-74 | Whole runs, compared within a task class and risk; unknown stays unknown |
 | A Grafana dashboard for the pilot and a schedule for `usage prune` and `usage write-off` | TCD-75 | From the documented series only; a write-off is the operator's decision and is not scheduled without one |

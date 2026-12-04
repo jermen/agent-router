@@ -26,6 +26,10 @@ from pydantic import (
     model_validator,
 )
 
+# Kept under their old names here: the rules of a contract's values.
+from ..basics import canonical_usd as canonical_usd
+from ..basics import is_canonical_path as is_canonical_path
+
 CONTRACT_VERSION = "1"
 
 
@@ -135,19 +139,8 @@ def utc(moment: datetime) -> datetime:
 Timestamp = Annotated[AwareDatetime, AfterValidator(utc)]
 
 
-def _canonical_usd(amount: Decimal) -> Decimal:
-    """One amount, one wire form: no exponent, no trailing zeros ("1.00" and 1.0 are "1").
-
-    Digests and request fingerprints are taken over the serialized document, so
-    equal amounts must serialize equally.
-    """
-    if amount == 0:
-        return Decimal(0)  # zero has one spelling, whatever its sign or exponent
-    return Decimal(format(amount.normalize(), "f"))
-
-
 Usd = Annotated[
-    Decimal, Field(ge=0, max_digits=12, decimal_places=6), AfterValidator(_canonical_usd)
+    Decimal, Field(ge=0, max_digits=12, decimal_places=6), AfterValidator(canonical_usd)
 ]
 #: Hard bound on the dispatches of one run, far above what any policy allows.
 MAX_DISPATCHES = 1024
@@ -156,7 +149,7 @@ SINGLE_CHARGE_LIMIT = Decimal(10) ** 6
 #: An amount that may be a sum. ``MAX_DISPATCHES`` amounts below the single-charge
 #: limit always fit, so what a ledger accepted it can always add up and report.
 UsdSum = Annotated[
-    Decimal, Field(ge=0, max_digits=18, decimal_places=6), AfterValidator(_canonical_usd)
+    Decimal, Field(ge=0, max_digits=18, decimal_places=6), AfterValidator(canonical_usd)
 ]
 
 
@@ -236,14 +229,6 @@ def risk_rank(level: RiskLevel) -> int:
 
 def sensitivity_rank(level: Sensitivity) -> int:
     return _SENSITIVITY_ORDER[level]
-
-
-def is_canonical_path(path: str) -> bool:
-    """Absolute, normalized POSIX path without traversal or a trailing slash."""
-    pure = PurePosixPath(path)
-    return (
-        pure.is_absolute() and ".." not in pure.parts and str(pure) == path and "\x00" not in path
-    )
 
 
 def is_relative_glob(pattern: str) -> bool:

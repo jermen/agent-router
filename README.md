@@ -10,9 +10,10 @@ without changing anything. Ordinary prompts are not routed. The router never dep
 
 ## Status
 
-Contracts and architecture (TCD-62). No runtime yet: this repository currently holds
-the versioned contracts, their fixtures, and the reference models of the run
-lifecycle and of the gate that the following tickets implement against.
+Contracts and architecture (TCD-62), configuration (TCD-63), budgets and usage
+(TCD-73), and the client side with the task interface (TCD-70). No run is carried
+out yet: the supervisor, the runtime adapters and routing follow, and until then
+the task interface answers `router_unavailable`.
 
 ## Documentation
 
@@ -20,6 +21,7 @@ lifecycle and of the gate that the following tickets implement against.
 * [Decision records](docs/adr/README.md)
 * [Threat model](docs/threat-model.md)
 * [Configuration, bindings and data flows](docs/configuration.md)
+* [Claude Code and Codex: the command, what is installed, what was proven](docs/clients.md)
 * [Auth and use modes by provider, with sources](docs/use-modes.md)
 * [Contracts](docs/contracts.md)
 
@@ -28,7 +30,11 @@ lifecycle and of the gate that the following tickets implement against.
 ```
 src/agent_router/contracts/   models, lifecycle and gate reference, harness
 src/agent_router/config/      loading, reload, version log, pinning a run, credentials
-examples/                     a configuration directory and a project definition to start from
+src/agent_router/budget/      a run's account, the usage store
+src/agent_router/telemetry/   metrics and reports from the usage log
+src/agent_router/interface/   submit, status, result, cancel: the socket and the MCP front end
+src/agent_router/client/      the activation hook, the client entries, the autoroute-client bundle
+examples/                     a configuration directory and a project to start from
 schemas/v1/                   generated JSON Schemas (committed)
 fixtures/v1/valid|invalid/    example documents per contract
 fixtures/v1/journeys/         whole runs: documents that must agree with each other
@@ -51,7 +57,8 @@ agent-router usage report              # what the runs of this installation used
 The directory and its files must be yours alone to write; a symbolic link in place
 of a file is refused. The router makes its state directory (`state_dir` in the
 bindings) and nothing above it. `examples/project/.agent-router/` is what a
-repository commits to opt in.
+repository commits to opt in, and `examples/project/.ai-rulez/` what it adds for
+the `autoroute` command in Claude Code and Codex ([docs/clients.md](docs/clients.md)).
 
 ## Development
 

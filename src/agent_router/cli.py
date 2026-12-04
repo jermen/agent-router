@@ -4,10 +4,13 @@ and what its runs have used."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import shlex
 import sys
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -23,9 +26,18 @@ from .config import (
     ConfigStore,
     Configuration,
     Refused,
+    installed_directory,
     readiness_problems,
 )
 from .contracts import CONTRACTS, Mode, Principal, Sensitivity, UseMode, harness
+from .contracts.api import ErrorCode
+from .contracts.base import Contract
+from .interface import Refused as Refused_
+from .interface import Unanswered as Unanswered_
+from .interface import Unsent as Unsent_
+from .interface import refusal
+from .interface.wire import directory as installation
+from .interface.wire import supervisor
 from .telemetry import by_model, by_task_class, render, ticket_summary
 
 
@@ -96,10 +108,7 @@ def _contracts_check(args: argparse.Namespace) -> int:
 
 
 def _config_dir(args: argparse.Namespace) -> Path:
-    if args.dir:
-        return Path(args.dir)
-    home = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(os.environ.get("AGENT_ROUTER_CONFIG_DIR") or Path(home) / "agent-router")
+    return installed_directory(args.dir)
 
 
 def _open(args: argparse.Namespace) -> ConfigStore | None:
@@ -437,6 +446,463 @@ def _usage_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _shown(operation: Callable[[], Contract]) -> int:
+    """Print what an operation of the task interface answered, or the blocker it raised."""
+    try:
+        answer = operation()
+    except Unanswered_:
+        raise
+    except Refused_ as refused:
+        print(json.dumps(refused.error.model_dump(mode="json"), indent=2), file=sys.stderr)
+        return 1
+    print(json.dumps(answer.model_dump(mode="json"), indent=2))
+    return 0
+
+
+#: How long the command waits for a run of the hook that holds the note of its
+#: request. Longer than a hook runs.
+_NOTE_WAIT = 15.0
+
+
+def _task_submit(args: argparse.Namespace) -> int:
+    """Submit what a person would type in a session, from a shell. The same matcher decides.
+
+    With ``--key`` the request is one that may have been asked before, by the
+    hook or by this command, and it is handled as the hook handles a prompt
+    delivered again (``client.notes``): the note of the key is taken first,
+    the request goes where the note says it went, whatever ``--dir`` names,
+    and to the router the note names and no other. Where it goes is written
+    into the note before it is sent. A note that cannot be consulted stops
+    the command: it does not send a request to a router it has to guess. So
+    does a note of another request: a key is one request's, and a task that
+    differs from the one the key was used for is not sent under it.
+
+    A command that names a router (``--router``) is sent to that one or to
+    none. Where the note says that this same request went to another router,
+    nothing is sent, and what the note knows is still said: the run that
+    router gave it, and the command that shows that run where it is.
+
+    That the request went elsewhere than ``--dir`` names is said once the
+    outcome is known, and not beside a router's refusal: what a router
+    refuses is printed as the one JSON document it is.
+    """
+    from .client import notes, routing
+    from .client.activation import DEFAULT_CONVENTION, Activation, match, usage
+
+    found = match(" ".join(args.command_text))
+    if not isinstance(found, Activation):
+        told = (
+            usage(found)
+            if found is not None
+            else "agent-router: nothing was routed. The text does not begin with the command "
+            f"({', '.join(phrase.text for phrase in DEFAULT_CONVENTION.phrases)})."
+        )
+        print(told, file=sys.stderr)
+        return 2
+
+    try:
+        asked = routing.request(
+            found,
+            cwd=os.path.abspath(args.cwd),
+            client="cli",
+            key=args.key or routing.key_for("cli", {}),
+            version=__version__,
+        )
+    except Refused_ as refused:
+        print(json.dumps(refused.error.model_dump(mode="json"), indent=2), file=sys.stderr)
+        return 1
+    # One installation and, once it greeted, one router: what is printed
+    # afterwards names both, whatever shell it is pasted into.
+    where = installation(args.dir)
+    router: str | None = args.router
+    #: Said when the outcome is known: the request went elsewhere than was named.
+    elsewhere: str | None = None
+    note = notes.Note(args.key) if args.key else None
+    if note is not None:
+        until = time.monotonic() + _NOTE_WAIT
+        try:
+            note.take(lambda: until - time.monotonic(), 0.0)
+        except notes.Busy:
+            print(
+                "agent-router: nothing was sent. A run of the hook holds its note of this "
+                "request and has not let go of it. Its answer is the one to go by. If it "
+                "gave none, run this command again.",
+                file=sys.stderr,
+            )
+            return 1
+        except OSError as error:
+            print(
+                "agent-router: nothing was sent. The note of this request cannot be read "
+                f"({error.strerror or 'error'}: {note.path}), and without it this command "
+                "does not know whether the request went to a router before, or to which one. "
+                "Run it again when the note can be read.",
+                file=sys.stderr,
+            )
+            return 1
+        if note.says is not None:
+            if note.of != asked.fingerprint():
+                # What a router answers to a key that is another request's, said
+                # here: sent, this one would go where that one went, and be
+                # started there if that one never arrived.
+                note.close()
+                became = f" and is run {note.run}" if note.run else ""
+                conflict = refusal(
+                    ErrorCode.IDEMPOTENCY_CONFLICT,
+                    "nothing was sent: this key was used before for another request, which "
+                    f"went to the router of {note.says.installation}{became}. The same "
+                    "command with the same key asks for that request again; a task that "
+                    "differs from it needs a key of its own (leave --key out and one is made)",
+                    run_id=note.run,
+                )
+                print(json.dumps(conflict.error.model_dump(mode="json"), indent=2), file=sys.stderr)
+                return 1
+            said = note.says
+            if router is not None and said.router is not None and router != said.router:
+                note.close()
+                told = (
+                    f"agent-router: nothing was sent. This request went to router {said.router} "
+                    f"of {said.installation} before, and the command names router {router}."
+                )
+                if said.run is not None:
+                    # The note is of this very request, and that router answered it.
+                    told += (
+                        f"\nIt is run {said.run} there: that router's receipt for this same "
+                        "request. Follow it with: "
+                        + routing.command_line(said.installation, "status", said.run)
+                    )
+                print(told, file=sys.stderr)
+                return 2
+            if note.says.installation != where:
+                elsewhere = (
+                    f"note: this request went to the router of {note.says.installation} before. "
+                    f"It was asked there, and not at {where}."
+                )
+            where, router = note.says.installation, note.router or router
+
+    def greeted(name: str) -> None:
+        # Before the first byte is sent: where the request goes, as a hook notes it.
+        assert note is not None
+        note.write(where, name, asked.fingerprint())
+
+    tasks = supervisor(where, router=router, greeted=greeted if note is not None else None)
+    nobody: list[bool] = []
+
+    def submit() -> Contract:
+        try:
+            answer = tasks.submit(asked)
+        except Unsent_:
+            nobody.append(True)
+            raise
+        if note is not None:
+            before = note.run
+            try:
+                kept = note.settle(where, answer.run_id, tasks.router, asked.fingerprint())
+            except OSError:
+                kept = False
+            if not kept:
+                print(
+                    "note: the note of this request was left as it was"
+                    + (f" (it names run {before})" if before else "")
+                    + ". The hook asked again finds this run by the key.",
+                    file=sys.stderr,
+                )
+        return answer
+
+    try:
+        code = _shown(submit)
+        if elsewhere is not None and (not code or nobody):
+            print(elsewhere, file=sys.stderr)
+        if code and note is not None:
+            if note.run is not None and nobody:
+                # No router said anything. What the note has is worth saying.
+                print(
+                    f"note: an earlier answer for this request named run {note.run}. Follow it "
+                    f"with: {routing.command_line(where, 'status', note.run)}",
+                    file=sys.stderr,
+                )
+            # Refused, or sent to nobody: a note this command made is not
+            # kept. One that an earlier asking wrote in stays (``Note.drop``).
+            with contextlib.suppress(OSError):
+                note.drop()
+        return code
+    except Unanswered_ as unanswered:
+        # The router may have the request. The key is what finds it again, and
+        # without --key it was made up here: it is said before it is lost.
+        print(json.dumps(unanswered.error.model_dump(mode="json"), indent=2), file=sys.stderr)
+        if elsewhere is not None:
+            print(elsewhere, file=sys.stderr)
+        again = routing.replay(asked, where, tasks.router)
+        print(f"{routing.UNKNOWN}\n  {again}", file=sys.stderr)
+        return 1
+    finally:
+        if note is not None:
+            note.close()
+
+
+def _asked(operation: Callable[[], Contract]) -> int:
+    """An operation that names its run: asking again is the same command."""
+    try:
+        return _shown(operation)
+    except Unanswered_ as unanswered:
+        print(json.dumps(unanswered.error.model_dump(mode="json"), indent=2), file=sys.stderr)
+        return 1
+
+
+def _task_status(args: argparse.Namespace) -> int:
+    return _asked(lambda: supervisor(args.dir).status(args.run_id))
+
+
+def _task_result(args: argparse.Namespace) -> int:
+    return _asked(lambda: supervisor(args.dir).result(args.run_id))
+
+
+def _task_cancel(args: argparse.Namespace) -> int:
+    return _asked(lambda: supervisor(args.dir).cancel(args.run_id, args.reason))
+
+
+def _mcp_serve(args: argparse.Namespace) -> int:
+    # Loaded here: no other command needs the MCP library.
+    from .interface.server import serve
+
+    serve(lambda: supervisor(args.dir), submit=args.submit)
+    return 0
+
+
+_STATES = {
+    "absent": "not there",
+    "installed": "installed",
+    "outdated": "installed by an earlier version or with other options; install updates it",
+    "drifted": "changed since it was installed; left alone without --force",
+    "foreign": "there, and not written by this command; left alone without --force",
+    "missing": "was installed and is gone; install writes it again",
+}
+#: The states in which a file this command wrote is not what it would write now.
+_STALE = ("outdated", "drifted", "missing")
+
+
+def _client_bundle(args: argparse.Namespace) -> int:
+    from .client import install as entries
+
+    to = Path(args.project) / args.to
+    left: list[Path] = []
+    try:
+        done = entries.place(to, replace=args.replace, within=Path(args.project), left=left)
+    except entries.InstallError as error:
+        print(f"FAIL {error}", file=sys.stderr)
+        return 1
+    version = entries.bundle_version()
+    words = {"written": "written", "same": "already there", "replaced": "replaced"}
+    print(f"{entries.BUNDLE} {version} {to}: {words[done]}")
+    for path in left:
+        # The bundle is in its place. This is only what is still lying beside it.
+        print(
+            f"note: {path} is a copy an earlier replacement left, and it could not be "
+            "deleted. Nothing uses it; delete it when you can.",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _client_overhead(args: argparse.Namespace) -> int:
+    # Loaded here: the estimate reads the tools as the MCP library describes them.
+    from .client import overhead
+
+    print(json.dumps(overhead.estimate(submit=args.submit), indent=2))
+    return 0
+
+
+def _client_status(args: argparse.Namespace) -> int:
+    """What is set up for each client.
+
+    0, 1 when a file cannot be read (an entry's, or one a hook may be in: the
+    file is named, the others are still read, and no hook is then called not
+    set up), 2 when something is stale or does not fit:
+    a file this command wrote that it would write differently now, an entry
+    its client refuses, a hook that cannot run as it is written, a hook and an
+    entry that ask at two places as their client starts them, or a hook
+    beside an entry that also offers task_submit. An entry its client does
+    not start (disabled, or one another file's entry stands in for) is listed
+    and counts for none of that.
+
+    Every file is listed for whose it is. What is compared with the hook is
+    the server the client makes of the files together (``install.as_read``).
+    """
+    from .client import install as entries
+
+    project = Path(args.project)
+    wanted = entries.entry(config_dir=args.dir, submit=args.submit)
+    ships = entries.bundle_version()
+    failed = stale = False
+    for client in tuple(args.client or entries.CLIENTS):
+        #: Where the front ends of this client's entries ask: the socket, and
+        #: for a person the installation and the home an entry sets for itself.
+        asked: dict[Path, tuple[Path, Path, str | None]] = {}
+        by_tool = False
+        listed = []
+        #: Files that were said to be unreadable already, as an entry's.
+        named: set[str] = set()
+        for target in entries.targets(project, (client,)):
+            try:
+                listed.append((target, entries.state(target, wanted), entries.present(target)))
+            except entries.InstallError as error:
+                failed = True
+                named.add(os.path.realpath(target.path))
+                print(f"FAIL {error}", file=sys.stderr)
+        read = entries.as_read(project, client, {target: found for target, _, found in listed})
+        for target, now, _ in listed:
+            where = "project" if target.ours else "user"
+            more = ""
+            if target in read:
+                # What is judged is the server the client makes here. A file
+                # whose entry another file's stands in for is only listed: a
+                # part of it that the client never reads alone is no fault.
+                started = read[target].entry
+                refused = entries.unusable(started, client) if read[target].counts else None
+                if not read[target].counts:
+                    pass
+                elif refused is not None:
+                    # Whoever wrote it: a client that refuses the entry starts no server.
+                    stale = True
+                    more = f"; NOT USABLE ({refused}): {client} refuses the entry"
+                elif entries.disabled(started, client):
+                    more = f"; disabled: {client} does not start it"
+                elif entries.remote(started, client):
+                    more = (
+                        f"; a server at an address, which {client} connects to and does not "
+                        "start: it is not compared with the hook"
+                    )
+                else:
+                    # Where the front end of this entry asks, started by this
+                    # client from the environment this command runs in.
+                    own = started.get("env")
+                    home = own.get("HOME") if isinstance(own, dict) else None
+                    socket = entries.listens(started, client)
+                    asked[entries.at(socket)] = (
+                        socket,
+                        entries.reaches(started, client),
+                        home if isinstance(home, str) else None,
+                    )
+                    by_tool = by_tool or entries.offers_submit(started)
+                if read[target].note is not None:
+                    more += f"; {read[target].note}"
+            stale = stale or (target.ours and now in _STALE)
+            print(f"{client:<12} {where:<8} {target.path}: {_STATES[now]}{more}")
+            if not target.ours and now == "absent":
+                print(f"{'':<21} to add it there: {target.native(wanted)}")
+        unread: list[Path] = []
+        hooks = entries.hooks(project, client, unread)
+        for path in unread:
+            failed = True
+            if os.path.realpath(path) not in named:
+                print(
+                    f"FAIL {path} cannot be read: whether {client} runs the hook from it is "
+                    "not known here",
+                    file=sys.stderr,
+                )
+        for hook in hooks:
+            notes = []
+            if hook.problem is not None:
+                stale = True
+                notes.append(
+                    f"NOT USABLE ({hook.problem}): it fails for every prompt, and the client "
+                    "then lets the prompt through"
+                )
+            elif hook.client != client:
+                stale = True
+                notes.append(f"runs for {hook.client or 'no client'}, not for {client}")
+            here = hook.listens()
+            elsewhere = [
+                about for place, about in sorted(asked.items()) if place != entries.at(here)
+            ]
+            others = sorted({str(to) for _, to, _ in elsewhere if to != hook.reaches()})
+            if hook.problem is None and others:
+                stale = True
+                why = (
+                    f" ({client} does not hand {entries.SELECTS} on to an MCP entry that "
+                    "does not ask for it: `agent-router client install` writes an entry that "
+                    "does (env_vars), or name the directory with --dir)"
+                    if client == "codex" and hook.config_dir is None
+                    else ""
+                )
+                notes.append(
+                    f"hands tasks to {hook.reaches()}, and the MCP entry follows runs of "
+                    f"{', '.join(others)}: a run started here could not be followed{why}"
+                )
+            for socket, to, home in elsewhere:
+                if hook.problem is None and to == hook.reaches():
+                    # One installation and two places: the socket is looked
+                    # for below the home directory, and the entry has its own.
+                    stale = True
+                    notes.append(
+                        f"hands tasks to {to} at {here}, and the MCP entry, started with "
+                        f"HOME={shlex.quote(home or '')}, asks for the same installation at "
+                        f"{socket}, where no supervisor of this user listens: a run started "
+                        "here could not be followed. Take HOME out of the entry's env"
+                    )
+            if hook.problem is None and by_tool:
+                stale = True
+                notes.append(
+                    "the MCP entry also offers task_submit (--submit), which is for a client "
+                    "without this hook: a prompt whose hook answer was lost could be handed "
+                    "over a second time"
+                )
+            if hook.bundle_version != ships:
+                notes.append(
+                    f"bundle {hook.bundle_version or 'of no stated version'}; "
+                    f"this router comes with {ships}"
+                )
+            print(f"{client:<12} {'hook':<8} {hook.path}" + "".join(f"; {note}" for note in notes))
+        if not hooks and unread:
+            # No hook was found, and that is not the same as none being there.
+            print(
+                f"{client:<12} {'hook':<8} not known: {len(unread)} file(s) one may be in "
+                "could not be read"
+            )
+        elif not hooks:
+            print(
+                f"{client:<12} {'hook':<8} not set up: a prompt that begins with the command "
+                "is not handed to the router here (docs/clients.md)"
+            )
+        commands = entries.commands(project, client)
+        for path in commands:
+            print(f"{client:<12} {'command':<8} {path}")
+        if not commands:
+            print(f"{client:<12} {'command':<8} not generated")
+    return 1 if failed else 2 if stale else 0
+
+
+def _client(args: argparse.Namespace) -> int:
+    from .client import install as entries
+
+    wanted = entries.entry(config_dir=args.dir, submit=getattr(args, "submit", False))
+    failed = False
+    listed = entries.targets(Path(args.project), tuple(args.client or entries.CLIENTS))
+    for target in listed:
+        if not target.ours:
+            if not any(other.ours and other.client == target.client for other in listed):
+                # This project's file is the client's own: a home directory as a project.
+                failed = True
+                own = target.native(wanted) if args.action == "install" else target.native_removal()
+                print(
+                    f"FAIL {target.path} is where this project's entry would go, and it is "
+                    f"written by its client. Use the client's own command: {own}",
+                    file=sys.stderr,
+                )
+            continue
+        try:
+            if args.action == "install":
+                was = entries.install(target, wanted, force=args.force)
+                done = "already installed" if was == "installed" else "installed"
+            else:
+                was = entries.remove(target, force=args.force)
+                done = "not there" if was in ("absent", "missing") else "removed"
+            print(f"{target.client:<12} {target.path}: {done}")
+        except entries.InstallError as error:
+            failed = True
+            print(f"FAIL {error}", file=sys.stderr)
+    return 1 if failed else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-router", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
@@ -487,6 +953,95 @@ def build_parser() -> argparse.ArgumentParser:
         "--use-mode", choices=[m.value for m in UseMode], default="personal_interactive"
     )
     project.set_defaults(run=_config_project)
+
+    task = commands.add_parser("task", help="the task interface, from a shell")
+    actions = task.add_subparsers(dest="action", required=True)
+    submit = actions.add_parser(
+        "submit",
+        help="hand a command to the router as a session's hook would",
+        description="The text is what a person types in a session: "
+        "autoroute [plan] [--budget USD] <JIRA-KEY | task>. Put it after '--'.",
+    )
+    submit.add_argument("command_text", nargs="+", metavar="TEXT", help="the command, as typed")
+    submit.add_argument("--dir", help=directory)
+    submit.add_argument("--cwd", default=".", help="the directory the task is about")
+    submit.add_argument("--key", help="idempotency key; the same key is the same run")
+    submit.add_argument(
+        "--router",
+        help="the router the request was first sent to, as a printed command names it; "
+        "another router at this place is not asked",
+    )
+    submit.set_defaults(run=_task_submit)
+    for name, text, run in (
+        ("status", "where a run is", _task_status),
+        ("result", "what an ended run produced", _task_result),
+        ("cancel", "ask a run to stop", _task_cancel),
+    ):
+        command = actions.add_parser(name, help=text)
+        command.add_argument("run_id", help="the run, as submit named it")
+        command.add_argument("--dir", help=directory)
+        if name == "cancel":
+            command.add_argument("--reason", help="a note for whoever serves the interface")
+        command.set_defaults(run=run)
+
+    mcp = commands.add_parser("mcp", help="the task interface as an MCP server")
+    actions = mcp.add_subparsers(dest="action", required=True)
+    serve = actions.add_parser("serve", help="serve standard input and output")
+    serve.add_argument("--dir", help=directory)
+    serve.add_argument(
+        "--submit",
+        action="store_true",
+        help="also offer task_submit: for a client without the activation hook, where "
+        "starting a run is then left to the model's reading of the command",
+    )
+    serve.set_defaults(run=_mcp_serve)
+
+    client = commands.add_parser(
+        "client", help="what Claude Code and Codex need to hand a task over and follow it"
+    )
+    actions = client.add_subparsers(dest="action", required=True)
+    for name, text in (
+        ("status", "what is set up: the MCP entry, the hook and the command of each client"),
+        ("install", "write the MCP entry into the project's .mcp.json and .codex/config.toml"),
+        ("remove", "take the MCP entry out of the project's files"),
+    ):
+        command = actions.add_parser(name, help=text)
+        command.add_argument(
+            "--client", action="append", choices=["claude-code", "codex"], help="default: both"
+        )
+        command.add_argument("--project", default=".", help="the project's root directory")
+        if name != "remove":
+            command.add_argument("--dir", help=directory + "; written into the entry when given")
+            command.add_argument(
+                "--submit", action="store_true", help="the entry offers task_submit as well"
+            )
+        else:
+            command.set_defaults(dir=None)
+        if name != "status":
+            command.add_argument(
+                "--force",
+                action="store_true",
+                help="also replace or remove an entry this command did not write",
+            )
+        command.set_defaults(run=_client_status if name == "status" else _client)
+    bundle = actions.add_parser(
+        "bundle", help="copy the autoroute-client bundle into a project, for ai-rulez to include"
+    )
+    bundle.add_argument("--project", default=".", help="the project's root directory")
+    bundle.add_argument(
+        "--to", default="vendor/autoroute-client", help="where, below the project's root"
+    )
+    bundle.add_argument(
+        "--replace", action="store_true", help="replace an older or changed copy of the bundle"
+    )
+    bundle.set_defaults(run=_client_bundle)
+    overhead = actions.add_parser(
+        "overhead", help="an estimate of what the installed entry adds to a session's context"
+    )
+    overhead.add_argument(
+        "--submit", action="store_true", help="for an entry that offers task_submit as well"
+    )
+    overhead.set_defaults(run=_client_overhead)
 
     usage = commands.add_parser("usage", help="what the runs of this installation have used")
     actions = usage.add_subparsers(dest="action", required=True)
