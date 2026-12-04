@@ -1,0 +1,12 @@
+{
+  "why": "A reported amount does not excuse the rest of the record: a dispatch that could not be priced was never given a place, so it has no settlement.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/dispatch/pricing",
+      "value": "unknown"
+    }
+  ],
+  "error": "a dispatch whose price is unknown was never given a place"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "Only an amount that is still open is written off: a held one, or an estimate.",
+  "base": "charge-written-off.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/previous",
+      "value": "measured"
+    }
+  ],
+  "error": "event.charge_written_off.previous"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "An ordinary prompt starts no run. What a client bundle costs is reported without one.",
+  "base": "client-overhead.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/run_id",
+      "value": "run_000000000000000000000000000000c3"
+    }
+  ],
+  "error": "every event but a client's overhead belongs to a run"
+}

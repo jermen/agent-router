@@ -1,0 +1,12 @@
+{
+  "why": "A model whose price is unknown is refused. It never has a reservation.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/dispatch/pricing",
+      "value": "unknown"
+    }
+  ],
+  "error": "a dispatch whose price is unknown has no place"
+}

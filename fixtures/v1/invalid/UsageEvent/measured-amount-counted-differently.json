@@ -1,0 +1,12 @@
+{
+  "why": "An amount a provider measured is counted as it was reported, not rounded or discounted.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/counted_usd",
+      "value": "0.007"
+    }
+  ],
+  "error": "a reported amount is counted as it was reported"
+}

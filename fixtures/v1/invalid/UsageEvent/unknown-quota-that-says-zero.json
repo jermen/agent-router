@@ -1,0 +1,15 @@
+{
+  "why": "A runtime that said nothing about its quota left it unknown, not exhausted.",
+  "base": "dispatch-settled-subscription.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/quota",
+      "value": {
+        "state": "unknown",
+        "remaining": 0
+      }
+    }
+  ],
+  "error": "an unknown quota states nothing"
+}

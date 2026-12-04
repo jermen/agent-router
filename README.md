@@ -45,6 +45,7 @@ install -m 600 examples/config/registry.yaml examples/config/trusted-policy.yaml
 install -m 600 examples/config/bindings.local.example.yaml ~/.config/agent-router/bindings.local.yaml
 agent-router config check              # after setting the paths in bindings.local.yaml
 agent-router config project example --workspace ~/src/example
+agent-router usage report              # what the runs of this installation used (ADR 0010)
 ```
 
 The directory and its files must be yours alone to write; a symbolic link in place

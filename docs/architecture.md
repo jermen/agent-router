@@ -309,6 +309,6 @@ sequenceDiagram
 | Client bundle, MCP server, CLI | TCD-70 |
 | Independent review | TCD-71 |
 | Validation gates | TCD-72 |
-| Budgets and telemetry | TCD-73 |
+| Budgets, usage log, metrics and reports | `agent_router.budget`, `agent_router.telemetry` (TCD-73) |
 | Evaluation suite | TCD-74 |
 | Packaging and pilot | TCD-75 |

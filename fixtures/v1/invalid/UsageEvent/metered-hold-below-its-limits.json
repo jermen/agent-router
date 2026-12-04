@@ -1,0 +1,12 @@
+{
+  "why": "Raising a limit after the amount was computed leaves a hold that does not cover it.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/output_tokens",
+      "value": 8000
+    }
+  ],
+  "error": "a metered hold is what its limits can cost at its rates"
+}

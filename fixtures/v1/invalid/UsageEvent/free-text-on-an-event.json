@@ -1,0 +1,15 @@
+{
+  "why": "An event has no field for text. A prompt, a ticket's wording or a finding has nowhere to go.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/note",
+      "value": "Fix the typo in the README of the monitoring role."
+    }
+  ],
+  "error": [
+    "note",
+    "Extra inputs are not permitted"
+  ]
+}

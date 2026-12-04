@@ -1,0 +1,17 @@
+{
+  "why": "Only a dispatch under a subscription login counts as one.",
+  "base": "dispatch-settled-unresolved.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/resolution",
+      "value": "subscription"
+    },
+    {
+      "op": "replace",
+      "path": "/event/counted_usd",
+      "value": "0"
+    }
+  ],
+  "error": "a subscription dispatch that reported no amount counts as subscription"
+}

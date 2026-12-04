@@ -1,0 +1,15 @@
+{
+  "why": "An event has one tenant, the one it is filed under. A dispatch names an account alias.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/dispatch/tenant",
+      "value": "globex"
+    }
+  ],
+  "error": [
+    "tenant",
+    "Extra inputs are not permitted"
+  ]
+}

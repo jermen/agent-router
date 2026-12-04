@@ -1,0 +1,11 @@
+{
+  "why": "A reported quota says what remains.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/event/quota/remaining"
+    }
+  ],
+  "error": "a reported quota states what remains"
+}

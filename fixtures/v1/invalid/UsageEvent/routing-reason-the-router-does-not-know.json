@@ -1,0 +1,14 @@
+{
+  "why": "The reasons are a closed list. A name that only looks like a code is somebody's own word, and could be anything.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/reasons",
+      "value": [
+        "sk-live-0123456789abcdef0123456789abcdef"
+      ]
+    }
+  ],
+  "error": "event.dispatch_reserved.reasons.0"
+}

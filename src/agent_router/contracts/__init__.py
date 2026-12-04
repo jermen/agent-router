@@ -38,6 +38,7 @@ from .review import ReviewOpinion, ReviewResult
 from .risk import RiskAssessment
 from .run import AgentRun
 from .task import TaskContext, TaskRequest
+from .telemetry import UsageEvent
 
 CONTRACTS: dict[str, type[Contract]] = {
     "TaskRequest": TaskRequest,
@@ -63,6 +64,7 @@ CONTRACTS: dict[str, type[Contract]] = {
     "CancelRequest": CancelRequest,
     "CancelResponse": CancelResponse,
     "RouterError": RouterError,
+    "UsageEvent": UsageEvent,
 }
 
 __all__ = [
@@ -106,6 +108,7 @@ __all__ = [
     "TaskRequest",
     "TaskResult",
     "TrustedPolicy",
+    "UsageEvent",
     "UseMode",
     "decide",
     "dispatch_blocker",

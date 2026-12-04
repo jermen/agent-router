@@ -1,0 +1,15 @@
+{
+  "contract_version": "1",
+  "at": "2027-01-11T10:00:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "charge_written_off",
+    "agent_run_id": "arun_00000000000000000000000000000005",
+    "model": "kimi-coder",
+    "principal": "alice",
+    "previous": "unresolved",
+    "usd": "0.022"
+  }
+}

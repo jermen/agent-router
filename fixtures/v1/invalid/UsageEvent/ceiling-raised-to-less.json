@@ -1,0 +1,12 @@
+{
+  "why": "A ceiling is raised to a higher amount.",
+  "base": "ceiling-raised.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/to_usd",
+      "value": "0.01"
+    }
+  ],
+  "error": "a ceiling is raised to a higher amount"
+}

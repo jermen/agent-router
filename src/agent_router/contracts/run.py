@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+import json
+from typing import Any, Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -20,6 +21,7 @@ from .base import (
     Timestamp,
     UseMode,
     VersionedContract,
+    text_digest,
 )
 from .evidence import ArtifactRef
 from .identity import Lineage
@@ -106,6 +108,10 @@ class AgentWorkspace(Contract):
         return self
 
 
+#: What a dispatch reports when it ends. Everything else was fixed when it was authorized.
+REPORTED = frozenset({"state", "error", "usage", "artifacts", "started_at", "finished_at"})
+
+
 class AgentRun(VersionedContract):
     agent_run_id: AgentRunId
     run_id: RunId
@@ -156,3 +162,18 @@ class AgentRun(VersionedContract):
             if artifact.run_id != self.run_id:
                 raise ValueError("an agent run cannot reference another run's artifact")
         return self
+
+    def as_authorized(self) -> dict[str, Any]:
+        """What was authorized: the end of a dispatch may not turn it into another one.
+
+        The runtime reports which model actually answered and when it started; the
+        node, attempt, role, requested model, use mode, tool profile, workspace,
+        lineage and the attempt it replaces stay as they were authorized.
+        """
+        fixed = self.model_dump(mode="json", exclude=set(REPORTED))
+        del fixed["model"]["actual_model"]
+        return fixed
+
+    def authorization(self) -> str:
+        """The digest of what was authorized: the same for every record of one dispatch."""
+        return text_digest(json.dumps(self.as_authorized(), sort_keys=True, separators=(",", ":")))

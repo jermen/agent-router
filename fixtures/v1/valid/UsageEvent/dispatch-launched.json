@@ -1,0 +1,13 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:00:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "dispatch_launched",
+    "agent_run_id": "arun_0000000000000000000000000000001f",
+    "role": "classifier",
+    "model": "claude-haiku"
+  }
+}

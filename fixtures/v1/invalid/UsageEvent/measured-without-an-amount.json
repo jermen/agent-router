@@ -1,0 +1,17 @@
+{
+  "why": "A dispatch counts as measured only when an amount was reported.",
+  "base": "dispatch-settled-unresolved.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/resolution",
+      "value": "measured"
+    },
+    {
+      "op": "replace",
+      "path": "/event/counted_usd",
+      "value": "0.001"
+    }
+  ],
+  "error": "a dispatch is counted as reported only when an amount was reported"
+}

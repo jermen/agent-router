@@ -1,0 +1,12 @@
+{
+  "why": "A dispatch that was recorded as launched may have cost something, however it ended.",
+  "base": "dispatch-settled-released.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/launched",
+      "value": true
+    }
+  ],
+  "error": "a hold is given back only for a dispatch that was cancelled before it was launched"
+}

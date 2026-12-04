@@ -69,20 +69,10 @@ _UNCERTAIN = Blocker(
 _OPEN = ("queued", "running")
 
 
-#: What a dispatch reports when it ends. Everything else was fixed when it was authorized.
-_REPORTED = {"state", "error", "usage", "artifacts", "started_at", "finished_at"}
-
-
 def _dispatched(agent_run: AgentRun) -> dict[str, Any]:
-    """What was authorized: the end of a dispatch may not turn it into another one.
-
-    The runtime reports which model actually answered and when it started; the
-    node, attempt, role, requested model, use mode, tool profile, workspace,
-    lineage and the attempt it replaces stay as they were authorized.
-    """
-    fixed = agent_run.model_dump(mode="json", exclude=_REPORTED)
-    del fixed["model"]["actual_model"]
-    return fixed
+    """What was authorized (``AgentRun.as_authorized``): one definition for the ledger
+    and for the spending account, so the two cannot come to differ."""
+    return agent_run.as_authorized()
 
 
 def _cost(agent_runs: Iterable[AgentRun]) -> dict[str, Any]:

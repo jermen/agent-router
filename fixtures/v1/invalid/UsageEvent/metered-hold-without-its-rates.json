@@ -1,0 +1,11 @@
+{
+  "why": "A hold says what it was estimated from: the limits and the rates.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/event/input_usd_per_mtok"
+    }
+  ],
+  "error": "a metered hold states the rates it was estimated from"
+}

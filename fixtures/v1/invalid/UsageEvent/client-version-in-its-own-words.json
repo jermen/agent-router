@@ -1,0 +1,12 @@
+{
+  "why": "What a client says its version is, is kept when it is a release number and is unknown otherwise. A string that only fits the form of a version could be a key.",
+  "base": "run-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/client_version",
+      "value": "sk-live-0123456789abcdef0123456789abcdef"
+    }
+  ],
+  "error": "event.run_accepted.client_version"
+}

@@ -1,0 +1,17 @@
+{
+  "why": "A run's end lists blocker codes. The messages stay in the result, which its owner reads.",
+  "base": "run-finished-accepted-not-handed-over.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/blockers",
+      "value": [
+        {
+          "code": "policy_denied",
+          "message": "see the ticket"
+        }
+      ]
+    }
+  ],
+  "error": "event.run_finished.blockers.0"
+}

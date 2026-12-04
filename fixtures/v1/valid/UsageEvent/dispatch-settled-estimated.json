@@ -1,0 +1,40 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T13:02:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "dispatch_settled",
+    "dispatch": {
+      "agent_run_id": "arun_00000000000000000000000000000003",
+      "attempt": 1,
+      "role": "implementer",
+      "model": "kimi-coder",
+      "manufacturer": "moonshot",
+      "provider": "moonshot",
+      "runtime_adapter": "openai-compatible",
+      "account": "acme-moonshot",
+      "auth": "api_key",
+      "use_mode": "personal_interactive",
+      "pricing": "metered"
+    },
+    "state": "succeeded",
+    "launched": true,
+    "latency_ms": 120000,
+    "input_tokens": 9000,
+    "output_tokens": 700,
+    "artifacts": 1,
+    "reported": {
+      "basis": "estimated",
+      "usd": "0.0065"
+    },
+    "resolution": "estimated",
+    "held_usd": "0.022",
+    "counted_usd": "0.0065",
+    "model_answered": "requested",
+    "quota": {
+      "state": "unknown"
+    }
+  }
+}

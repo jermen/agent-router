@@ -1,0 +1,12 @@
+{
+  "why": "A blocked run names why. A patch the gate accepted does not make the run completed.",
+  "base": "run-finished-accepted-not-handed-over.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/blockers",
+      "value": []
+    }
+  ],
+  "error": "a blocked run names its blockers"
+}

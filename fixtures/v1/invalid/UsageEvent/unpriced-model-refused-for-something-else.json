@@ -1,0 +1,12 @@
+{
+  "why": "A model whose price is unknown has one answer, whatever else is in the way.",
+  "base": "dispatch-refused-unpriced.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/reason",
+      "value": "parallel"
+    }
+  ],
+  "error": "unpriced is the refusal of a model whose price is unknown"
+}

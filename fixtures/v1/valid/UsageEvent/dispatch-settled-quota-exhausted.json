@@ -1,0 +1,39 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:01:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "dispatch_settled",
+    "dispatch": {
+      "agent_run_id": "arun_00000000000000000000000000000020",
+      "attempt": 1,
+      "role": "implementer",
+      "model": "gpt-codex",
+      "manufacturer": "openai",
+      "provider": "openai",
+      "runtime_adapter": "codex",
+      "account": "alice-codex",
+      "auth": "native_subscription",
+      "use_mode": "personal_interactive",
+      "pricing": "subscription"
+    },
+    "state": "failed",
+    "error": "quota_exhausted",
+    "launched": true,
+    "latency_ms": 40000,
+    "artifacts": 0,
+    "reported": {
+      "basis": "unknown"
+    },
+    "resolution": "subscription",
+    "held_usd": "0",
+    "counted_usd": "0",
+    "model_answered": "unreported",
+    "runtime_version": "0.172.0",
+    "quota": {
+      "state": "unknown"
+    }
+  }
+}

@@ -26,7 +26,9 @@ because someone pasted a secret into it.
 * **Unknown stays unknown.** A cost without a known amount has no amount; an unknown
   quota is not unlimited and states no limit.
 * **One canonical form.** An amount of money is the same value however it is
-  written, in validation, in digests and in the request fingerprint.
+  written, in validation, in digests and in the request fingerprint. A timestamp
+  is the same instant whatever offset it is written with: it is kept and
+  written in UTC.
 
 Three levels of checking, each stronger than the one before:
 
@@ -65,6 +67,7 @@ Three levels of checking, each stronger than the one before:
 | `LocalBindings` | Machine operator | Authoritative, local | Identities, workspaces, endpoints per tool profile, accounts, state directory |
 | `ModelRegistry` | Operator | Authoritative | Models with manufacturer, provider, runtime, auth, use modes, qualification, cost, quota, fallback edges |
 | `SubmitResponse`, `RunRef`, `RunStatus`, `CancelRequest`, `CancelResponse`, `RouterError` | Router / client | | Payloads of the four task tools |
+| `UsageEvent` | Router | Authoritative record | One line of the usage log: a step of a run's spending account, a dispatch's place, launch and settlement, a later charge or write-off, a run's end, a client's context overhead. Identifiers, enumerations and numbers only: no field can hold text, and every place that takes a chosen name has a known origin (ADR 0010) |
 
 ## Task interface
 

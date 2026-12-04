@@ -1,0 +1,11 @@
+{
+  "why": "A fallback is recorded with the model it takes over from, so escalations can be counted.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/event/replaces"
+    }
+  ],
+  "error": "a fallback names the model it replaces"
+}
