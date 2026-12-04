@@ -161,7 +161,7 @@ stated as consent. The first may take a while: before the second, the run is
 refreshed again (`refresh`, `Configuration.refresh`), and the rule and the
 question are made under the run as it is then; without a refresh no second
 model is asked. `Ask` is told the model it takes over from, so the dispatch
-holds it to the same rule (TCD-68/69).
+holds it to the same rule (TCD-69).
 
 A model is shown what the evaluation of ADR 0013 measured: the same
 instructions and answer schema (`evaluation.prompts`), the person's words as
@@ -259,8 +259,8 @@ by its risk (ADR 0009).
 
 | What | Ticket | Until then |
 | --- | --- | --- |
-| Who asks the classifier (the dispatch of a model as a classifier, its budget hold and record) | TCD-68, TCD-69 | `classify` takes the question as a function (`Ask`) and decides nothing about how it is sent. |
-| The task class of a run from its write scope | TCD-68 | `qualified` is asked without a class. |
+| Who asks the classifier (the dispatch of a model as a classifier, its budget hold and record) | TCD-69 | `classify` takes the question as a function (`Ask`) and decides nothing about how it is sent. |
+| The task class of a run from its write scope | follow-up (ADR 0016) | `qualified` is asked without a class. |
 | Assessing again when the policy in force changes, at the points the ledger knows | TCD-69 | `stale` says when; `reassess` and `assess` do it. |
 | A grant per Jira site, and labels per source | follow-up | One endpoint serves every Jira read of a run, and one label (`source_sensitivity`) covers all of a project's sources. |
 | Ambiguity as its own answer of a classifier, apart from its uncertainty | follow-up, with the corpus (ADR 0013) | A requirement that cannot be read is incompleteness (high); an ambiguous one is the claim's uncertainty. |

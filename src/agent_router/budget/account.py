@@ -625,8 +625,14 @@ def reserve(
     reasons: tuple[RoutingReason, ...] = (),
     risk: RiskLevel | None = None,
     kind_of_work: str | None = None,
+    owed: int = 0,
 ) -> tuple[Account, DispatchReserved | DispatchRefused | None]:
     """Give a dispatch its place in the budget, or say why it has none.
+
+    ``owed``: the places other required steps still need (the first attempt
+    of each review the gate demands, ADR 0016). This dispatch has a place only
+    when one is left for each of them after it, under the budget of this very
+    transaction.
 
     Returns the account and the event to record. A refusal is an event too and
     leaves the account as it was. ``None`` for the event: this dispatch already
@@ -687,7 +693,9 @@ def reserve(
         # first answer, whatever else is also in the way: it does not change
         # by waiting.
         return account, refused("unpriced", None)
-    if len(account.holds) >= account.max_agent_runs:
+    if owed < 0:
+        raise BudgetError("a number of places owed is never below none")
+    if len(account.holds) + owed >= account.max_agent_runs:
         return account, refused("agent_runs", amount)
     if account.running >= account.max_parallel:
         return account, refused("parallel", amount)

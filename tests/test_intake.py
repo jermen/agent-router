@@ -177,11 +177,14 @@ def bench(
     request: str = "execute-text.json",
     *,
     policy: str | None = None,
+    files: dict[str, Any] | None = None,
 ) -> Iterator[Bench]:
     installation = _install(tmp_path / "install", "gateway.yaml", "alice")
     if policy is not None:
         document = {**_fixture("ProjectPolicy", policy), "version": "2"}
         _commit(installation.repository, {POLICY_FILE: document})
+    if files:
+        _commit(installation.repository, files)
     run = installation.configuration().pin(installation.principal, installation.request(request))
     trusted = type(run.snapshot.trusted).parse(
         {**run.snapshot.trusted.model_dump(mode="json"), "tools": READERS}

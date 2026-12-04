@@ -1,0 +1,1174 @@
+"""Running a plan: which node goes next, on which model, and what happens when one fails.
+
+``Schedule`` is a state machine and decides everything; ``drive`` only carries
+its decisions out (the budget, the dispatcher). Given the same plan, the same
+terms and the same ends of dispatches in the same order, it makes the same
+decisions: nothing in it reads a clock or draws a number, and the IDs of its
+dispatches are derived from the run, the node and the attempt.
+
+What it holds to:
+
+* **Made from what was accepted.** A schedule is made from a plan without
+  blockers and the plan's own assessment (``planning.make_plan``), under the
+  policy in force, with the run's pin, identity, request and context: its
+  risk, the models that may have the data, the person's budget and the
+  revision come from them, never from a caller. No task class is named.
+* **Execute mode only, and not too deep.** The run's identity says the mode,
+  and a plan of a plan-mode run dispatches nothing, whatever the plan or a
+  model says. A run at the policy's lineage depth cannot start children:
+  ``recursion_denied``.
+* **The policy the plan was assessed under** (``Planned.policy``). A policy in
+  force, when the schedule is made or refreshed later, that differs from it in
+  anything but its budget (a floor, a limit such as the depth or
+  the number of nodes, a profile, the review controls) blocks the run before
+  anything more starts: ``stale_evidence``, the plan needs to be made and
+  assessed again. A lowered budget binds from the next dispatch on.
+* **Order and bounds.** A node starts when every node it depends on has
+  succeeded, at most ``max_parallel`` at once, within each model's registry
+  concurrency, and one writer at a time (a writer's worktree is one, and
+  integrating two is TCD-69's). Independent read-only nodes run side by side.
+  A node whose model is busy with the run's own work waits for an end, also
+  when a dearer model is free: the run's own occupancy never makes it pay
+  more. The bounds are the stricter of the plan's and the policy's of the
+  moment.
+* **Every attempt is decided again.** On the terms of that moment (the run is
+  refreshed before every round) and at the risk known then: the route
+  (``route.route``) asks the dispatch rule, eligibility, capability, the
+  model's limits, independence and availability, and the budget is asked by
+  whoever carries the decision out. A round either starts every attempt it
+  decided or none: a node with nowhere to go blocks the run before anything
+  of its round is started. An attempt is launched only on the terms it was
+  decided and held on (``drive``).
+* **After a failure.** A node has at most ``max_retries + 1`` attempts,
+  retries and fallbacks together. A failure the error says may pass
+  (``retryable``) is tried again on the same model while that leaves an
+  attempt for a fallback, or when no fallback can be had; otherwise the node
+  falls back along a registry edge
+  (``replaces``: the dispatch rule decides, and a step to a model that may
+  bill needs the person's budget). A model that ran out of quota or was
+  rate-limited is not used again by the run. A dispatch whose end is not
+  known (``uncertain``) is not repeated: it may have done what it was for. A
+  node that has nowhere to go is blocked, and a blocked node blocks the run:
+  nothing more is started.
+* **Reviews.** While the policy demands a review at the risk known, the plan
+  has a review after every writer, asked in the router's words
+  (``planning.REVIEW_INSTRUCTIONS``), or the run blocks for a new plan: the
+  gate takes one approval independent of every manufacturer that wrote; a
+  writer is routed away from the manufacturer kept for the review
+  (``route.side``), so a reviewer independent of every writer is left;
+  the money for the reviews is kept back from that side's prices, and the
+  first attempt of every review keeps its place in the budget against any
+  other dispatch, another review's retry too (``drive``); money the charges
+  since have taken from it stops other work. A run completes only with a
+  review of all the work by a manufacturer that wrote none of it, by a model
+  the registries still name under its ID and qualify as a reviewer at the
+  last risk known on the last terms. A missing, failed or no longer qualified
+  reviewer blocks; it is never a reason to go without the review.
+* **New risk.** A reassessment can only raise the risk, and the risk is kept
+  at once, also when the terms cannot be had at that moment. Later routes are
+  made at the new risk, and work done by a model that is not qualified at it
+  on the terms of the moment, also work that ends after the risk was raised,
+  blocks the run: v1 changes the model of a node only after a failed attempt
+  (ADR 0008).
+* **Cancellation.** Nothing is started after it; what runs is asked to stop,
+  and what runs when the runner cannot be asked is left unresolved. An
+  attempt held in the budget and not yet launched gives its hold back.
+* **No duplicate side effects.** A node that succeeded is never dispatched
+  again, an attempt ID is launched once, an end is taken only of a launched
+  attempt, as it was authorized, once, and checked before the budget hears of
+  it; an attempt the budget says it has seen before, under any terms, is not
+  launched again (``drive``), and one whose start or end the runner could not
+  report is never launched again either: it keeps its hold until its end
+  comes, and the run stays blocked.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal, Protocol, cast
+
+from ..budget.account import BudgetError, BudgetRefused
+from ..budget.service import Budgets
+from ..config.resolve import Refused, RunConfiguration
+from ..contracts import ErrorCode
+from ..contracts.base import WRITING_ROLES, RiskLevel, Role, UseMode, risk_rank
+from ..contracts.dispatch import DispatchTerms
+from ..contracts.identity import Lineage, RunIdentity
+from ..contracts.plan import PlanNode
+from ..contracts.project import EffectivePolicy
+from ..contracts.result import Blocker, BlockerCode
+from ..contracts.risk import RiskSubject
+from ..contracts.run import (
+    PROFILE_FOR_ROLE,
+    AgentRun,
+    AgentWorkspace,
+    ModelBinding,
+    NormalizedError,
+)
+from ..contracts.task import TaskContext, TaskRequest
+from ..contracts.telemetry import DispatchKind
+from ..intake.assess import digest
+from ..intake.context import bound
+from .planning import REVIEW_INSTRUCTIONS, Planned, Tokens, plan_content, reviewed
+from .route import Need, Routed, Side, Signals, route, side
+
+#: Errors that say the model is unavailable to the run, not that the work failed.
+_UNAVAILABLE: dict[str, Literal["rate_limited", "quota_exhausted"]] = {
+    "quota_exhausted": "quota_exhausted",
+    "rate_limited": "rate_limited",
+}
+#: The states a dispatch ends in.
+_ENDED = frozenset({"succeeded", "failed", "cancelled", "uncertain"})
+McpProfile = Literal["classifier", "planner", "reviewer", "worker"]
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One dispatch the schedule decided on, before it is carried out."""
+
+    #: The dispatch as authorized: ``queued``, with its model, lineage and what it replaces.
+    run: AgentRun
+    decision: DispatchKind
+    routed: Routed
+    #: The model of the attempt this one takes over from, for a fallback.
+    replaces: str | None
+    risk: RiskLevel
+    #: A step the gate demands (an independent review), not one of the work's own.
+    required: bool
+
+    @property
+    def node(self) -> str:
+        return self.run.node
+
+
+@dataclass(frozen=True)
+class Unsent:
+    """A decision that was not launched, and why: it is decided again, or the run ended."""
+
+    attempt: Attempt
+    why: str
+
+
+NodeState = Literal["waiting", "running", "succeeded", "blocked", "cancelled"]
+
+
+@dataclass
+class _Node:
+    plan: PlanNode
+    state: NodeState = "waiting"
+    ends: list[AgentRun] = field(default_factory=list)
+    #: The model the next attempt must take over from, and why the last one ended.
+    replaces: str | None = None
+    cause: Literal["failure", "rate_limited", "quota_exhausted"] | None = None
+    #: The model a retry stays on.
+    retry: str | None = None
+    #: The model a retry may stay on when no fallback can be had (its failure may pass).
+    last: str | None = None
+
+    @property
+    def role(self) -> Role:
+        return Role(self.plan.role)
+
+
+@dataclass(frozen=True)
+class Finished:
+    """What became of a plan."""
+
+    state: Literal["completed", "blocked", "cancelled"]
+    blockers: tuple[Blocker, ...]
+    #: Every dispatch as it ended, in the order the ends were taken in.
+    agent_runs: tuple[AgentRun, ...]
+    #: Every attempt that was launched, once, in the order it was launched.
+    attempts: tuple[Attempt, ...]
+    #: Every decision that was not launched, with why, in the order it was given up.
+    unsent: tuple[Unsent, ...] = ()
+    #: Launched attempts whose end is not known: they keep their hold in the budget.
+    unresolved: tuple[Attempt, ...] = ()
+
+
+def attempt_id(run_id: str, node: str, number: int) -> str:
+    """The one ID of a node's attempt: the same after a restart, never another's."""
+    digest_ = hashlib.sha256(f"{run_id}\x00{node}\x00{number}".encode()).hexdigest()
+    return f"arun_{digest_[:32]}"
+
+
+class Schedule:
+    """The decisions of one plan. Raises ``Refused`` when the run may dispatch nothing."""
+
+    def __init__(
+        self,
+        planned: Planned,
+        run: RunConfiguration,
+        identity: RunIdentity,
+        request: TaskRequest,
+        context: TaskContext,
+        *,
+        use_mode: UseMode,
+        tokens: Tokens,
+    ) -> None:
+        """A schedule of a plan as ``make_plan`` gave it, for the run it was made for.
+
+        Raises ``ValueError`` when the pin, identity, request and context are
+        not of one run, or the plan or its assessment are of another.
+        """
+        bound(run, identity, request, context)
+        plan = planned.plan
+        if identity.mode != "execute" or (plan is not None and plan.mode != identity.mode):
+            # Nothing a plan, a model or a resumed session says turns a plan into work.
+            raise Refused(
+                ErrorCode.MODE_NOT_ALLOWED,
+                "only an execute run dispatches plan nodes; a plan needs a new request to run",
+            )
+        if plan is None or planned.blockers:
+            why = planned.blockers[0].message if planned.blockers else "there is no plan"
+            raise Refused(ErrorCode.DISPATCH_DENIED, f"a blocked plan dispatches nothing: {why}")
+        if plan.run_id != identity.run_id:
+            raise ValueError("the plan is of another run")
+        assessment = planned.assessment
+        subject = RiskSubject(kind="plan", digest=digest(plan_content(plan)))
+        if (
+            assessment is None
+            or assessment.run_id != identity.run_id
+            or assessment.subject != subject
+        ):
+            raise ValueError("the plan's assessment is not of this plan")
+        assessed = planned.policy
+        if (
+            assessed is None
+            or assessed.version != assessment.effective.policy_version
+            or _rules(run.policy) != _rules(assessed)
+        ):
+            # A budget the operator lowered since is no new plan: it binds the dispatches.
+            raise Refused(
+                ErrorCode.DISPATCH_DENIED,
+                "the plan was assessed under another policy than the one in force",
+            )
+        if identity.lineage.depth + 1 > run.policy.limits.max_lineage_depth:
+            raise Refused(
+                ErrorCode.RECURSION_DENIED,
+                f"a run at lineage depth {identity.lineage.depth} may start no children",
+            )
+        self.plan = plan
+        self.identity = identity
+        #: The policy the plan was assessed under: its rules, not its budget, bind the run.
+        self.policy = assessed
+        self.risk = RiskLevel(assessment.effective.risk)
+        self.sensitivity = context.eligibility.max_sensitivity
+        self.eligible = frozenset(context.eligibility.eligible_models)
+        self.consent = request.budget is not None and request.budget.max_cost_usd > 0
+        self.base_revision = identity.workspace.base_revision
+        self.use_mode = use_mode
+        self.tokens = tokens
+        #: The terms the last decision was made on.
+        self.terms: DispatchTerms = run.terms
+        self.nodes = {node.id: _Node(node) for node in plan.nodes}
+        #: For each review of the gate's, the writers whose work it reviews: a reviewer
+        #: after writers and asked in the router's words (``planning._with_review``).
+        self.reviews = {
+            reviewer: writers
+            for reviewer, writers in reviewed(plan.nodes).items()
+            if writers and self.nodes[reviewer].plan.instructions.startswith(REVIEW_INSTRUCTIONS)
+        }
+        self.exhausted: set[str] = set()
+        #: Decided and not ended: being launched, or launched and running.
+        self.running: dict[str, Attempt] = {}
+        self.started: set[str] = set()
+        self.attempts: list[Attempt] = []
+        self.unsent: list[Unsent] = []
+        self.unresolved: list[Attempt] = []
+        self.ends: list[AgentRun] = []
+        self.blockers: list[Blocker] = []
+        self.cancelled = False
+
+    # --- the bounds of the moment ---------------------------------------------------------
+
+    def _parallel(self, terms: DispatchTerms) -> int:
+        return min(self.plan.limits.max_parallel, terms.policy.budget.max_parallel)
+
+    def _retries(self, terms: DispatchTerms) -> int:
+        return min(self.plan.limits.max_retries, terms.policy.limits.max_retries)
+
+    def demanded(self, terms: DispatchTerms) -> bool:
+        """Whether the policy demands an independent review at the risk known now."""
+        return terms.policy.controls(self.risk)[0]
+
+    def _writers(self) -> frozenset[str]:
+        return frozenset(
+            node_id for node_id, node in self.nodes.items() if node.role in WRITING_ROLES
+        )
+
+    def _uncovered(self, terms: DispatchTerms) -> tuple[str, ...]:
+        """The writers, while the policy demands a review and none of the plan reviews all of them.
+
+        The gate takes one approval independent of every manufacturer that
+        wrote the revision: reviews of a part each do not make one.
+        """
+        writers = self._writers()
+        if not self.demanded(terms) or not writers:
+            return ()
+        if any(writers <= covered for covered in self.reviews.values()):
+            return ()
+        return tuple(node_id for node_id in self.nodes if node_id in writers)
+
+    # --- what goes next ------------------------------------------------------------------
+
+    def next(self, terms: DispatchTerms | None) -> tuple[Attempt, ...]:
+        """The attempts to start now, decided on ``terms``. ``None``: the run cannot go on.
+
+        Either every attempt decided in the round, or none: a node that blocks
+        leaves the others of its round unstarted.
+        """
+        if self.cancelled or self.blockers:
+            return ()
+        if terms is None:
+            self._block(Blocker(code="policy_denied", message="the run can no longer go on here"))
+            return ()
+        if _rules(terms.policy) != _rules(self.policy):
+            # Floors, limits, profiles or review controls the plan was not
+            # assessed under: what it may do is not known before it is again.
+            self._block(
+                Blocker(
+                    code="stale_evidence",
+                    message=f"the policy in force ({terms.policy.version}) is not the one the "
+                    f"plan was assessed under ({self.policy.version}): it needs a new plan",
+                )
+            )
+            return ()
+        self.terms = terms
+        self._requalify()
+        if self.blockers:
+            return ()
+        missing = self._uncovered(terms)
+        if missing:
+            self._block(
+                Blocker(
+                    code="missing_independent_review",
+                    message=f"the policy demands a review at {self.risk} of all the work of "
+                    f"{', '.join(missing)}, which the plan does not have: it needs a new plan",
+                )
+            )
+            return ()
+        chosen: list[Attempt] = []
+        for node_id in self._ready():
+            if len(self.running) + len(chosen) >= self._parallel(terms):
+                break
+            node = self.nodes[node_id]
+            if node.role in WRITING_ROLES and self._writing(chosen):
+                continue
+            decided = self._decide(terms, node, chosen)
+            if decided is None:
+                return ()
+            if decided == "wait":
+                continue
+            chosen.append(decided)
+        for attempt in chosen:
+            self.nodes[attempt.node].state = "running"
+            self.running[attempt.run.agent_run_id] = attempt
+        return tuple(chosen)
+
+    def _ready(self) -> list[str]:
+        """Waiting nodes whose dependencies succeeded, in the plan's order."""
+        return [
+            node_id
+            for node_id, node in self.nodes.items()
+            if node.state == "waiting"
+            and all(self.nodes[dep].state == "succeeded" for dep in node.plan.depends_on)
+        ]
+
+    def _writing(self, chosen: list[Attempt]) -> bool:
+        return any(
+            attempt.run.role in WRITING_ROLES for attempt in (*self.running.values(), *chosen)
+        )
+
+    def _writers_of(self, node: _Node) -> frozenset[str]:
+        """The manufacturers of the work a reviewer reviews, as it was done."""
+        return frozenset(
+            end.model.manufacturer
+            for writer in self.reviews.get(node.plan.id, ())
+            for end in self.nodes[writer].ends
+            if end.state == "succeeded"
+        )
+
+    def _wanted(self, writer: str) -> tuple[str, ...]:
+        """What the reviews of a writer's work need."""
+        found: dict[str, None] = {}
+        for reviewer, covered in self.reviews.items():
+            if writer in covered:
+                found.update(dict.fromkeys(self.nodes[reviewer].plan.capabilities))
+        return tuple(found)
+
+    def _need(self, node: _Node) -> Need:
+        return Need(
+            role=node.role,
+            risk=self.risk,
+            sensitivity=self.sensitivity,
+            use_mode=self.use_mode,
+            eligible=self.eligible,
+            input_tokens=self.tokens.input,
+            output_tokens=self.tokens.output,
+            capabilities=node.plan.capabilities,
+            replaces=node.replaces,
+            cause=node.cause,
+            consent=self.consent,
+            only=node.retry,
+            independent_of=self._writers_of(node) if node.role is Role.REVIEWER else frozenset(),
+            tried=frozenset(end.model.registry_id for end in node.ends),
+            review_capabilities=self._wanted(node.plan.id),
+        )
+
+    def _option(self, node: _Node, terms: DispatchTerms) -> Need:
+        """What a node's next attempt asks for: a fallback, or the retry left when there is none.
+
+        Asked alike for the side kept for the reviews, their reserves and the
+        decision itself.
+        """
+        need = self._need(node)
+        if node.last is not None and need.replaces == node.last:
+            seen = Signals(exhausted=frozenset(self.exhausted))
+            if route(terms, need, seen).model is None:
+                return replace(need, replaces=None, cause=None, only=node.last)
+        return need
+
+    def _side(self, terms: DispatchTerms) -> tuple[Side | None, list[_Node]]:
+        """The manufacturer kept for the reviews still to come, and those reviews.
+
+        Of the writers still waiting, with the writes done or running fixed.
+        """
+        fixed = {
+            end.model.manufacturer
+            for node in self.nodes.values()
+            if node.role in WRITING_ROLES
+            for end in node.ends
+            if end.state == "succeeded"
+        }
+        fixed |= {
+            attempt.run.model.manufacturer
+            for attempt in self.running.values()
+            if attempt.run.role in WRITING_ROLES
+        }
+        writers = [
+            node
+            for node in self.nodes.values()
+            if node.role in WRITING_ROLES and node.state == "waiting"
+        ]
+        reviews = [
+            node
+            for node in self.nodes.values()
+            if node.state == "waiting" and self.reviews.get(node.plan.id)
+        ]
+        if not reviews:
+            return None, []
+        kept = side(
+            terms,
+            [self._option(node, terms) for node in writers],
+            [self._option(node, terms) for node in reviews],
+            fixed=frozenset(fixed),
+            signals=Signals(exhausted=frozenset(self.exhausted)),
+        )
+        return kept, reviews
+
+    def _decide(
+        self, terms: DispatchTerms, node: _Node, chosen: list[Attempt]
+    ) -> Attempt | Literal["wait"] | None:
+        role = node.role
+        number = len(node.ends) + 1
+        allowed = self._retries(terms) + 1
+        if number > allowed:
+            self._block_node(
+                node,
+                "no_eligible_model",
+                f"node '{node.plan.id}' has had every attempt the policy allows ({allowed})",
+            )
+            return None
+        busy: dict[str, int] = {}
+        for attempt in (*self.running.values(), *chosen):
+            model = attempt.run.model.registry_id
+            busy[model] = busy.get(model, 0) + 1
+        need = self._option(node, terms)
+        if role in WRITING_ROLES and self.demanded(terms):
+            kept, reviews = self._side(terms)
+            if reviews and kept is None:
+                self._block_node(
+                    node,
+                    "missing_independent_review",
+                    f"node '{node.plan.id}': no reviewer independent of every writer "
+                    "would be left for the review the policy demands",
+                )
+                return None
+            if kept is not None:
+                need = replace(need, keep_for_review=kept.manufacturer)
+        signals = Signals(frozenset(self.exhausted), busy)
+        # No fallback can be had: the retry its failure allows is the last attempt (``_option``).
+        replaces = need.replaces
+        routed = route(terms, need, signals)
+        if busy:
+            free = route(terms, need, replace(signals, running={}))
+            if (
+                free.model is not None
+                and free.model != routed.model
+                and (
+                    routed.model is None
+                    or (routed.expected_usd or Decimal(0)) > (free.expected_usd or Decimal(0))
+                )
+            ):
+                # The model it would have is busy with the run's own work: an end
+                # frees it. The run's own occupancy never makes it pay more.
+                return "wait"
+        if routed.model is None:
+            refusals = {each.refusal for each in routed.considered}
+            code: BlockerCode = (
+                "paid_fallback_consent"
+                if "paid_fallback_consent" in refusals
+                else "no_eligible_model"
+            )
+            if node.plan.id in self.reviews and code == "no_eligible_model":
+                code = "missing_independent_review"
+            self._block_node(node, code, f"node '{node.plan.id}': {routed.why_not}")
+            return None
+        entry = terms.registry.get(routed.model)
+        assert entry is not None
+        decision: DispatchKind = "initial" if number == 1 else "fallback" if replaces else "retry"
+        previous = node.ends[-1].agent_run_id if replaces and node.ends else None
+        lineage = self.identity.lineage
+        agent_run = AgentRun(
+            contract_version="1",
+            agent_run_id=attempt_id(self.identity.run_id, node.plan.id, number),
+            run_id=self.identity.run_id,
+            node=node.plan.id,
+            attempt=number,
+            role=role,
+            model=ModelBinding(
+                registry_id=entry.id,
+                manufacturer=entry.manufacturer,
+                runtime_adapter=entry.runtime_adapter,
+                requested_model=entry.model,
+            ),
+            use_mode=self.use_mode,
+            mcp_profile=cast(McpProfile, PROFILE_FOR_ROLE[role]),
+            workspace=AgentWorkspace(
+                kind="worktree" if role in WRITING_ROLES else "snapshot",
+                base_revision=self.base_revision,
+                writable=role in WRITING_ROLES,
+            ),
+            lineage=Lineage(
+                root_run_id=lineage.root_run_id,
+                parent_run_id=self.identity.run_id,
+                depth=lineage.depth + 1,
+            ),
+            fallback_of=previous,
+            state="queued",
+        )
+        required = node.plan.id in self.reviews and self.demanded(terms)
+        return Attempt(agent_run, decision, routed, replaces, self.risk, required)
+
+    # --- what the reviews need ------------------------------------------------------------
+
+    def reserves(self, terms: DispatchTerms) -> dict[str, Decimal] | Blocker:
+        """What to keep back for each review still to come, or why it cannot be had.
+
+        Priced on the routes of the side kept for the reviews: never less than
+        the review will cost on these terms.
+        """
+        if not self.demanded(terms):
+            return {}
+        found: dict[str, Decimal] = {}
+        kept, reviews = self._side(terms)
+        if reviews and kept is None:
+            return Blocker(
+                code="missing_independent_review",
+                message="no reviewer independent of every writer is left for the review "
+                "the policy demands",
+            )
+        if kept is not None:
+            for node, routed in zip(reviews, kept.reviews, strict=True):
+                found[node.plan.id] = routed.attempt_usd or Decimal(0)
+        return found
+
+    def owed(self, terms: DispatchTerms, attempt: Attempt) -> int:
+        """The places the budget must leave after an attempt: the first of every other review.
+
+        Each review the policy demands that has not had its first attempt is
+        owed one, whatever comes first: work, or another review's retry.
+        """
+        if not self.demanded(terms):
+            return 0
+        starting = {each.node for key, each in self.running.items() if key not in self.started}
+        return len(
+            [
+                node
+                for node_id, node in self.nodes.items()
+                if node_id in self.reviews
+                and node_id != attempt.node
+                and not node.ends
+                and (node.state == "waiting" or node_id in starting)
+            ]
+        )
+
+    # --- what happened -------------------------------------------------------------------
+
+    def launched(self, attempt: Attempt) -> None:
+        """The attempt was given its place and handed to the runner: it is launched, once."""
+        key = attempt.run.agent_run_id
+        if self.running.get(key) != attempt or key in self.started:
+            raise ValueError("an attempt that is not being started, or was launched before")
+        self.started.add(key)
+        self.attempts.append(attempt)
+
+    def check(self, agent_run: AgentRun) -> Attempt:
+        """The launched attempt an end is of. Raises ``ValueError`` for any other end.
+
+        An attempt whose start or end the runner could not report is one: its
+        end may still come.
+        """
+        key = agent_run.agent_run_id
+        attempt = self.running.get(key)
+        if attempt is None or key not in self.started:
+            attempt = next((each for each in self.unresolved if each.run.agent_run_id == key), None)
+        if attempt is None:
+            raise ValueError("the end of a dispatch this schedule did not launch, or ended twice")
+        if agent_run.state not in _ENDED:
+            raise ValueError("a dispatch that has not ended")
+        if agent_run.as_authorized() != attempt.run.as_authorized():
+            raise ValueError("a dispatch ended as another one than was authorized")
+        return attempt
+
+    def ended(self, agent_run: AgentRun) -> None:
+        """The end of a dispatch this schedule launched. Raises ``ValueError`` for any other.
+
+        Nothing changes when it is refused. The late end of an attempt whose
+        start or end was not known is recorded; its node stays blocked.
+        """
+        attempt = self.check(agent_run)
+        key = agent_run.agent_run_id
+        node = self.nodes[attempt.node]
+        if attempt in self.unresolved:
+            self.unresolved.remove(attempt)
+            node.ends.append(agent_run)
+            self.ends.append(agent_run)
+            return
+        del self.running[key]
+        node.ends.append(agent_run)
+        self.ends.append(agent_run)
+        model = agent_run.model.registry_id
+        node.retry = node.replaces = node.cause = node.last = None
+        if agent_run.state == "succeeded":
+            node.state = "succeeded"
+            if risk_rank(attempt.risk) < risk_rank(self.risk):
+                # Decided at a lower risk than the one known when it ended.
+                self._qualified(node, agent_run, self.terms)
+            return
+        if self.cancelled or agent_run.state == "cancelled":
+            node.state = "cancelled"
+            return
+        if agent_run.state == "uncertain":
+            # It may have done what it was for: doing it again may do it twice.
+            self._block_node(
+                node,
+                "uncertain_external_action",
+                f"node '{node.plan.id}': attempt {agent_run.attempt} ended without a known end",
+            )
+            return
+        node.state = "waiting"
+        error = agent_run.error
+        code = error.code if error is not None else "internal"
+        if code in _UNAVAILABLE:
+            self.exhausted.add(model)
+            node.replaces, node.cause = model, _UNAVAILABLE[code]
+            return
+        same = sum(1 for end in node.ends if end.model.registry_id == model)
+        if error is not None and error.retryable:
+            # A retry while it leaves an attempt for a fallback; with none to be
+            # had, the retry is the last attempt (``_decide``).
+            if same < self._retries(self.terms):
+                node.retry = model
+                return
+            node.last = model
+        node.replaces, node.cause = model, "failure"
+
+    def _unsend(self, attempt: Attempt, why: str) -> _Node:
+        key = attempt.run.agent_run_id
+        if self.running.get(key) != attempt or key in self.started:
+            raise ValueError("an attempt that is not being started")
+        del self.running[key]
+        self.unsent.append(Unsent(attempt, why))
+        node = self.nodes[attempt.node]
+        node.state = "cancelled" if self.cancelled else "waiting"
+        return node
+
+    def refused(self, attempt: Attempt, refusal: BudgetRefused) -> None:
+        """The budget gave an attempt no place. Too many at once waits; anything else blocks."""
+        node = self._unsend(attempt, f"budget: {refusal.reason}")
+        if not refusal.waits:
+            self._block_node(node, "budget_exhausted", refusal.blocker().message)
+
+    def seen_before(self, attempt: Attempt) -> None:
+        """The budget knew the attempt already: it may have run. It is not launched again."""
+        node = self._unsend(attempt, "the budget has seen it before")
+        self._block_node(
+            node,
+            "uncertain_external_action",
+            f"node '{attempt.node}': attempt {attempt.run.attempt} was dispatched before",
+        )
+
+    def short(self, attempt: Attempt) -> None:
+        """No place would be left in the budget for a review the policy demands."""
+        node = self._unsend(attempt, "no place would be left for a required review")
+        self._block_node(
+            node,
+            "budget_exhausted",
+            f"node '{attempt.node}': the run would have no dispatch left for the review "
+            "the policy demands",
+        )
+
+    def abandon(self, attempt: Attempt, why: str) -> None:
+        """An attempt of a round that ended before it was launched."""
+        self._unsend(attempt, why)
+
+    def lost(self, attempt: Attempt, why: str) -> None:
+        """A launched attempt whose end cannot be known. It is never launched again."""
+        key = attempt.run.agent_run_id
+        if self.running.get(key) != attempt or key not in self.started:
+            raise ValueError("an attempt that was not launched, or has ended")
+        del self.running[key]
+        self.unresolved.append(attempt)
+        self._block_node(
+            self.nodes[attempt.node],
+            "uncertain_external_action",
+            f"node '{attempt.node}': attempt {attempt.run.attempt}: {why}",
+        )
+
+    def stall(self) -> None:
+        """Nothing runs and nothing could be given a place: waiting would wait for ever."""
+        self._block(Blocker(code="budget_exhausted", message="no dispatch can be given a place"))
+
+    def block(self, blocker: Blocker) -> None:
+        """The run cannot go on: nothing more starts."""
+        self._block(blocker)
+
+    def blocked_by(self, refusal: BudgetRefused) -> None:
+        """The budget refused the run's own required steps: nothing starts."""
+        self._block(refusal.blocker())
+
+    def cancel(self) -> None:
+        """Nothing is started after this; waiting nodes are cancelled."""
+        self.cancelled = True
+        for node in self.nodes.values():
+            if node.state == "waiting":
+                node.state = "cancelled"
+
+    def reassessed(self, risk: RiskLevel, terms: DispatchTerms | None) -> None:
+        """A new risk: never lower, and kept at once. Work done by a model not qualified at it
+        blocks the run.
+
+        Without terms (the run cannot be refreshed now) the risk is kept and
+        the work is judged at the next round, which is on terms or blocks.
+        """
+        if risk_rank(risk) > risk_rank(self.risk):
+            self.risk = risk
+        if terms is not None:
+            self.terms = terms
+            self._requalify()
+
+    def _requalify(self) -> None:
+        """Every success judged again at the risk known, on the terms of the last decision."""
+        for node in self.nodes.values():
+            for end in node.ends:
+                if end.state == "succeeded":
+                    self._qualified(node, end, self.terms)
+
+    def _qualified(self, node: _Node, end: AgentRun, terms: DispatchTerms) -> None:
+        if not _bears(terms, end) or not terms.qualified(
+            end.model.registry_id, end.role, self.risk, None
+        ):
+            self._block_node(
+                node,
+                "missing_independent_review" if node.plan.id in self.reviews else "policy_denied",
+                f"node '{node.plan.id}' was done by '{end.model.registry_id}', "
+                f"which is not qualified as {end.role} at {self.risk}, or is another model now",
+            )
+
+    def _block_node(self, node: _Node, code: BlockerCode, message: str) -> None:
+        node.state = "blocked"
+        self._block(Blocker(code=code, message=message[:500]))
+
+    def _block(self, blocker: Blocker) -> None:
+        if blocker not in self.blockers:
+            self.blockers.append(blocker)
+
+    # --- the end -------------------------------------------------------------------------
+
+    @property
+    def done(self) -> bool:
+        """Nothing runs, and nothing more will start."""
+        if self.running:
+            return False
+        if self.cancelled or self.blockers:
+            return True
+        return all(node.state == "succeeded" for node in self.nodes.values()) or not self._ready()
+
+    def _unreviewed(self) -> tuple[str, ...]:
+        """The writers, unless one review of all their work counts, as the gate counts it.
+
+        It succeeded, in a node after every writer, by a manufacturer that
+        wrote none of the work, by a model the registries still name as the one
+        that did it and qualify as a reviewer at the risk known now.
+        """
+        writers = self._writers()
+        if not self.demanded(self.terms) or not writers:
+            return ()
+        made = {
+            end.model.manufacturer
+            for node_id in writers
+            for end in self.nodes[node_id].ends
+            if end.state == "succeeded"
+        }
+        for reviewer, covered in self.reviews.items():
+            if not writers <= covered:
+                continue
+            for end in self.nodes[reviewer].ends:
+                if (
+                    end.state == "succeeded"
+                    and end.model.manufacturer not in made
+                    and _bears(self.terms, end)
+                    and self.terms.qualified(end.model.registry_id, Role.REVIEWER, self.risk, None)
+                ):
+                    return ()
+        return tuple(node_id for node_id in self.nodes if node_id in writers)
+
+    def finished(self) -> Finished:
+        if self.running:
+            raise ValueError("a plan with dispatches still running has not finished")
+        if not self.blockers and not self.cancelled:
+            if all(node.state == "succeeded" for node in self.nodes.values()):
+                unreviewed = self._unreviewed()
+                if unreviewed:
+                    self._block(
+                        Blocker(
+                            code="missing_independent_review",
+                            message=f"the policy demands a review at {self.risk} of all the "
+                            f"work of {', '.join(unreviewed)} by a manufacturer that wrote none "
+                            "of it, which no review of the run is",
+                        )
+                    )
+            else:
+                self._block(Blocker(code="router_error", message="nodes left that cannot start"))
+        state: Literal["completed", "blocked", "cancelled"] = (
+            "blocked" if self.blockers else "cancelled" if self.cancelled else "completed"
+        )
+        return Finished(
+            state,
+            tuple(self.blockers),
+            tuple(self.ends),
+            tuple(self.attempts),
+            tuple(self.unsent),
+            tuple(self.unresolved),
+        )
+
+
+# --- carrying the decisions out ---------------------------------------------------------------
+
+
+class Runner(Protocol):
+    """Starts dispatches and gives back their ends. TCD-69 runs them in workspaces."""
+
+    def start(self, attempt: Attempt) -> None: ...
+
+    def wait(self) -> list[AgentRun]:
+        """At least one end of a started dispatch, in the order the dispatches were started."""
+        ...
+
+    def cancel(self) -> None:
+        """Ask every running dispatch to stop."""
+        ...
+
+
+#: The run's terms as they are at this moment (refreshed), or ``None``: it cannot go on.
+Terms = Callable[[], DispatchTerms | None]
+
+
+def drive(
+    schedule: Schedule,
+    runner: Runner,
+    budgets: Budgets,
+    terms: Terms,
+    *,
+    clock: Callable[[], datetime],
+    cancelled: Callable[[], bool] = lambda: False,
+    reassess: Callable[[AgentRun], RiskLevel | None] | None = None,
+) -> Finished:
+    """Carry a schedule out: refresh, decide, hold the budget, launch, take the ends.
+
+    Before every round the money for each review the policy demands is kept
+    back (``Budgets.keep``, at ``Schedule.reserves``, again when the policy
+    changed: the run cannot afford its own reviews, and the work does not
+    start). Each attempt of a round is launched only on the terms it was
+    decided on (asked again before every attempt after the first: other terms
+    give up the rest of the round, to be decided again, and none block), only
+    while the run is not cancelled or blocked, and only with a place left in
+    the budget for the first attempt of every other review owed (in the
+    reservation's own transaction, under the policy in force). It is held in
+    the budget (``Budgets.reserve``, with the route's reasons as the
+    decision's record), marked launched, and handed to the runner. A hold
+    whose run was cancelled before the launch is given back. A refusal that
+    blocks, an attempt the budget holds already or a runner that cannot say
+    whether it started one gives up the rest of the round; what was launched
+    is waited for. An end is checked before the budget hears of it: one of no
+    attempt launched blocks the run, and the others of its batch are taken. A
+    runner that cannot give ends, or gives none, leaves what runs unresolved:
+    its holds stay. ``reassess`` gives the risk of the work of an attempt once
+    it has ended, if it was assessed again: it is kept at once.
+    """
+    run_id = schedule.identity.run_id
+    kept: dict[str, tuple[Decimal, str]] = {}
+
+    def stop() -> bool:
+        if cancelled() and not schedule.cancelled:
+            schedule.cancel()
+            try:
+                runner.cancel()
+            except Exception as error:
+                # What runs was not told to stop: its end cannot be counted on.
+                for key, attempt in list(schedule.running.items()):
+                    if key in schedule.started:
+                        schedule.lost(
+                            attempt,
+                            f"the runner could not be asked to stop it ({type(error).__name__})",
+                        )
+        return schedule.cancelled or bool(schedule.blockers)
+
+    while True:
+        stop()
+        now = terms()
+        if now is not None and not schedule.cancelled and not schedule.blockers:
+            _keep(schedule, budgets, now, kept, clock)
+        batch = schedule.next(now)
+        for index, attempt in enumerate(batch):
+            if stop():
+                _abandon(schedule, batch[index:], "the run was cancelled or blocked first")
+                break
+            assert now is not None
+            if index:
+                fresh = terms()
+                if fresh is None:
+                    schedule.block(
+                        Blocker(code="policy_denied", message="the run can no longer go on here")
+                    )
+                    _abandon(schedule, batch[index:], "the run can no longer go on here")
+                    break
+                if fresh != now:
+                    _abandon(schedule, batch[index:], "the terms changed: decided again")
+                    break
+            owed = schedule.owed(now, attempt)
+            try:
+                held = budgets.reserve(
+                    run_id,
+                    attempt.run,
+                    now,
+                    clock(),
+                    input_tokens=schedule.tokens.input,
+                    output_tokens=schedule.tokens.output,
+                    required=attempt.required,
+                    decision=attempt.decision,
+                    replaces=attempt.replaces,
+                    reasons=attempt.routed.reasons,
+                    risk=attempt.risk,
+                    owed=owed,
+                )
+            except BudgetRefused as refusal:
+                account = refusal.account
+                if refusal.reason == "agent_runs" and len(account.holds) < account.max_agent_runs:
+                    # A place was left, but it is owed to a review.
+                    schedule.short(attempt)
+                else:
+                    schedule.refused(attempt, refusal)
+                if not refusal.waits:
+                    _abandon(schedule, batch[index + 1 :], "the round was given up")
+                    break
+                continue
+            except BudgetError:
+                if budgets.account(run_id).hold(attempt.run.agent_run_id) is None:
+                    raise
+                # The budget holds this attempt already, under other terms.
+                schedule.seen_before(attempt)
+                _abandon(schedule, batch[index + 1 :], "the round was given up")
+                break
+            if held.outcome != "new":
+                schedule.seen_before(attempt)
+                _abandon(schedule, batch[index + 1 :], "the round was given up")
+                break
+            if stop():
+                # Cancelled while it was being held: it is not launched, and its hold goes back.
+                _release(budgets, attempt, clock)
+                _abandon(schedule, batch[index:], "the run was cancelled before it was launched")
+                break
+            held_on = terms()
+            if held_on != now:
+                # The terms it was decided and held on are not the run's now.
+                _release(budgets, attempt, clock)
+                schedule.block(
+                    Blocker(
+                        code="policy_denied",
+                        message="the run can no longer go on here"
+                        if held_on is None
+                        else "the run's terms changed while a dispatch was held: "
+                        "it was not launched",
+                    )
+                )
+                _abandon(schedule, batch[index:], "the terms changed before it was launched")
+                break
+            # Its own reserve became its hold.
+            kept.pop(attempt.node, None)
+            budgets.launch(run_id, attempt.run.agent_run_id, clock())
+            schedule.launched(attempt)
+            try:
+                runner.start(attempt)
+            except Exception as error:
+                schedule.lost(attempt, f"the runner could not start it ({type(error).__name__})")
+                _abandon(schedule, batch[index + 1 :], "the round was given up")
+                break
+        if schedule.done:
+            return schedule.finished()
+        if not schedule.running:
+            schedule.stall()
+            return schedule.finished()
+        if any(key not in schedule.started for key in schedule.running):
+            raise RuntimeError("the driver would wait for a dispatch it did not launch")
+        try:
+            ends = runner.wait()
+        except Exception as error:
+            for attempt in list(schedule.running.values()):
+                schedule.lost(attempt, f"the runner gave no end ({type(error).__name__})")
+            return schedule.finished()
+        if not ends:
+            for attempt in list(schedule.running.values()):
+                schedule.lost(attempt, "the runner gave no end")
+            return schedule.finished()
+        taken = 0
+        for agent_run in ends:
+            try:
+                schedule.check(agent_run)
+            except ValueError as error:
+                schedule.block(
+                    Blocker(code="router_error", message=f"the runner gave an end: {error}")
+                )
+                continue
+            budgets.settle(run_id, agent_run, clock())
+            schedule.ended(agent_run)
+            taken += 1
+            if reassess is not None and agent_run.state == "succeeded":
+                risk = reassess(agent_run)
+                if risk is not None:
+                    schedule.reassessed(risk, terms())
+        if not taken:
+            # Nothing it gave was an end of what runs: waiting again may wait for ever.
+            for attempt in list(schedule.running.values()):
+                schedule.lost(attempt, "the runner gave no end of it")
+            return schedule.finished()
+
+
+def _keep(
+    schedule: Schedule,
+    budgets: Budgets,
+    terms: DispatchTerms,
+    kept: dict[str, tuple[Decimal, str]],
+    clock: Callable[[], datetime],
+) -> None:
+    """Keep back what each review still to come is expected to cost, as it is priced now.
+
+    A reserve is kept again when its price or the policy changed: a lowered
+    ceiling must still hold it before anything else starts.
+    """
+    wanted = schedule.reserves(terms)
+    if isinstance(wanted, Blocker):
+        schedule.block(wanted)
+        return
+    for node_id, usd in wanted.items():
+        if kept.get(node_id) == (usd, terms.policy.version):
+            continue
+        try:
+            budgets.keep(schedule.identity.run_id, node_id, usd, clock(), policy=terms.policy)
+        except BudgetRefused as refusal:
+            schedule.blocked_by(refusal)
+            return
+        kept[node_id] = (usd, terms.policy.version)
+    # What was charged since may have taken the money kept: free work does not start then.
+    account = budgets.account(schedule.identity.run_id)
+    if account.reserved > 0 and account.reserved > account.ceiling_usd - account.committed:
+        schedule.block(
+            Blocker(
+                code="budget_exhausted",
+                message=f"budget (required_reserve): ceiling {account.ceiling_usd} USD, counted "
+                f"{account.committed} USD, kept for required steps {account.reserved} USD",
+            )
+        )
+
+
+def _release(budgets: Budgets, attempt: Attempt, clock: Callable[[], datetime]) -> None:
+    """Give back the hold of an attempt that was never launched: it ended cancelled, untouched."""
+    at = clock()
+    ended = AgentRun.model_validate(
+        {
+            **attempt.run.model_dump(),
+            "state": "cancelled",
+            "error": NormalizedError(
+                code="cancelled", message="cancelled before it was launched", retryable=False
+            ),
+            "finished_at": at,
+        }
+    )
+    budgets.settle(attempt.run.run_id, ended, at)
+
+
+def _bears(terms: DispatchTerms, end: AgentRun) -> bool:
+    """Whether every registry of the terms still names, under the ID, the model that did the work.
+
+    An ID is the operator's name: a qualification of its next bearer says
+    nothing about the work of the last.
+    """
+    found = [terms.registry.get(end.model.registry_id)]
+    if terms.in_force is not None:
+        found.append(terms.in_force.get(end.model.registry_id))
+    first = found[0]
+    return (
+        first is not None
+        and (first.manufacturer, first.model, first.runtime_adapter)
+        == (end.model.manufacturer, end.model.requested_model, end.model.runtime_adapter)
+        and all(entry is not None and first.same_model(entry) for entry in found)
+    )
+
+
+def _rules(policy: EffectivePolicy) -> EffectivePolicy:
+    """A policy without what may change under a run without changing its plan: the budget."""
+    return policy.model_copy(update={"budget": None, "restricted_by": None})
+
+
+def _abandon(schedule: Schedule, rest: Sequence[Attempt], why: str) -> None:
+    for attempt in rest:
+        schedule.abandon(attempt, why)
+
+
+class Sequential:
+    """A runner that runs each started dispatch when it is waited for, in start order.
+
+    For replays and tests: the order of the ends, and so every decision, is
+    the order of the starts. ``dispatch`` gives the end of one attempt.
+    """
+
+    def __init__(self, dispatch: Callable[[Attempt], AgentRun]) -> None:
+        self._dispatch = dispatch
+        self._started: list[Attempt] = []
+        self.cancelled = False
+
+    def start(self, attempt: Attempt) -> None:
+        self._started.append(attempt)
+
+    def wait(self) -> list[AgentRun]:
+        started, self._started = self._started, []
+        return [self._dispatch(attempt) for attempt in started]
+
+    def cancel(self) -> None:
+        self.cancelled = True

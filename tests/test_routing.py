@@ -1,0 +1,1816 @@
+"""Routing: which model a dispatch goes to, and how a plan is carried out (ADR 0016)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import ROOT
+from test_intake import INTERACTIVE, Asker, Sources, bench, claim
+from test_intake import NOW as INTAKE_NOW
+
+from agent_router.budget import Budgets, MemoryUsageStore
+from agent_router.budget.account import BudgetRefused
+from agent_router.config.repository import ProjectDefinition
+from agent_router.config.resolve import Refused, RunConfiguration
+from agent_router.config.snapshot import Snapshot
+from agent_router.contracts import ErrorCode, harness
+from agent_router.contracts.base import Cost, Mode, RiskLevel, Role, Sensitivity
+from agent_router.contracts.dispatch import DispatchTerms
+from agent_router.contracts.identity import Lineage, RunIdentity
+from agent_router.contracts.plan import ExecutionPlan, PlanLimits, PlanProposal, ProposedNode
+from agent_router.contracts.project import EffectivePolicy, RiskFloorRule
+from agent_router.contracts.registry import ModelRegistry
+from agent_router.contracts.result import Blocker
+from agent_router.contracts.run import AgentRun, ModelBinding, NormalizedError, Usage
+from agent_router.contracts.task import BudgetHint, TaskRequest
+from agent_router.evaluation import prompts
+from agent_router.intake import assess
+from agent_router.routing import planning, schedule
+from agent_router.routing.route import Need, Signals, route, side
+from agent_router.routing.schedule import Attempt, Finished, Schedule, Sequential, drive
+
+JOURNEYS = dict(harness.journeys(ROOT))
+FALLBACK = harness.load_journey(ROOT, JOURNEYS["execute-accepted-paid-fallback"])
+NOW = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+POLICY = FALLBACK.policy()
+TERMS = DispatchTerms(policy=POLICY, registry=FALLBACK.registry)
+ELIGIBLE = frozenset(FALLBACK.context.eligibility.eligible_models)
+USE = FALLBACK.use_mode
+RUN_TOKENS = planning.Tokens(20_000, 4_000)
+
+
+def registry(**models: dict[str, Any]) -> ModelRegistry:
+    """The FALLBACK registry with some of its entries changed, the rest as they are."""
+    document = FALLBACK.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        for key, value in models.get(entry["id"], {}).items():
+            if key == "qualify":
+                entry["qualifications"].append(value)
+            elif key == "max_risk":
+                for qualification in entry["qualifications"]:
+                    qualification["max_risk"] = value
+            else:
+                entry[key] = value
+    return ModelRegistry.parse(document)
+
+
+def policy(**changes: Any) -> EffectivePolicy:
+    """The FALLBACK policy with some of its limits or budget changed (same version)."""
+    limits = {k: v for k, v in changes.items() if k in type(POLICY.limits).model_fields}
+    budget = {k: v for k, v in changes.items() if k in type(POLICY.budget).model_fields}
+    return POLICY.model_copy(
+        update={
+            "limits": POLICY.limits.model_copy(update=limits),
+            "budget": POLICY.budget.model_copy(update=budget),
+        }
+    )
+
+
+def need(role: Role, risk: RiskLevel | None = RiskLevel.LOW, **more: Any) -> Need:
+    return Need(
+        role=role,
+        risk=risk,
+        sensitivity=Sensitivity.PUBLIC,
+        use_mode=USE,
+        eligible=more.pop("eligible", ELIGIBLE),
+        input_tokens=20_000,
+        output_tokens=4_000,
+        **more,
+    )
+
+
+# --- one route --------------------------------------------------------------------------------
+
+
+def test_the_cheapest_qualified_model_is_chosen_and_every_other_says_why_not() -> None:
+    routed = route(TERMS, need(Role.IMPLEMENTER))
+    why = {each.model: each.excluded for each in routed.considered}
+    # Two subscriptions cost nothing per use: the tie goes to the registry's order.
+    assert routed.model == "claude-sonnet"
+    assert why["claude-haiku"] == "refused by the dispatch rule"  # not an implementer
+    assert why["gemini-cli"] == "not eligible for the run's data"
+    assert routed.reasons == ("cheapest_qualified", "data_eligibility")
+    assert why["gpt-codex"] is None and why["kimi-coder"] is None
+    priced = {each.model: each.expected_usd for each in routed.considered}
+    assert priced["claude-sonnet"] == 0 and priced["kimi-coder"] == Decimal("0.022")
+    # The same terms, need and signals give the same route.
+    assert route(TERMS, need(Role.IMPLEMENTER)) == routed
+
+
+def test_work_the_policy_has_reviewed_is_priced_with_an_independent_reviewer() -> None:
+    routed = route(TERMS, need(Role.IMPLEMENTER, RiskLevel.MEDIUM))
+    assert (routed.model, routed.reviewer) == ("claude-sonnet", "gpt-codex")
+    assert "risk_requires_stronger" in routed.reasons  # kimi-coder is qualified only at low
+    reviewer = route(
+        TERMS, need(Role.REVIEWER, RiskLevel.MEDIUM, independent_of=frozenset({"anthropic"}))
+    )
+    assert reviewer.model == "gpt-codex" and "independent_reviewer" in reviewer.reasons
+    # Without a reviewer of another manufacturer, the work has no route.
+    lone = route(TERMS, need(Role.IMPLEMENTER, RiskLevel.MEDIUM, eligible={"claude-sonnet"}))
+    assert lone.model is None and "no independent reviewer" in lone.why_not
+
+
+def test_what_the_run_observed_and_its_data_decide_between_models() -> None:
+    tired = route(TERMS, need(Role.IMPLEMENTER), Signals(exhausted=frozenset({"claude-sonnet"})))
+    busy = route(TERMS, need(Role.IMPLEMENTER), Signals(running={"claude-sonnet": 2}))
+    private = route(TERMS, need(Role.IMPLEMENTER, eligible=ELIGIBLE - {"claude-sonnet"}))
+    assert tired.model == busy.model == private.model == "gpt-codex"
+    assert "data_eligibility" in private.reasons
+    tooled = route(TERMS, need(Role.IMPLEMENTER, capabilities=("terraform",)))
+    assert {each.model: each.excluded for each in tooled.considered}["kimi-coder"] == (
+        "lacks a capability the work needs"
+    )
+    denied = route(TERMS, need(Role.REVIEWER, capabilities=("terraform",)))
+    assert denied.model is None and "not allowed for the role by policy" in denied.why_not
+
+
+def test_a_model_is_held_to_the_stricter_word_of_its_pinned_and_current_entry() -> None:
+    # The operator took a capability and lowered the concurrency of the same model since.
+    today = registry(**{"claude-sonnet": {"capabilities": ["read-repo"], "concurrency": 1}})
+    now = DispatchTerms(policy=POLICY, registry=FALLBACK.registry, in_force=today)
+    tooled = route(now, need(Role.IMPLEMENTER, capabilities=("edit-files",)))
+    why = {each.model: each.excluded for each in tooled.considered}
+    assert why["claude-sonnet"] == "lacks a capability the work needs"
+    busy = route(now, need(Role.IMPLEMENTER), Signals(running={"claude-sonnet": 1}))
+    assert {each.model: each.excluded for each in busy.considered}["claude-sonnet"] == (
+        "registry concurrency in use"
+    )
+    assert route(TERMS, need(Role.IMPLEMENTER), Signals(running={"claude-sonnet": 1})).model == (
+        "claude-sonnet"
+    )
+
+
+def test_a_dispatch_goes_only_to_a_model_whose_limits_it_fits() -> None:
+    big = Need(
+        role=Role.IMPLEMENTER,
+        risk=RiskLevel.LOW,
+        sensitivity=Sensitivity.PUBLIC,
+        use_mode=USE,
+        eligible=frozenset({"kimi-coder"}),
+        input_tokens=300_000,
+        output_tokens=33_000,
+    )
+    routed = route(TERMS, big)
+    assert routed.model is None
+    assert "the dispatch does not fit the model's limits: kimi-coder" in routed.why_not
+    assert route(TERMS, replace(big, input_tokens=200_000, output_tokens=30_000)).model == (
+        "kimi-coder"
+    )
+
+
+def test_writers_leave_a_reviewer_of_another_maker_for_all_of_their_work() -> None:
+    # Greedily, the implementer goes to claude-sonnet and the integrator (only gpt-codex is
+    # one) to gpt-codex: no reviewer is of neither. Kept for anthropic, both go to gpt-codex.
+    medium = RiskLevel.MEDIUM
+    kept = side(
+        TERMS,
+        [need(Role.IMPLEMENTER, medium), need(Role.INTEGRATOR, medium)],
+        [need(Role.REVIEWER, medium)],
+    )
+    assert kept is not None and kept.manufacturer == "anthropic"
+    assert [each.model for each in kept.writers] == ["gpt-codex", "gpt-codex"]
+    assert [each.model for each in kept.reviews] == ["claude-sonnet"]
+    # A writer done by openai already leaves only anthropic; one by both leaves nothing.
+    done = side(TERMS, [], [need(Role.REVIEWER, medium)], fixed=frozenset({"openai"}))
+    assert done is not None and done.manufacturer == "anthropic"
+    both = frozenset({"openai", "anthropic"})
+    assert side(TERMS, [], [need(Role.REVIEWER, medium)], fixed=both) is None
+    # A review that needs what only one maker's model has is kept for that maker.
+    bare = DispatchTerms(
+        policy=POLICY, registry=registry(**{"claude-sonnet": {"capabilities": ["edit-files"]}})
+    )
+    tooled = side(
+        bare,
+        [need(Role.IMPLEMENTER, medium)],
+        [need(Role.REVIEWER, medium, capabilities=("read-repo",))],
+    )
+    assert tooled is not None and tooled.manufacturer == "openai"
+    assert [each.model for each in (*tooled.writers, *tooled.reviews)] == [
+        "claude-sonnet",
+        "gpt-codex",
+    ]
+
+
+# --- a plan carried out -----------------------------------------------------------------------
+
+
+def plan(*nodes: ProposedNode, identity: RunIdentity | None = None) -> ExecutionPlan:
+    who = identity or FALLBACK.identity
+    return ExecutionPlan.from_proposal(
+        PlanProposal(contract_version="1", nodes=nodes),
+        plan_id="plan_" + "a" * 32,
+        run_id=who.run_id,
+        mode=who.mode,
+        planner="claude-sonnet",
+        limits=PlanLimits.from_policy(POLICY),
+        estimate=Cost(basis="subscription"),
+    )
+
+
+def node(node_id: str, role: str, *after: str, **more: Any) -> ProposedNode:
+    # A named file: a glob such as docs/** may reach docs/iam/, which a floor of the policy
+    # holds to high.
+    scope = (f"docs/{node_id}.md",) if role in ("implementer", "integrator") else ()
+    # A review is asked in the router's words, as planning asks every review of a writer.
+    asked = (
+        f"{planning.REVIEW_INSTRUCTIONS} Do {node_id}." if role == "reviewer" else f"Do {node_id}."
+    )
+    return ProposedNode(
+        id=node_id,
+        role=role,
+        title=node_id,
+        instructions=more.pop("instructions", asked),
+        depends_on=after,
+        write_scope=more.pop("write_scope", scope),
+        **more,
+    )
+
+
+def ended(
+    attempt: Attempt, state: str = "succeeded", code: str = "internal", **more: Any
+) -> AgentRun:
+    """The end of a dispatch as a runtime reports it."""
+    update: dict[str, Any] = {"state": state, "started_at": NOW, "finished_at": NOW}
+    if state != "succeeded":
+        update["error"] = NormalizedError(
+            code=code,
+            message="it ended",
+            retryable=more.get("retryable", False),
+        )
+    return attempt.run.model_copy(update=update)
+
+
+class Recorder(Sequential):
+    """Runs every started dispatch when waited for, and keeps what started together."""
+
+    def __init__(self, dispatch: Callable[[Attempt], AgentRun]) -> None:
+        super().__init__(dispatch)
+        self.batches: list[list[Attempt]] = []
+
+    def wait(self) -> list[AgentRun]:
+        self.batches.append(list(self._started))
+        return super().wait()
+
+
+def pinned(
+    identity: RunIdentity, under: EffectivePolicy = POLICY, models: ModelRegistry | None = None
+) -> RunConfiguration:
+    """The pin of the FALLBACK run, as a ledger would have recorded it, on these documents."""
+    definition = ProjectDefinition(
+        revision=identity.workspace.base_revision,
+        config=FALLBACK.project,
+        policy=FALLBACK.project_policy,
+        config_digest="0" * 64,
+        policy_digest="0" * 64,
+    )
+    return RunConfiguration(
+        principal=identity.principal,
+        mode=identity.mode,
+        workspace=identity.workspace,
+        definition=definition,
+        accepted=under,
+        policy=under,
+        versions=identity.config_versions,
+        snapshot=Snapshot(
+            models or FALLBACK.registry, FALLBACK.trusted_policy, FALLBACK.bindings, {}
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class Accepted:
+    """What a schedule is made from: the plan as planned, and the run it is of."""
+
+    planned: planning.Planned
+    run: RunConfiguration
+    identity: RunIdentity
+    request: TaskRequest
+    context: Any
+
+    def schedule(self) -> Schedule:
+        return Schedule(
+            self.planned,
+            self.run,
+            self.identity,
+            self.request,
+            self.context,
+            use_mode=USE,
+            tokens=RUN_TOKENS,
+        )
+
+
+def accepted(
+    executed: ExecutionPlan,
+    *,
+    risk: RiskLevel = RiskLevel.LOW,
+    eligible: Iterable[str] = ELIGIBLE,
+    request: TaskRequest | None = None,
+    under: EffectivePolicy = POLICY,
+    models: ModelRegistry | None = None,
+    lineage: Lineage | None = None,
+) -> Accepted:
+    request = request or FALLBACK.request
+    identity = FALLBACK.identity.model_copy(
+        update={
+            "request_fingerprint": request.fingerprint(),
+            "mode": request.mode,
+            **({"lineage": lineage} if lineage is not None else {}),
+        }
+    )
+    run = pinned(identity, under, models)
+    whole = FALLBACK.context.model_copy(update={"request_fingerprint": request.fingerprint()})
+    said = claim(risk=risk.value, data_sensitivity="public")
+    got = assess.assess(run, identity, whole, request, said, clock=lambda: NOW)
+    judged = assess.reassess(
+        run,
+        identity,
+        request,
+        got,
+        whole,
+        kind="plan",
+        content=planning.plan_content(executed),
+        clock=lambda: NOW,
+    )
+    allowed = tuple(model for model in whole.eligibility.eligible_models if model in eligible)
+    context = whole.model_copy(
+        update={"eligibility": whole.eligibility.model_copy(update={"eligible_models": allowed})}
+    )
+    return Accepted(
+        planning.Planned(executed, {}, assessment=judged, policy=run.policy),
+        run,
+        identity,
+        request,
+        context,
+    )
+
+
+def run(
+    executed: ExecutionPlan, dispatch: Callable[[Attempt], AgentRun], **more: Any
+) -> tuple[Finished, Recorder, Schedule]:
+    given = {
+        key: more.pop(key)
+        for key in ("risk", "eligible", "request", "under", "models", "lineage")
+        if key in more
+    }
+    found = accepted(executed, **given)
+    budgets = Budgets(MemoryUsageStore())
+    budgets.open(found.identity, found.request, found.run.policy, found.run.snapshot.registry, NOW)
+    made = found.schedule()
+    runner = more.pop("runner", Recorder)(dispatch)
+    terms = more.pop("terms", lambda: found.run.terms)
+    held = more.pop("budgets", lambda given: given)(budgets)
+    done = drive(made, runner, held, terms, clock=lambda: NOW, **more)
+    return done, runner, made
+
+
+def models(done: Finished) -> list[tuple[str, str, str]]:
+    return [(one.node, one.model.registry_id, one.state) for one in done.agent_runs]
+
+
+def codes(done: Finished) -> list[str]:
+    return [blocker.code for blocker in done.blockers]
+
+
+def test_a_plan_runs_in_order_side_by_side_where_it_can_and_reviewed_by_another_maker() -> None:
+    executed = plan(
+        node("look-a", "investigator"),
+        node("look-b", "investigator"),
+        node("change", "implementer", "look-a", "look-b"),
+        node("review", "reviewer", "change"),
+    )
+    done, runner, _ = run(executed, ended, risk=RiskLevel.MEDIUM)
+    assert done.state == "completed" and done.blockers == ()
+    assert [[a.node for a in batch] for batch in runner.batches] == [
+        ["look-a", "look-b"],
+        ["change"],
+        ["review"],
+    ]
+    by_node = {one.node: one for one in done.agent_runs}
+    assert by_node["change"].model.registry_id == "claude-sonnet"
+    assert by_node["review"].model.registry_id == "gpt-codex"
+    assert by_node["change"].workspace.writable and not by_node["review"].workspace.writable
+    assert [a.decision for a in done.attempts] == ["initial"] * 4
+    review = next(a for a in done.attempts if a.node == "review")
+    assert review.required and "independent_reviewer" in review.routed.reasons
+    # The IDs are the run's, the node's and the attempt's: the same after a restart.
+    again, _, _ = run(executed, ended, risk=RiskLevel.MEDIUM)
+    assert [a.run for a in again.attempts] == [a.run for a in done.attempts]
+
+
+def test_one_writer_at_a_time() -> None:
+    executed = plan(node("one", "implementer"), node("two", "implementer"))
+    done, runner, _ = run(executed, ended)
+    assert done.state == "completed"
+    assert [[a.node for a in batch] for batch in runner.batches] == [["one"], ["two"]]
+
+
+def test_writers_are_routed_so_that_a_review_of_all_their_work_is_left() -> None:
+    executed = plan(
+        node("change", "implementer"),
+        node("join", "integrator", "change"),
+        node("review", "reviewer", "join"),
+    )
+    done, _, _ = run(executed, ended, risk=RiskLevel.MEDIUM)
+    assert done.state == "completed"
+    assert models(done) == [
+        ("change", "gpt-codex", "succeeded"),
+        ("join", "gpt-codex", "succeeded"),
+        ("review", "claude-sonnet", "succeeded"),
+    ]
+
+
+def test_a_failure_that_may_pass_is_retried_then_falls_back_within_the_nodes_attempts() -> None:
+    def flaky(attempt: Attempt) -> AgentRun:
+        if attempt.run.model.registry_id == "claude-sonnet":
+            return ended(attempt, "failed", "internal", retryable=True)
+        return ended(attempt)
+
+    done, _, _ = run(plan(node("change", "implementer")), flaky)
+    assert done.state == "completed"
+    # max_retries 2: three attempts at most, the last one left for a fallback.
+    assert [a.decision for a in done.attempts] == ["initial", "retry", "fallback"]
+    assert [a.run.model.registry_id for a in done.attempts] == ["claude-sonnet"] * 2 + ["gpt-codex"]
+    last = done.attempts[-1].run
+    assert last.fallback_of == done.attempts[1].run.agent_run_id and last.attempt == 3
+    assert "fallback_after_failure" in done.attempts[-1].routed.reasons
+
+
+def test_a_node_has_no_more_attempts_than_the_policy_of_the_moment_allows() -> None:
+    def failing(attempt: Attempt) -> AgentRun:
+        return ended(attempt, "failed", "internal", retryable=True)
+
+    none, _, _ = run(plan(node("change", "implementer")), failing, under=policy(max_retries=0))
+    assert none.state == "blocked" and len(none.attempts) == 1
+    assert codes(none) == ["no_eligible_model"] and "allows (1)" in none.blockers[0].message
+    # Tightened after the first attempt: the fallback it would have had is not started.
+    first = pinned(FALLBACK.identity).terms
+    tight = DispatchTerms(policy=policy(max_retries=0), registry=FALLBACK.registry)
+    # Asked for the round and again once the first attempt is held.
+    answers = iter([first, first])
+    later, _, _ = run(
+        plan(node("change", "implementer")), failing, terms=lambda: next(answers, tight)
+    )
+    assert later.state == "blocked" and len(later.attempts) == 1
+
+
+def test_a_step_to_a_model_that_bills_needs_the_persons_budget() -> None:
+    def broken(attempt: Attempt) -> AgentRun:
+        if attempt.run.model.registry_id != "kimi-coder":
+            return ended(attempt, "failed", "internal")
+        return ended(attempt)
+
+    paid, _, _ = run(plan(node("change", "implementer")), broken)
+    assert models(paid) == [
+        ("change", "claude-sonnet", "failed"),
+        ("change", "gpt-codex", "failed"),
+        ("change", "kimi-coder", "succeeded"),
+    ]
+    unstated = FALLBACK.request.model_copy(update={"budget": None})
+    blocked, runner, _ = run(plan(node("change", "implementer")), broken, request=unstated)
+    assert blocked.state == "blocked"
+    assert codes(blocked) == ["paid_fallback_consent"]
+    assert len(blocked.agent_runs) == 2
+
+
+def test_a_model_out_of_quota_is_not_used_again_by_the_run() -> None:
+    def limited(attempt: Attempt) -> AgentRun:
+        if attempt.node == "first" and attempt.run.model.registry_id == "claude-sonnet":
+            return ended(attempt, "failed", "rate_limited", retryable=True)
+        return ended(attempt)
+
+    done, _, _ = run(
+        plan(node("first", "implementer"), node("then", "implementer", "first")), limited
+    )
+    assert models(done) == [
+        ("first", "claude-sonnet", "failed"),
+        ("first", "gpt-codex", "succeeded"),
+        ("then", "gpt-codex", "succeeded"),
+    ]
+    assert "fallback_after_rate_limit" in done.attempts[1].routed.reasons
+
+
+def test_an_end_that_is_not_known_is_not_repeated() -> None:
+    done, _, _ = run(
+        plan(node("change", "implementer"), node("after", "investigator", "change")),
+        lambda attempt: ended(attempt, "uncertain", "timeout", retryable=True),
+    )
+    assert done.state == "blocked" and len(done.attempts) == 1
+    assert codes(done) == ["uncertain_external_action"]
+
+
+def test_nothing_starts_after_a_cancellation() -> None:
+    # Asked before the round, before the launch and once it is held.
+    asked = iter([False, False, False])
+    done, runner, _ = run(
+        plan(node("one", "investigator"), node("two", "investigator", "one")),
+        ended,
+        cancelled=lambda: next(asked, True),
+    )
+    assert done.state == "cancelled" and runner.cancelled
+    assert [one.node for one in done.agent_runs] == ["one"]
+
+
+def test_a_round_launches_nothing_more_once_the_run_is_cancelled_or_blocked() -> None:
+    stopped: list[bool] = []
+
+    class Stopping(Recorder):
+        def start(self, attempt: Attempt) -> None:
+            super().start(attempt)
+            stopped.append(True)
+
+    two = plan(node("a", "investigator"), node("b", "investigator"))
+    done, runner, _ = run(two, ended, runner=Stopping, cancelled=lambda: bool(stopped))
+    assert done.state == "cancelled" and [one.node for one in done.agent_runs] == ["a"]
+    assert [unsent.attempt.node for unsent in done.unsent] == ["b"]
+
+    class Ceiling:
+        """A budget that refuses the first place for good."""
+
+        def __init__(self, budgets: Budgets) -> None:
+            self.budgets, self.refused = budgets, False
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.budgets, name)
+
+        def reserve(self, run_id: str, agent_run: AgentRun, *args: Any, **more: Any) -> Any:
+            if not self.refused:
+                self.refused = True
+                raise BudgetRefused("ceiling", Decimal(1), self.budgets.account(run_id))
+            return self.budgets.reserve(run_id, agent_run, *args, **more)
+
+    blocked, runner, _ = run(two, ended, budgets=Ceiling)
+    assert blocked.state == "blocked" and codes(blocked) == ["budget_exhausted"]
+    assert blocked.agent_runs == () and runner.batches == []
+    assert [(u.attempt.node, u.why) for u in blocked.unsent] == [
+        ("a", "budget: ceiling"),
+        ("b", "the round was given up"),
+    ]
+
+
+def test_a_runner_that_cannot_say_what_it_started_leaves_it_unresolved_and_held() -> None:
+    class Broken(Recorder):
+        def start(self, attempt: Attempt) -> None:
+            raise OSError("the runtime went away")
+
+    two = plan(node("a", "investigator"), node("b", "investigator"))
+    held: list[Budgets] = []
+
+    def keep(budgets: Budgets) -> Budgets:
+        held.append(budgets)
+        return budgets
+
+    done, _, _ = run(two, ended, runner=Broken, budgets=keep)
+    assert done.state == "blocked" and codes(done) == ["uncertain_external_action"]
+    assert [a.node for a in done.unresolved] == ["a"] and [a.node for a in done.attempts] == ["a"]
+    assert [u.attempt.node for u in done.unsent] == ["b"]
+    hold = held[0].account(FALLBACK.identity.run_id).hold(done.unresolved[0].run.agent_run_id)
+    assert hold is not None and hold.state == "open"
+
+    class Silent(Recorder):
+        def wait(self) -> list[AgentRun]:
+            raise OSError("no ends")
+
+    quiet, _, _ = run(two, ended, runner=Silent)
+    assert quiet.state == "blocked" and [a.node for a in quiet.unresolved] == ["a", "b"]
+
+
+class Crowded:
+    """A run's budget that once says too many dispatches run at once."""
+
+    def __init__(self, budgets: Budgets) -> None:
+        self.budgets = budgets
+        self.refused: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.budgets, name)
+
+    def reserve(self, run_id: str, agent_run: AgentRun, *args: Any, **more: Any) -> Any:
+        if not self.refused:
+            self.refused.append(agent_run.node)
+            raise BudgetRefused("parallel", None, self.budgets.account(run_id))
+        return self.budgets.reserve(run_id, agent_run, *args, **more)
+
+
+def test_an_attempt_with_no_place_yet_waits_for_one() -> None:
+    crowded: list[Crowded] = []
+
+    def wrap(budgets: Budgets) -> Crowded:
+        crowded.append(Crowded(budgets))
+        return crowded[0]
+
+    done, runner, _ = run(
+        plan(node("look-a", "investigator"), node("look-b", "investigator")),
+        ended,
+        budgets=wrap,
+    )
+    assert crowded[0].refused == ["look-a"]
+    assert done.state == "completed"
+    assert [[a.node for a in batch] for batch in runner.batches] == [["look-b"], ["look-a"]]
+    # Each launched attempt once; the decision that had no place apart.
+    assert [a.node for a in done.attempts] == ["look-b", "look-a"]
+    assert len({a.run.agent_run_id for a in done.attempts}) == 2
+    assert [(u.attempt.node, u.why) for u in done.unsent] == [("look-a", "budget: parallel")]
+    # Alone, it would wait for ever: the run ends blocked instead.
+    alone, _, _ = run(plan(node("look-a", "investigator")), ended, budgets=Crowded)
+    assert alone.state == "blocked" and codes(alone) == ["budget_exhausted"]
+
+
+def test_a_round_with_a_node_that_cannot_go_starts_none_of_its_nodes() -> None:
+    executed = plan(node("look", "investigator"), node("change", "implementer"))
+    done, runner, made = run(executed, ended, eligible={"claude-haiku"})
+    assert done.state == "blocked" and codes(done) == ["no_eligible_model"]
+    assert runner.batches == [] and done.attempts == () and made.running == {}
+
+
+def test_a_model_the_runs_own_work_fills_makes_a_node_wait_not_fail() -> None:
+    four = plan(*(node(f"look-{n}", "investigator") for n in "abcd"))
+    wide, runner, _ = run(
+        four,
+        ended,
+        eligible={"claude-haiku"},
+        models=registry(**{"claude-haiku": {"concurrency": 4}}),
+    )
+    assert wide.state == "completed" and len(runner.batches) == 1 and len(runner.batches[0]) == 4
+    two = plan(node("a", "investigator"), node("b", "investigator"))
+    pair, runner, _ = run(two, ended, eligible={"claude-haiku"})
+    assert pair.state == "completed" and [len(b) for b in runner.batches] == [2]
+    narrow = registry(**{"claude-haiku": {"concurrency": 1}})
+    one, runner, _ = run(two, ended, eligible={"claude-haiku"}, models=narrow)
+    assert one.state == "completed" and [len(b) for b in runner.batches] == [1, 1]
+
+
+def test_a_run_whose_terms_are_gone_starts_nothing_more() -> None:
+    answers = iter([pinned(FALLBACK.identity).terms] * 2)
+    done, _, _ = run(
+        plan(node("one", "investigator"), node("two", "investigator", "one")),
+        ended,
+        terms=lambda: next(answers, None),
+    )
+    assert done.state == "blocked" and codes(done) == ["policy_denied"]
+    assert [one.node for one in done.agent_runs] == ["one"]
+
+
+def test_a_run_dispatches_nothing_in_plan_mode_or_past_its_depth() -> None:
+    planning_request = FALLBACK.request.model_copy(update={"mode": Mode.PLAN})
+    deep = Lineage(root_run_id="run_" + "c" * 32, parent_run_id="run_" + "d" * 32, depth=1)
+    planned = plan(
+        node("change", "implementer"),
+        identity=FALLBACK.identity.model_copy(update={"mode": Mode.PLAN}),
+    )
+    with pytest.raises(Refused) as refused:
+        accepted(planned, request=planning_request).schedule()
+    assert refused.value.code == ErrorCode.MODE_NOT_ALLOWED
+    with pytest.raises(Refused) as refused:
+        accepted(plan(node("change", "implementer")), lineage=deep).schedule()
+    assert refused.value.code == ErrorCode.RECURSION_DENIED
+    # Allowed when it was made; a refresh that lowers the depth is another policy than
+    # the plan was assessed under, and stops the next node.
+    two = plan(node("one", "investigator"), node("two", "investigator", "one"))
+    deeper = policy(max_lineage_depth=2)
+    answers = iter([DispatchTerms(policy=deeper, registry=FALLBACK.registry)] * 2)
+    lower = DispatchTerms(policy=POLICY, registry=FALLBACK.registry)
+    done, _, _ = run(two, ended, lineage=deep, under=deeper, terms=lambda: next(answers, lower))
+    assert done.state == "blocked" and codes(done) == ["stale_evidence"]
+    assert [one.node for one in done.agent_runs] == ["one"]
+    assert all(one.lineage.depth == 2 for one in done.agent_runs)
+
+
+def test_a_schedule_is_made_only_from_a_plan_without_blockers_and_its_own_assessment() -> None:
+    executed = plan(node("change", "implementer"))
+    found = accepted(executed)
+    blocker = Blocker(code="no_eligible_model", message="node 'change': nobody")
+    with pytest.raises(Refused) as refused:
+        replace(found, planned=replace(found.planned, blockers=(blocker,))).schedule()
+    assert refused.value.code == ErrorCode.DISPATCH_DENIED
+    other = accepted(plan(node("other", "implementer"))).planned.assessment
+    with pytest.raises(ValueError, match="assessment is not of this plan"):
+        replace(found, planned=replace(found.planned, assessment=other)).schedule()
+    stale = found.planned.assessment
+    assert stale is not None
+    elsewhere = stale.model_copy(
+        update={"effective": stale.effective.model_copy(update={"policy_version": "9/9"})}
+    )
+    with pytest.raises(Refused, match="another policy"):
+        replace(found, planned=replace(found.planned, assessment=elsewhere)).schedule()
+    # Its risk is the plan's assessment, its models those the context may be shown to.
+    made = accepted(executed, risk=RiskLevel.MEDIUM, eligible={"gpt-codex"}).schedule()
+    assert made.risk == RiskLevel.MEDIUM and made.eligible == {"gpt-codex"}
+    assert made.base_revision == FALLBACK.identity.workspace.base_revision
+
+
+def test_a_dispatch_the_budget_has_no_place_for_does_not_start() -> None:
+    poor = FALLBACK.request.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
+    done, runner, _ = run(
+        plan(node("change", "implementer")), ended, eligible={"kimi-coder"}, request=poor
+    )
+    assert done.state == "blocked" and codes(done) == ["budget_exhausted"]
+    assert runner.batches == [] and done.agent_runs == ()
+
+
+def test_the_review_the_policy_demands_is_paid_for_and_given_a_place_before_the_work() -> None:
+    # kimi-coder reviews at medium and bills: the only reviewer left of another maker.
+    paid = registry(
+        **{"kimi-coder": {"qualify": {"role": "reviewer", "max_risk": "medium", "tier": 1}}}
+    )
+    poor = FALLBACK.request.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
+    executed = plan(node("change", "implementer"), node("review", "reviewer", "change"))
+    done, runner, _ = run(
+        executed,
+        ended,
+        risk=RiskLevel.MEDIUM,
+        eligible={"claude-sonnet", "kimi-coder"},
+        request=poor,
+        models=paid,
+    )
+    assert done.state == "blocked" and codes(done) == ["budget_exhausted"]
+    assert runner.batches == [] and done.agent_runs == ()
+    # With the money for it, the review is kept back, then held.
+    rich, _, _ = run(
+        executed,
+        ended,
+        risk=RiskLevel.MEDIUM,
+        eligible={"claude-sonnet", "kimi-coder"},
+        models=paid,
+    )
+    assert rich.state == "completed"
+    assert models(rich) == [
+        ("change", "claude-sonnet", "succeeded"),
+        ("review", "kimi-coder", "succeeded"),
+    ]
+    # Two places for three nodes and a review: the writer does not start.
+    three = plan(
+        node("look", "investigator"),
+        node("change", "implementer", "look"),
+        node("review", "reviewer", "change"),
+    )
+    short, _, _ = run(three, ended, risk=RiskLevel.MEDIUM, under=policy(max_agent_runs=2))
+    assert short.state == "blocked" and codes(short) == ["budget_exhausted"]
+    assert [one.node for one in short.agent_runs] == ["look"]
+
+
+def test_work_by_a_model_not_qualified_at_a_risk_found_later_blocks_the_run() -> None:
+    done, _, made = run(
+        plan(node("change", "implementer"), node("check", "investigator", "change")),
+        ended,
+        eligible={"kimi-coder", "claude-haiku"},
+        reassess=lambda _: RiskLevel.MEDIUM,
+    )
+    assert made.risk == RiskLevel.MEDIUM
+    assert done.state == "blocked" and codes(done) == ["policy_denied"]
+    assert [one.node for one in done.agent_runs] == ["change"]
+
+
+def test_work_that_ends_after_the_risk_was_raised_is_held_to_it() -> None:
+    # gpt-codex takes one at a time, so the second reader goes to claude-haiku (low only).
+    models_ = registry(**{"gpt-codex": {"concurrency": 1}, "claude-haiku": {"max_risk": "low"}})
+    done, runner, _ = run(
+        plan(node("a", "investigator"), node("b", "investigator")),
+        ended,
+        eligible={"gpt-codex", "claude-haiku"},
+        models=models_,
+        reassess=lambda end: RiskLevel.MEDIUM if end.node == "a" else None,
+    )
+    assert [[a.run.model.registry_id for a in batch] for batch in runner.batches] == [
+        ["gpt-codex", "claude-haiku"]
+    ]
+    assert done.state == "blocked" and codes(done) == ["policy_denied"]
+    assert "'b' was done by 'claude-haiku'" in done.blockers[0].message
+
+
+def test_a_raised_risk_that_demands_a_review_the_plan_lacks_never_completes() -> None:
+    done, _, made = run(
+        plan(node("change", "implementer"), node("after", "investigator", "change")),
+        ended,
+        reassess=lambda _: RiskLevel.HIGH,
+    )
+    assert made.risk == RiskLevel.HIGH
+    assert done.state == "blocked" and codes(done) == ["missing_independent_review"]
+    assert [one.node for one in done.agent_runs] == ["change"]
+    # The same at the last node: it does not complete unreviewed either.
+    alone, _, _ = run(plan(node("change", "implementer")), ended, reassess=lambda _: RiskLevel.HIGH)
+    assert alone.state == "blocked" and codes(alone) == ["missing_independent_review"]
+
+
+def test_a_schedule_takes_only_the_ends_of_what_it_launched() -> None:
+    executed = plan(node("change", "implementer"))
+    _, _, made = run(executed, ended)
+    first = made.attempts[0]
+    with pytest.raises(ValueError, match="did not launch"):
+        made.ended(ended(first))
+    other = replace(first, run=first.run.model_copy(update={"agent_run_id": "arun_" + "9" * 32}))
+    with pytest.raises(ValueError, match="did not launch"):
+        made.ended(ended(other))
+    assert schedule.attempt_id(FALLBACK.identity.run_id, "change", 1) == first.run.agent_run_id
+    # A refused end changes nothing: the real one is still taken.
+    fresh = accepted(executed).schedule()
+    (attempt,) = fresh.next(fresh.terms)
+    fresh.launched(attempt)
+    forged = ended(attempt).model_copy(
+        update={
+            "model": ModelBinding(
+                registry_id="gpt-codex",
+                manufacturer="openai",
+                runtime_adapter=attempt.run.model.runtime_adapter,
+                requested_model="gpt",
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="another one than was authorized"):
+        fresh.ended(forged)
+    with pytest.raises(ValueError, match="has not ended"):
+        fresh.ended(attempt.run.model_copy(update={"state": "running"}))
+    assert list(fresh.running) == [attempt.run.agent_run_id]
+    fresh.ended(ended(attempt))
+    assert fresh.done and fresh.finished().state == "completed"
+    with pytest.raises(ValueError, match="launched before"):
+        fresh.launched(attempt)
+
+
+def qualified_as(model: str, role: str, **change: Any) -> ModelRegistry:
+    """The FALLBACK registry with one qualification of one model changed."""
+    entry = FALLBACK.registry.get(model)
+    assert entry is not None
+    found = [each.model_dump(mode="json") for each in entry.qualifications]
+    for each in found:
+        if each["role"] == role:
+            each.update(change)
+    return registry(**{model: {"qualifications": found}})
+
+
+def restricted(**changes: Any) -> EffectivePolicy:
+    """The FALLBACK policy as a later trusted version left it: its budget, or more, lowered."""
+    return policy(**changes).model_copy(update={"restricted_by": "38"})
+
+
+def test_a_tie_between_equal_prices_goes_by_the_stricter_tier() -> None:
+    lowered = qualified_as("claude-sonnet", "implementer", tier=1)
+    now = DispatchTerms(policy=POLICY, registry=FALLBACK.registry, in_force=lowered)
+    assert route(TERMS, need(Role.IMPLEMENTER)).model == "claude-sonnet"
+    assert route(now, need(Role.IMPLEMENTER)).model == "gpt-codex"
+
+
+def test_a_raised_risk_is_kept_when_the_terms_cannot_be_had_at_that_moment() -> None:
+    base = pinned(FALLBACK.identity).terms
+    # The round's terms (asked again once it is held), then none when the risk is raised,
+    # then the run's again.
+    answers = iter([base, base, None])
+    done, _, made = run(
+        plan(node("change", "implementer")),
+        ended,
+        reassess=lambda _: RiskLevel.HIGH,
+        terms=lambda: next(answers, base),
+    )
+    assert made.risk == RiskLevel.HIGH
+    assert done.state == "blocked" and codes(done) == ["missing_independent_review"]
+
+
+def test_a_policy_changed_since_the_plan_was_assessed_starts_nothing_more() -> None:
+    floor = RiskFloorRule(
+        id="calendar", min_risk=RiskLevel.HIGH, reason="x", paths=("docs/change.md",)
+    )
+    floored = POLICY.model_copy(update={"restricted_by": "38", "later_floors": (floor,)})
+    for changed in (floored, policy(max_nodes=1, max_depth=1)):
+        done, runner, _ = run(
+            plan(node("look", "investigator"), node("change", "implementer", "look")),
+            ended,
+            terms=lambda changed=changed: DispatchTerms(policy=changed, registry=FALLBACK.registry),
+        )
+        assert done.state == "blocked" and codes(done) == ["stale_evidence"]
+        assert runner.batches == [] and done.agent_runs == ()
+    # A budget the operator lowered binds from the next dispatch on: no new plan for it.
+    poorer = DispatchTerms(policy=restricted(max_agent_runs=8), registry=FALLBACK.registry)
+    fine, _, _ = run(plan(node("change", "implementer")), ended, terms=lambda: poorer)
+    assert fine.state == "completed"
+
+
+def test_a_review_counts_only_as_asked_and_by_a_model_still_qualified_for_it() -> None:
+    # A review the router did not ask in its words is not the one the gate demands.
+    narrow = node("review", "reviewer", "change", instructions="Do check.")
+    done, runner, _ = run(plan(node("change", "implementer"), narrow), ended, risk=RiskLevel.MEDIUM)
+    assert done.state == "blocked" and codes(done) == ["missing_independent_review"]
+    assert runner.batches == []
+    # Its reviewer's qualification lowered after the review: it no longer discharges it.
+    reviewers: list[str] = []
+
+    def recorded(attempt: Attempt) -> AgentRun:
+        if attempt.run.role is Role.REVIEWER:
+            reviewers.append(attempt.run.model.registry_id)
+        return ended(attempt)
+
+    base = pinned(FALLBACK.identity).terms
+
+    def now() -> DispatchTerms:
+        if not reviewers:
+            return base
+        lowered = qualified_as(reviewers[0], "reviewer", max_risk="low")
+        return DispatchTerms(policy=POLICY, registry=FALLBACK.registry, in_force=lowered)
+
+    late, _, _ = run(
+        plan(node("change", "implementer"), node("review", "reviewer", "change")),
+        recorded,
+        risk=RiskLevel.MEDIUM,
+        terms=now,
+    )
+    assert late.state == "blocked" and codes(late) == ["missing_independent_review"]
+    assert "'review' was done by" in late.blockers[0].message
+
+
+def test_an_attempt_is_launched_only_on_the_terms_and_authority_it_was_decided_on() -> None:
+    two = plan(node("a", "investigator"), node("b", "investigator"))
+    base = pinned(FALLBACK.identity).terms
+    started: list[str] = []
+
+    class Noting(Recorder):
+        def start(self, attempt: Attempt) -> None:
+            super().start(attempt)
+            started.append(attempt.node)
+
+    # The terms are gone once the first one started: the second is not launched.
+    gone, runner, _ = run(two, ended, runner=Noting, terms=lambda: None if started else base)
+    assert gone.state == "blocked" and codes(gone) == ["policy_denied"]
+    assert [one.node for one in gone.agent_runs] == ["a"]
+    assert [(u.attempt.node, u.why) for u in gone.unsent] == [
+        ("b", "the run can no longer go on here")
+    ]
+    # Other terms: the rest of the round is decided again on them.
+    started.clear()
+    other = DispatchTerms(policy=POLICY, registry=FALLBACK.registry, in_force=FALLBACK.registry)
+    moved, runner, _ = run(two, ended, runner=Noting, terms=lambda: other if started else base)
+    assert moved.state == "completed" and [[a.node for a in b] for b in runner.batches] == [
+        ["a"],
+        ["b"],
+    ]
+    assert [(u.attempt.node, u.why) for u in moved.unsent] == [
+        ("b", "the terms changed: decided again")
+    ]
+    # Cancelled while its place was being held: not launched, and the hold goes back.
+    held: list[Budgets] = []
+
+    class Holding:
+        def __init__(self, budgets: Budgets) -> None:
+            self.budgets = budgets
+            held.append(budgets)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.budgets, name)
+
+        def reserve(self, *args: Any, **more: Any) -> Any:
+            got = self.budgets.reserve(*args, **more)
+            started.append("held")
+            return got
+
+    started.clear()
+    stopped, runner, _ = run(
+        plan(node("a", "implementer")),
+        ended,
+        eligible={"kimi-coder"},
+        budgets=Holding,
+        cancelled=lambda: bool(started),
+    )
+    assert stopped.state == "cancelled" and runner.batches == [] and stopped.attempts == ()
+    (unsent,) = stopped.unsent
+    hold = held[0].account(FALLBACK.identity.run_id).hold(unsent.attempt.run.agent_run_id)
+    assert hold is not None and hold.state == "released" and not hold.launched
+
+
+def test_a_writer_never_takes_the_place_or_the_money_of_a_review_under_a_lowered_budget() -> None:
+    three = plan(
+        node("look", "investigator"),
+        node("change", "implementer", "look"),
+        node("review", "reviewer", "change"),
+    )
+    base = pinned(FALLBACK.identity).terms
+    ran: list[str] = []
+
+    def noted(attempt: Attempt) -> AgentRun:
+        ran.append(attempt.node)
+        return ended(attempt)
+
+    # Two places in all once the read ran: the second is the review's.
+    fewer = DispatchTerms(policy=restricted(max_agent_runs=2), registry=FALLBACK.registry)
+    short, _, _ = run(three, noted, risk=RiskLevel.MEDIUM, terms=lambda: fewer if ran else base)
+    assert short.state == "blocked" and codes(short) == ["budget_exhausted"]
+    assert [one.node for one in short.agent_runs] == ["look"]
+    assert "no dispatch left for the review" in short.blockers[0].message
+    # A ceiling lowered below what is kept for the review: the free writer does not start.
+    ran.clear()
+    paid = registry(
+        **{"kimi-coder": {"qualify": {"role": "reviewer", "max_risk": "medium", "tier": 1}}}
+    )
+    lower = DispatchTerms(policy=restricted(max_cost_usd=Decimal("0.01")), registry=paid)
+    poor, _, _ = run(
+        three,
+        noted,
+        risk=RiskLevel.MEDIUM,
+        eligible={"claude-haiku", "claude-sonnet", "kimi-coder"},
+        models=paid,
+        terms=lambda: lower if ran else DispatchTerms(policy=POLICY, registry=paid),
+    )
+    assert poor.state == "blocked" and codes(poor) == ["budget_exhausted"]
+    assert [one.node for one in poor.agent_runs] == ["look"]
+
+
+def test_the_places_owed_to_reviews_are_counted_in_the_reservations_transaction() -> None:
+    found = accepted(plan(node("change", "implementer"), node("review", "reviewer", "change")))
+    budgets = Budgets(MemoryUsageStore())
+    budgets.open(found.identity, found.request, found.run.policy, found.run.snapshot.registry, NOW)
+    made = found.schedule()
+    (attempt,) = made.next(made.terms)
+    # The policy in force is applied in the same transaction that counts the places.
+    few = DispatchTerms(policy=restricted(max_agent_runs=1), registry=FALLBACK.registry)
+    with pytest.raises(BudgetRefused) as refused:
+        budgets.reserve(
+            found.identity.run_id, attempt.run, few, NOW, input_tokens=1, output_tokens=1, owed=1
+        )
+    assert refused.value.reason == "agent_runs"
+    assert budgets.account(found.identity.run_id).max_agent_runs == 1
+
+
+def test_a_busy_model_the_reserve_was_priced_on_is_waited_for_not_paid_around() -> None:
+    models_ = registry(
+        **{
+            "claude-sonnet": {"concurrency": 1},
+            "kimi-coder": {"qualify": {"role": "reviewer", "max_risk": "medium", "tier": 1}},
+        }
+    )
+    poor = FALLBACK.request.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
+    executed = plan(
+        node("integrate", "integrator"),
+        node("review-a", "reviewer", "integrate"),
+        node("review-b", "reviewer", "integrate"),
+    )
+    for parallel in (4, 1):
+        done, runner, _ = run(
+            executed,
+            ended,
+            risk=RiskLevel.MEDIUM,
+            eligible={"claude-sonnet", "gpt-codex", "kimi-coder"},
+            request=poor,
+            models=models_,
+            under=policy(max_parallel=parallel),
+        )
+        assert done.state == "completed", parallel
+        assert models(done) == [
+            ("integrate", "gpt-codex", "succeeded"),
+            ("review-a", "claude-sonnet", "succeeded"),
+            ("review-b", "claude-sonnet", "succeeded"),
+        ]
+
+
+def test_a_review_retry_leaves_the_first_place_of_every_other_review() -> None:
+    executed = plan(
+        node("change", "implementer"),
+        node("review-a", "reviewer", "change"),
+        node("review-b", "reviewer", "change"),
+    )
+
+    def once(attempt: Attempt) -> AgentRun:
+        if attempt.node == "review-a" and attempt.run.attempt == 1:
+            return ended(attempt, "failed", "internal", retryable=True)
+        return ended(attempt)
+
+    three, _, _ = run(
+        executed, once, risk=RiskLevel.MEDIUM, under=policy(max_agent_runs=3, max_parallel=1)
+    )
+    assert three.state == "blocked" and codes(three) == ["budget_exhausted"]
+    assert [one.node for one in three.agent_runs] == ["change", "review-a"]
+    four, _, _ = run(
+        executed, once, risk=RiskLevel.MEDIUM, under=policy(max_agent_runs=4, max_parallel=1)
+    )
+    assert four.state == "completed"
+    assert [one.node for one in four.agent_runs] == ["change", "review-a", "review-a", "review-b"]
+
+
+def test_a_failure_that_may_pass_is_retried_when_no_fallback_can_be_had() -> None:
+    def once(attempt: Attempt) -> AgentRun:
+        if attempt.run.attempt == 1:
+            return ended(attempt, "failed", "internal", retryable=True)
+        return ended(attempt)
+
+    done, _, _ = run(
+        plan(node("look", "investigator")),
+        once,
+        eligible={"claude-haiku"},
+        under=policy(max_retries=1),
+    )
+    assert done.state == "completed"
+    assert [a.decision for a in done.attempts] == ["initial", "retry"]
+    assert done.attempts[-1].run.fallback_of is None
+
+
+def test_ends_are_checked_before_the_budget_hears_of_them() -> None:
+    two = plan(node("a", "investigator"), node("b", "investigator"))
+
+    # The start of the second was queued, and its acknowledgement lost.
+    class Unacknowledged(Recorder):
+        def start(self, attempt: Attempt) -> None:
+            super().start(attempt)
+            if attempt.node == "b":
+                raise OSError("the acknowledgement was lost")
+
+    held: list[Budgets] = []
+
+    def keep(budgets: Budgets) -> Budgets:
+        held.append(budgets)
+        return budgets
+
+    late, _, _ = run(two, ended, runner=Unacknowledged, budgets=keep)
+    assert late.state == "blocked" and codes(late) == ["uncertain_external_action"]
+    assert [one.node for one in late.agent_runs] == ["a", "b"] and late.unresolved == ()
+    hold = held[0].account(FALLBACK.identity.run_id).hold(late.attempts[1].run.agent_run_id)
+    assert hold is not None and hold.state != "open"
+
+    # An end of nothing launched blocks the run; the real ends of the batch are taken.
+    class Foreign(Recorder):
+        def wait(self) -> list[AgentRun]:
+            ends = super().wait()
+            return [ends[0].model_copy(update={"agent_run_id": "arun_" + "9" * 32}), *ends]
+
+    foreign, _, _ = run(two, ended, runner=Foreign)
+    assert foreign.state == "blocked" and codes(foreign) == ["router_error"]
+    assert [one.node for one in foreign.agent_runs] == ["a", "b"]
+
+    # A wait that gives no end leaves what runs unresolved.
+    class Empty(Recorder):
+        def wait(self) -> list[AgentRun]:
+            return []
+
+    empty, _, _ = run(two, ended, runner=Empty)
+    assert empty.state == "blocked" and [a.node for a in empty.unresolved] == ["a", "b"]
+
+
+def test_an_attempt_the_budget_holds_under_other_terms_is_not_launched() -> None:
+    found = accepted(plan(node("look", "investigator")))
+    budgets = Budgets(MemoryUsageStore())
+    budgets.open(found.identity, found.request, found.run.policy, found.run.snapshot.registry, NOW)
+    first = drive(
+        found.schedule(), Recorder(ended), budgets, lambda: found.run.terms, clock=lambda: NOW
+    )
+    assert first.state == "completed"
+    for tokens in (RUN_TOKENS, planning.Tokens(19_999, 4_000)):
+        again = Schedule(
+            found.planned,
+            found.run,
+            found.identity,
+            found.request,
+            found.context,
+            use_mode=USE,
+            tokens=tokens,
+        )
+        runner = Recorder(ended)
+        second = drive(again, runner, budgets, lambda: found.run.terms, clock=lambda: NOW)
+        assert second.state == "blocked" and codes(second) == ["uncertain_external_action"]
+        assert second.attempts == () and runner.batches == []
+
+
+def test_the_review_that_counts_is_one_of_all_the_work_by_a_maker_that_wrote_none_of_it() -> None:
+    # A review after each of two independent writers is no review of the revision.
+    halves = plan(
+        node("one", "implementer"),
+        node("check-one", "reviewer", "one"),
+        node("two", "implementer"),
+        node("check-two", "reviewer", "two"),
+    )
+    early, runner, _ = run(halves, ended, risk=RiskLevel.MEDIUM)
+    assert early.state == "blocked" and codes(early) == ["missing_independent_review"]
+    assert runner.batches == []
+    late, _, made = run(
+        halves, ended, reassess=lambda end: RiskLevel.HIGH if end.node == "two" else None
+    )
+    assert made.risk == RiskLevel.HIGH
+    assert late.state == "blocked" and codes(late) == ["missing_independent_review"]
+    assert "two" in [one.node for one in late.agent_runs]
+    assert "check-two" not in [one.node for one in late.agent_runs]
+    # With a review of both, by a maker that wrote neither, it completes.
+    whole = plan(
+        node("one", "implementer"),
+        node("two", "implementer", "one"),
+        node("check", "reviewer", "one", "two"),
+    )
+    done, _, _ = run(whole, ended, risk=RiskLevel.MEDIUM)
+    assert done.state == "completed"
+    makers = {one.node: one.model.manufacturer for one in done.agent_runs}
+    assert makers["check"] not in {makers["one"], makers["two"]}
+
+
+def test_a_review_counts_only_while_its_registry_id_still_names_the_model_that_did_it() -> None:
+    reviewers: list[str] = []
+
+    def recorded(attempt: Attempt) -> AgentRun:
+        if attempt.run.role is Role.REVIEWER:
+            reviewers.append(attempt.run.model.registry_id)
+        return ended(attempt)
+
+    base = pinned(FALLBACK.identity).terms
+
+    def now() -> DispatchTerms:
+        if not reviewers:
+            return base
+        renamed = registry(**{reviewers[0]: {"model": "another-model"}})
+        return DispatchTerms(policy=POLICY, registry=FALLBACK.registry, in_force=renamed)
+
+    done, _, _ = run(
+        plan(node("change", "implementer"), node("review", "reviewer", "change")),
+        recorded,
+        risk=RiskLevel.MEDIUM,
+        terms=now,
+    )
+    assert done.state == "blocked" and codes(done) == ["missing_independent_review"]
+    assert "or is another model now" in done.blockers[0].message
+
+
+def test_terms_withdrawn_while_an_attempt_is_held_launch_nothing() -> None:
+    base = pinned(FALLBACK.identity).terms
+    held: list[Budgets] = []
+
+    class Withdrawing:
+        def __init__(self, budgets: Budgets) -> None:
+            self.budgets = budgets
+            held.append(budgets)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.budgets, name)
+
+        def reserve(self, *args: Any, **more: Any) -> Any:
+            got = self.budgets.reserve(*args, **more)
+            held.append(self.budgets)
+            return got
+
+    done, runner, _ = run(
+        plan(node("change", "implementer")),
+        ended,
+        eligible={"kimi-coder"},
+        budgets=Withdrawing,
+        terms=lambda: None if len(held) > 1 else base,
+    )
+    assert done.state == "blocked" and codes(done) == ["policy_denied"]
+    assert runner.batches == [] and done.attempts == ()
+    (unsent,) = done.unsent
+    hold = held[0].account(FALLBACK.identity.run_id).hold(unsent.attempt.run.agent_run_id)
+    assert hold is not None and hold.state == "released" and not hold.launched
+
+
+def test_a_charge_that_takes_the_money_kept_for_a_review_stops_the_free_work_after_it() -> None:
+    paid = registry(
+        **{
+            "kimi-coder": {
+                "qualifications": [
+                    {"role": "investigator", "max_risk": "medium", "tier": 1},
+                    {"role": "reviewer", "max_risk": "medium", "tier": 1},
+                ]
+            }
+        }
+    )
+    budget = FALLBACK.request.model_copy(
+        update={"budget": BudgetHint(max_cost_usd=Decimal("0.05"))}
+    )
+    three = plan(
+        node("look", "investigator"),
+        node("change", "implementer", "look"),
+        node("review", "reviewer", "change"),
+    )
+
+    def charged(usd: str) -> Callable[[Attempt], AgentRun]:
+        def end(attempt: Attempt) -> AgentRun:
+            done = ended(attempt)
+            if attempt.run.model.registry_id != "kimi-coder":
+                return done
+            cost = Cost(basis="measured", usd=Decimal(usd))
+            return done.model_copy(update={"usage": Usage(cost=cost)})
+
+        return end
+
+    for usd, state in (("0.040", "blocked"), ("0.010", "completed")):
+        done, _, _ = run(
+            three,
+            charged(usd),
+            risk=RiskLevel.MEDIUM,
+            eligible={"claude-sonnet", "kimi-coder"},
+            request=budget,
+            models=paid,
+        )
+        assert done.state == state, usd
+        if state == "blocked":
+            assert codes(done) == ["budget_exhausted"]
+            assert [one.node for one in done.agent_runs] == ["look"]
+        else:
+            assert models(done) == [
+                ("look", "kimi-coder", "succeeded"),
+                ("change", "claude-sonnet", "succeeded"),
+                ("review", "kimi-coder", "succeeded"),
+            ]
+
+
+def test_the_last_retry_is_there_for_a_writer_and_a_reviewer_the_review_waits_for() -> None:
+    executed = plan(node("merge", "integrator"), node("review", "reviewer", "merge"))
+    for failing in ("merge", "review"):
+
+        def once(attempt: Attempt, failing: str = failing) -> AgentRun:
+            if attempt.node == failing and attempt.run.attempt == 1:
+                return ended(attempt, "failed", "internal", retryable=True)
+            return ended(attempt)
+
+        done, _, _ = run(
+            executed,
+            once,
+            risk=RiskLevel.MEDIUM,
+            eligible={"gpt-codex", "claude-sonnet"},
+            under=policy(max_retries=1),
+        )
+        assert done.state == "completed", failing
+        assert models(done) == [
+            ("merge", "gpt-codex", "failed" if failing == "merge" else "succeeded"),
+            *([("merge", "gpt-codex", "succeeded")] if failing == "merge" else []),
+            ("review", "claude-sonnet", "failed" if failing == "review" else "succeeded"),
+            *([("review", "claude-sonnet", "succeeded")] if failing == "review" else []),
+        ]
+
+
+def test_a_runner_that_cannot_be_asked_to_stop_leaves_what_it_runs_unresolved() -> None:
+    started: list[str] = []
+    held: list[Budgets] = []
+
+    class Unstoppable(Recorder):
+        def start(self, attempt: Attempt) -> None:
+            super().start(attempt)
+            started.append(attempt.node)
+
+        def cancel(self) -> None:
+            raise OSError("the runtime went away")
+
+    def keep(budgets: Budgets) -> Budgets:
+        held.append(budgets)
+        return budgets
+
+    two = plan(node("a", "investigator"), node("b", "investigator"))
+    done, _, _ = run(two, ended, runner=Unstoppable, budgets=keep, cancelled=lambda: bool(started))
+    assert done.state == "blocked" and codes(done) == ["uncertain_external_action"]
+    assert [a.node for a in done.unresolved] == ["a"] and [u.attempt.node for u in done.unsent] == [
+        "b"
+    ]
+    hold = held[0].account(FALLBACK.identity.run_id).hold(done.unresolved[0].run.agent_run_id)
+    assert hold is not None and hold.state == "open"
+
+
+def test_a_runner_whose_ends_make_no_progress_leaves_what_runs_unresolved() -> None:
+    class Repeating(Recorder):
+        def __init__(self, dispatch: Callable[[Attempt], AgentRun]) -> None:
+            super().__init__(dispatch)
+            self.given: list[AgentRun] = []
+
+        def wait(self) -> list[AgentRun]:
+            if not self.given:
+                self.given = [self._dispatch(self._started[0])]
+            return list(self.given)
+
+    two = plan(node("a", "investigator"), node("b", "investigator"))
+    done, _, _ = run(two, ended, runner=Repeating)
+    assert done.state == "blocked"
+    assert codes(done) == ["router_error", "uncertain_external_action"]
+    assert [one.node for one in done.agent_runs] == ["a"]
+    assert [a.node for a in done.unresolved] == ["b"]
+
+
+def test_a_budget_alone_lowered_since_the_plan_was_assessed_is_no_new_plan() -> None:
+    found = accepted(plan(node("change", "implementer")))
+    fewer = pinned(found.identity, restricted(max_agent_runs=8))
+    made = replace(found, run=fewer).schedule()
+    assert made.policy == found.run.policy
+    floor = RiskFloorRule(id="x", min_risk=RiskLevel.HIGH, reason="x", paths=("docs/x.md",))
+    floored = POLICY.model_copy(update={"restricted_by": "38", "later_floors": (floor,)})
+    with pytest.raises(Refused, match="another policy"):
+        replace(found, run=pinned(found.identity, floored)).schedule()
+    unbound = replace(found, planned=replace(found.planned, policy=None))
+    with pytest.raises(Refused, match="another policy"):
+        unbound.schedule()
+
+
+# --- a plan made ------------------------------------------------------------------------------
+
+PROPOSAL: dict[str, Any] = {
+    "contract_version": "1",
+    "nodes": [
+        {
+            "id": "look",
+            "role": "investigator",
+            "title": "Look",
+            "instructions": "Read the deploy notes.",
+            "capabilities": ["read-repo"],
+        },
+        {
+            "id": "change",
+            "role": "implementer",
+            "title": "Change",
+            "instructions": "Tidy them.",
+            "depends_on": ["look"],
+            "write_scope": ["docs/deploy.md"],
+            "capabilities": ["edit-files"],
+        },
+    ],
+}
+TOKENS = planning.Tokens(20_000, 4_000)
+CHECK = {
+    "id": "check",
+    "role": "reviewer",
+    "title": "Check",
+    "instructions": "Do check.",
+    "depends_on": ["change"],
+}
+
+
+def planners(run: RunConfiguration) -> RunConfiguration:
+    """``gpt-codex`` a planner too, so the registered edge from ``claude-sonnet`` leads to one."""
+    document = run.snapshot.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] == "gpt-codex":
+            entry["qualifications"].append({"role": "planner", "max_risk": "high", "tier": 1})
+    return replace(run, snapshot=replace(run.snapshot, registry=ModelRegistry.parse(document)))
+
+
+def proposed(*changes: dict[str, Any], extra: tuple[dict[str, Any], ...] = ()) -> str:
+    padded = (*changes, *({},) * (len(PROPOSAL["nodes"]) - len(changes)))
+    nodes = [dict(one, **change) for one, change in zip(PROPOSAL["nodes"], padded, strict=True)]
+    return json.dumps({**PROPOSAL, "nodes": [*nodes, *extra]})
+
+
+def make(
+    run: RunConfiguration,
+    who: RunIdentity,
+    built: Any,
+    request: Any,
+    got: Any,
+    asker: Any,
+    **more: Any,
+) -> planning.Planned:
+    return planning.make_plan(
+        run,
+        who,
+        built,
+        request,
+        got,
+        asker,
+        use_mode=INTERACTIVE,
+        tokens=more.pop("tokens", TOKENS),
+        clock=lambda: INTAKE_NOW,
+        **more,
+    )
+
+
+def test_a_low_simple_request_goes_to_one_worker_without_a_planner(tmp_path: Path) -> None:
+    named = "Tidy the deploy notes in docs/deploy.md."
+    for policy_, direct, text in (
+        ("infra-inherit.yaml", True, named),
+        (None, False, named),
+        ("infra-inherit.yaml", False, "Tidy the deploy notes."),
+    ):
+        with bench(
+            tmp_path / f"{direct}-{len(text)}-{policy_}",
+            Sources(),
+            policy=policy_,
+            files={"docs/deploy.md": "# Deploy\n"},
+        ) as found:
+            request = found.request("execute-text.json", task={"text": text})
+            built = found.context(request)
+            run, who = found.run, found.identity(request)
+            got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+            asker = Asker({"claude-sonnet": proposed()})
+            made = make(run, who, built, request, got, asker)
+        assert made.plan is not None and made.blockers == ()
+        assert made.assessment is not None and made.assessment.subject.kind == "plan"
+        if direct:
+            # The project reviews from medium: a low, simple request needs no planner.
+            assert asker.asked == [] and made.plan.origin.source == "direct"
+            (only,) = made.plan.nodes
+            assert (only.id, only.role, only.write_scope) == (
+                "implement",
+                "implementer",
+                ("docs/deploy.md",),
+            )
+            assert only.routing is not None and only.routing.model == "claude-sonnet"
+            assert made.assessment.effective.risk == "low"
+        elif policy_ is None:
+            # The same request where the project reviews everything is planned and reviewed.
+            assert [model for model, _ in asker.asked] == ["claude-sonnet"]
+            assert [node.id for node in made.plan.nodes] == ["look", "change", "review"]
+        else:
+            # Naming no file, what it changes is a planner's to say.
+            assert made.rejected[0] == (
+                "router",
+                "the requirements do not name the one file they change",
+            )
+            assert [model for model, _ in asker.asked] == ["claude-sonnet"]
+            assert made.plan.origin.source == "model"
+
+
+def test_a_planner_plans_and_the_router_adds_the_review_the_policy_demands(
+    tmp_path: Path,
+) -> None:
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request("execute-text.json", task={"text": "Tidy the deploy notes."})
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(
+            run, who, built, request, claim(risk="medium"), clock=lambda: INTAKE_NOW
+        )
+        made = {}
+        first = {**CHECK, "depends_on": ["change"]}
+        taken = (
+            {"id": "review", "role": "investigator", "title": "R", "instructions": "Read."},
+            {"id": "review-2", "role": "investigator", "title": "R", "instructions": "Read."},
+        )
+        for name, answer in (
+            ("lacking", proposed()),
+            ("reviewed", proposed(extra=(CHECK,))),
+            ("taken", proposed(extra=taken)),
+        ):
+            asker = Asker({"claude-sonnet": answer})
+            made[name] = make(run, who, built, request, got, asker)
+        # The same plan, its reviewer listed first.
+        nodes = json.loads(proposed())["nodes"]
+        flipped = json.dumps({**PROPOSAL, "nodes": [first, *nodes]})
+        made["flipped"] = make(run, who, built, request, got, Asker({"claude-sonnet": flipped}))
+    question = asker.asked[0][1]
+    assert question.input.role == "planner" and question.input.answer == "PlanProposal"
+    assert question.instructions == prompts.INSTRUCTIONS["planner"]
+    plan = made["lacking"].plan
+    assert plan is not None and plan.origin.model == "claude-sonnet"
+    by_id = {node.id: node for node in plan.nodes}
+    assert list(by_id) == ["look", "change", "review"]
+    review = by_id["review"]
+    assert review.depends_on == ("change",) and review.routing is not None
+    assert review.routing.reason.startswith("added by the router")
+    assert review.routing.manufacturer != by_id["change"].routing.manufacturer  # type: ignore[union-attr]
+    assert review.instructions == planning.REVIEW_INSTRUCTIONS
+    # A review the planner already put after every writer is not doubled, and asks it all.
+    kept = made["reviewed"].plan
+    assert kept is not None and [node.id for node in kept.nodes] == ["look", "change", "check"]
+    check = kept.nodes[2]
+    assert check.instructions.startswith(planning.REVIEW_INSTRUCTIONS)
+    assert check.instructions.endswith("Do check.")
+    # Routed in the order of the dependencies, however the plan lists them.
+    flipped_plan = made["flipped"].plan
+    assert flipped_plan is not None
+    routed = {n.id: n.routing.model for n in flipped_plan.nodes if n.routing}
+    assert routed == {n.id: n.routing.model for n in kept.nodes if n.routing}
+    # The router's review takes an ID no node of the plan has.
+    taken_plan = made["taken"].plan
+    assert taken_plan is not None and taken_plan.nodes[-1].id == "review-3"
+
+
+def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request("execute-text.json", task={"text": "Tidy the deploy notes."})
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(
+            run, who, built, request, claim(risk="medium"), clock=lambda: INTAKE_NOW
+        )
+
+        def made(answers: dict[str, Any], under: RunConfiguration = run, **more: Any) -> Any:
+            asker = Asker(answers)
+            return make(under, who, built, request, more.pop("got", got), asker, **more), asker
+
+        beyond, _ = made({"claude-sonnet": proposed({"capabilities": ["deploy"]})})
+        unrouted, _ = made({"claude-sonnet": proposed({"capabilities": ["monitoring-read"]})})
+        circle, _ = made({"claude-sonnet": proposed({"depends_on": ["change"]})})
+        alone, lone = made({"claude-sonnet": "no plan, sorry"})
+        small, tiny = made({"claude-sonnet": proposed()}, tokens=planning.Tokens(1, 1))
+        two = planners(run)
+        second, both = made(
+            {"claude-sonnet": "no", "gpt-codex": proposed()}, two, refresh=lambda: two
+        )
+        once, one = made(
+            {"claude-sonnet": "no", "gpt-codex": proposed()}, two, refresh=lambda: two, tries=1
+        )
+        # Withdrawn while the first was asked, or no run to ask it on: nobody else is asked.
+        gone, withdrawn = made(
+            {"claude-sonnet": "no", "gpt-codex": proposed()}, two, refresh=lambda: run
+        )
+        stopped, none = made({"claude-sonnet": "no", "gpt-codex": proposed()}, two)
+        # A floor the policy has now that the request's assessment did not know.
+        floor = RiskFloorRule(
+            id="deploy-notes", min_risk=RiskLevel.HIGH, reason="x", keywords=("deploy",)
+        )
+        floored = replace(two, policy=two.policy.model_copy(update={"risk_floors": (floor,)}))
+        moved, unasked = made({"claude-sonnet": "no", "gpt-codex": proposed()}, floored)
+        later, asked_once = made(
+            {"claude-sonnet": "no", "gpt-codex": proposed()}, two, refresh=lambda: floored
+        )
+        old = got.model_copy(
+            update={"effective": got.effective.model_copy(update={"policy_version": "9/9"})}
+        )
+        stale, _ = made({"claude-sonnet": proposed()}, got=old)
+        with pytest.raises(ValueError, match="one planner, or two"):
+            made({}, tries=3)
+        with pytest.raises(ValueError, match="another run"):
+            made({}, got=got.model_copy(update={"run_id": "run_" + "e" * 32}))
+        with pytest.raises(ValueError, match="not of this request"):
+            made(
+                {},
+                got=got.model_copy(
+                    update={"subject": got.subject.model_copy(update={"kind": "plan"})}
+                ),
+            )
+        made_plan = second.plan
+        assert made_plan is not None
+        schedule_ = Schedule(second, two, who, request, built, use_mode=INTERACTIVE, tokens=TOKENS)
+        assert schedule_.risk == second.assessment.effective.risk  # type: ignore[union-attr]
+    assert beyond.plan is None and "['deploy']" in beyond.rejected[0][1]
+    # Allowed, but no model has it: a plan whose node says why nobody can take it, at no price.
+    assert unrouted.plan is not None and [b.code for b in unrouted.blockers] == [
+        "no_eligible_model"
+    ]
+    assert "node 'look'" in unrouted.blockers[0].message
+    assert unrouted.plan.estimate.basis == "unknown"
+    assert unrouted.plan.nodes[0].estimate is not None
+    assert unrouted.plan.nodes[0].estimate.basis == "unknown"
+    assert circle.plan is None and circle.rejected
+    assert [b.code for b in beyond.blockers] == ["no_eligible_model"]
+    # Only claude-sonnet plans in this registry: nobody else is asked.
+    assert alone.plan is None and [m for m, _ in lone.asked] == ["claude-sonnet"]
+    assert alone.rejected == (("claude-sonnet", "no plan in the contract"),)
+    # A question larger than the dispatch may read is not asked.
+    assert small.plan is None and tiny.asked == []
+    assert [m for m, _ in both.asked] == ["claude-sonnet", "gpt-codex"]
+    assert both.replaced == [None, "claude-sonnet"]
+    assert second.plan is not None and second.plan.origin.model == "gpt-codex"
+    assert once.plan is None and [m for m, _ in one.asked] == ["claude-sonnet"]
+    for nobody, asker in ((gone, withdrawn), (stopped, none)):
+        assert nobody.plan is None and [m for m, _ in asker.asked] == ["claude-sonnet"]
+    # An assessment that no longer stands is assessed again before anything is planned.
+    for no in (moved, stale, later):
+        assert no.plan is None and [b.code for b in no.blockers] == ["stale_evidence"]
+    assert unasked.asked == [] and [m for m, _ in asked_once.asked] == ["claude-sonnet"]
+
+
+def test_a_direct_plan_writes_only_the_one_file_the_request_names(tmp_path: Path) -> None:
+    files = {"README.md": "# Readme\n", "Makefile": "all:\n", "docs/old.md": "# Old\n"}
+    cases = (
+        ("Update the README for version 2.4.", None),
+        ("Update README using docs/old.md as a reference.", None),
+        ("Update README.md and docs/old.md.", None),
+        ("Update the Makefile.", ("Makefile",)),
+        ("Fix the typo in docs/old.md.", ("docs/old.md",)),
+    )
+    for number, (text, scope) in enumerate(cases):
+        with bench(
+            tmp_path / str(number), Sources(), policy="infra-inherit.yaml", files=files
+        ) as found:
+            request = found.request("execute-text.json", task={"text": text})
+            built = found.context(request)
+            run, who = found.run, found.identity(request)
+            got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+            asker = Asker({"claude-sonnet": proposed()})
+            made = make(run, who, built, request, got, asker)
+        assert made.plan is not None, text
+        if scope is None:
+            assert made.rejected[0] == (
+                "router",
+                "the requirements do not name the one file they change",
+            ), text
+            assert made.plan.origin.source == "model", text
+        else:
+            assert made.plan.origin.source == "direct" and asker.asked == [], text
+            assert made.plan.nodes[0].write_scope == scope, text
+
+
+def test_a_review_of_a_writer_is_asked_in_full_also_before_the_policy_demands_it(
+    tmp_path: Path,
+) -> None:
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request("execute-text.json", task={"text": "Tidy the deploy notes."})
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        made = make(
+            run, who, built, request, got, Asker({"claude-sonnet": proposed(extra=(CHECK,))})
+        )
+    assert made.plan is not None and made.assessment is not None
+    assert made.assessment.effective.risk == "low"
+    by_id = {node.id: node for node in made.plan.nodes}
+    assert set(by_id) == {"look", "change", "check"}
+    assert by_id["check"].instructions.startswith(planning.REVIEW_INSTRUCTIONS)
+    assert by_id["check"].instructions.endswith("Do check.")
+
+
+def test_a_plan_whose_reviews_no_one_maker_can_do_says_so_when_it_is_made(tmp_path: Path) -> None:
+    def changed(run: RunConfiguration, sonnet: list[str]) -> RunConfiguration:
+        document = run.snapshot.registry.model_dump(mode="json")
+        for entry in document["models"]:
+            if entry["id"] == "claude-sonnet":
+                entry["capabilities"] = sonnet
+            if entry["id"] == "kimi-coder":
+                entry["qualifications"].append({"role": "reviewer", "max_risk": "high", "tier": 1})
+        models_ = ModelRegistry.parse(document)
+        return replace(run, snapshot=replace(run.snapshot, registry=models_))
+
+    def writer(node_id: str) -> dict[str, Any]:
+        return {
+            "id": node_id,
+            "role": "integrator",
+            "title": node_id,
+            "instructions": "Merge.",
+            "write_scope": [f"docs/{node_id}.md"],
+        }
+
+    def review(node_id: str, after: list[str], needs: list[str]) -> dict[str, Any]:
+        return {
+            "id": node_id,
+            "role": "reviewer",
+            "title": node_id,
+            "instructions": "Check.",
+            "depends_on": after,
+            "capabilities": needs,
+        }
+
+    answer = json.dumps(
+        {
+            "contract_version": "1",
+            "nodes": [
+                writer("a"),
+                writer("b"),
+                review("check-a", ["a"], ["read-repo"]),
+                review("check-b", ["b"], ["monitoring-read"]),
+                review("check", ["a", "b"], []),
+            ],
+        }
+    )
+    made = {}
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request("execute-text.json", task={"text": "Merge the two notes."})
+        found_ = found.context(request)
+        # A third manufacturer's model may see the data here: it is public.
+        seen = found_.eligibility.model_copy(
+            update={
+                "eligible_models": (*found_.eligibility.eligible_models, "kimi-coder"),
+                "max_sensitivity": Sensitivity.PUBLIC,
+            }
+        )
+        built = found_.model_copy(update={"eligibility": seen})
+        who = found.identity(request)
+        got = assess.assess(
+            found.run, who, built, request, claim(risk="medium"), clock=lambda: INTAKE_NOW
+        )
+        for name, sonnet in (
+            ("split", ["monitoring-read", "edit-files"]),
+            ("one", ["read-repo", "monitoring-read", "edit-files"]),
+        ):
+            run = changed(found.run, sonnet)
+            made[name] = make(run, who, built, request, got, Asker({"claude-sonnet": answer}))
+    split = made["split"]
+    assert split.plan is not None
+    assert {blocker.code for blocker in split.blockers} == {"missing_independent_review"}
+    assert "no one manufacturer is left to do every review" in split.blockers[0].message
+    one = made["one"]
+    assert one.plan is not None and one.blockers == ()
+    routed = {node.id: node.routing.model for node in one.plan.nodes if node.routing}
+    assert routed == {
+        "a": "gpt-codex",
+        "b": "gpt-codex",
+        "check-a": "claude-sonnet",
+        "check-b": "claude-sonnet",
+        "check": "claude-sonnet",
+    }
+
+
+def test_a_direct_plan_is_not_made_of_a_reference_or_of_a_name_that_is_not_exactly_one_file(
+    tmp_path: Path,
+) -> None:
+    files = {
+        ".notes": "a\n",
+        "notes": "b\n",
+        "README.md": "# R\n",
+        "Readme.md": "# r\n",
+        "docs/old.md": "# Old\n",
+        "docs/new.md": "# New\n",
+    }
+    cases = (
+        ("Correct the date in docs/new.md. Use docs/old.md as a reference.", None),
+        ("Create a glossary using docs/old.md as a reference.", None),
+        ("Fix the typo in readme.md.", None),
+        ("Fix the typo in .notes.", (".notes",)),
+        ("Fix the typo in notes.", ("notes",)),
+        ("Add a glossary to docs/old.md.", ("docs/old.md",)),
+    )
+    for number, (text, scope) in enumerate(cases):
+        with bench(
+            tmp_path / str(number), Sources(), policy="infra-inherit.yaml", files=files
+        ) as found:
+            request = found.request("execute-text.json", task={"text": text})
+            built = found.context(request)
+            run, who = found.run, found.identity(request)
+            got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+            made = make(run, who, built, request, got, Asker({"claude-sonnet": proposed()}))
+        assert made.plan is not None, text
+        if scope is None:
+            assert made.plan.origin.source == "model", text
+        else:
+            assert made.plan.origin.source == "direct", text
+            assert made.plan.nodes[0].write_scope == scope, text
