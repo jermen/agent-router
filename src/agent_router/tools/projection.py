@@ -192,8 +192,15 @@ def _differences(one: Descriptor, other: Descriptor) -> list[str]:
     ]
 
 
+class UnreadAnswer(ProjectionError):
+    """What a client said of its MCP servers is not in a form that is read here.
+
+    Not a configuration that is refused: an answer that says nothing.
+    """
+
+
 def _unread() -> ProjectionError:
-    return ProjectionError("the client's MCP servers are not said in a form that is read here")
+    return UnreadAnswer("the client's MCP servers are not said in a form that is read here")
 
 
 #: Settings by which Codex offers its model fewer of a server's tools than the server

@@ -1,0 +1,15 @@
+{
+  "why": "Two clients of one adapter leave open which one a run is started with.",
+  "base": "laptop-with-clients.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/runtimes/-",
+      "value": {
+        "runtime_adapter": "codex",
+        "program": "/usr/local/bin/codex"
+      }
+    }
+  ],
+  "error": "a runtime adapter has one client on a machine"
+}

@@ -2,7 +2,7 @@
   "$defs": {
     "AccountBinding": {
       "additionalProperties": false,
-      "description": "A native runtime login. ``native:`` keeps the runtime's own supported auth.",
+      "description": "A native runtime login. ``native:`` keeps the runtime's own supported auth.\n\n``identity`` is the account the operator admitted. A binding without one\nis used by no dispatch: which account a client is signed in to is then\nnobody's to say.",
       "properties": {
         "credential": {
           "pattern": "^(env|file|vault|keyring|native):[A-Za-z0-9_./#@:-]{1,200}$",
@@ -20,6 +20,17 @@
           ],
           "default": null,
           "title": "Home"
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "name": {
           "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
@@ -44,6 +55,35 @@
         "credential"
       ],
       "title": "AccountBinding",
+      "type": "object"
+    },
+    "AccountIdentity": {
+      "additionalProperties": false,
+      "description": "Who a native login is signed in as, in the words its client says it.\n\nThe adapter asks the client before every dispatch on the login, and a\nsession it cannot tie to this identity gets no task (ADR 0014). The\naddress is compared as ``admits`` says. ``organization`` is the\nidentifier of the organization or workspace the login works in (Claude\nCode's ``orgId``, Codex's ChatGPT account ID); named, it has to match\nexactly too. Left out, the address is admitted in every organization or\nworkspace its account works in, as the operator chose.",
+      "properties": {
+        "email": {
+          "pattern": "^[^@\\s]{1,64}@[^@\\s]{1,189}$",
+          "title": "Email",
+          "type": "string"
+        },
+        "organization": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Organization"
+        }
+      },
+      "required": [
+        "email"
+      ],
+      "title": "AccountIdentity",
       "type": "object"
     },
     "EndpointBinding": {
@@ -231,6 +271,27 @@
       "title": "ProjectBinding",
       "type": "object"
     },
+    "RuntimeBinding": {
+      "additionalProperties": false,
+      "description": "Where a runtime adapter's client is on this machine.\n\nThe program is named by its whole path and never looked up on a ``PATH``:\nthe client a run is started with is the one the operator checked\n(``agent-router runtime check``), not whatever a variable finds first.",
+      "properties": {
+        "program": {
+          "title": "Program",
+          "type": "string"
+        },
+        "runtime_adapter": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Runtime Adapter",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime_adapter",
+        "program"
+      ],
+      "title": "RuntimeBinding",
+      "type": "object"
+    },
     "WorkspaceBinding": {
       "additionalProperties": false,
       "properties": {
@@ -292,6 +353,14 @@
         "$ref": "#/$defs/ProjectBinding"
       },
       "title": "Projects",
+      "type": "array"
+    },
+    "runtimes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RuntimeBinding"
+      },
+      "title": "Runtimes",
       "type": "array"
     },
     "state_dir": {

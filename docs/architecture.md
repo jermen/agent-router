@@ -300,9 +300,9 @@ sequenceDiagram
 | --- | --- |
 | Contracts, fixtures, lifecycle and gate reference | `agent_router.contracts` (TCD-62) |
 | Registry, eligibility, policy loading | TCD-63 |
-| Native runtime adapters | TCD-64 |
+| Native runtime adapters: Claude Code and Codex started for one dispatch, the supervisor that ends a run's processes, readiness | `agent_router.runtime` (TCD-64, [runtime.md](runtime.md), ADR 0014); the run that dispatches is TCD-69 |
 | Kimi and compatible API adapter | TCD-65 |
-| Tool rules, endpoints, the broker and its log, per-run MCP configuration, GridCTL fragments and checks | `agent_router.tools` (TCD-66, [tools.md](tools.md)); a child is started with the configuration in TCD-64, the broker runs in the supervisor of TCD-69 |
+| Tool rules, endpoints, the broker and its log, per-run MCP configuration, GridCTL fragments and checks | `agent_router.tools` (TCD-66, [tools.md](tools.md)); a child is started with the configuration by `agent_router.runtime` (TCD-64), the broker runs in the supervisor of TCD-69 |
 | Context assembly, classification | TCD-67 |
 | Routing, planning, escalation | TCD-68 |
 | Worktrees, integration, persistent ledger | TCD-69 |

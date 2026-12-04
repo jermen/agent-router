@@ -1,0 +1,12 @@
+{
+  "why": "A login is admitted by the address it is signed in as: a name alone matches nobody's answer.",
+  "base": "laptop-with-clients.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/accounts/0/identity/email",
+      "value": "bob"
+    }
+  ],
+  "error": "String should match pattern"
+}

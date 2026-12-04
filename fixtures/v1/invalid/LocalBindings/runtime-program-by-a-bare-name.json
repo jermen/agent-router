@@ -1,0 +1,12 @@
+{
+  "why": "A client found on a PATH is whichever comes first there, not the one that was checked.",
+  "base": "laptop-with-clients.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/runtimes/1/program",
+      "value": "codex"
+    }
+  ],
+  "error": "a runtime names its program by its whole path"
+}

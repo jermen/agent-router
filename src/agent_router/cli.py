@@ -161,6 +161,65 @@ def _config_check(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def _runtime_check(args: argparse.Namespace) -> int:
+    """Ask each model's client on this machine whether a run of it could start now."""
+    import tempfile
+
+    from .runtime import dispatch
+
+    store = _open(args)
+    if store is None:
+        return 1
+    snapshot = store.current
+    unusable = snapshot.unusable()
+    named = set(args.model or ())
+    unknown = named - {entry.id for entry in snapshot.registry.models}
+    if unknown:
+        print(f"the registry has no model {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    checked = ready = 0
+    for entry in snapshot.registry.models:
+        if named and entry.id not in named:
+            continue
+        where = f"  {entry.id:<24} {entry.runtime_adapter:<18}"
+        if not entry.enabled:
+            print(f"{where} disabled")
+            continue
+        if entry.id in unusable:
+            print(f"{where} not usable here ({unusable[entry.id]})")
+            continue
+        make = dispatch.ADAPTERS.get(entry.runtime_adapter)
+        if make is None:
+            print(f"{where} not checked: this adapter starts no client")
+            continue
+        checked += 1
+        key = None
+        if entry.auth.mode == "api_key":
+            # Resolved as a run would resolve it, and not given to the client: the
+            # questions of a check ask no model.
+            try:
+                key = resolve_credential(entry.auth.credential)
+            except CredentialError as refused:
+                print(f"{where} not ready")
+                print(f"FAIL {entry.id}: {refused}", file=sys.stderr)
+                continue
+        found = dispatch.seat(entry, snapshot.bindings, key)
+        if isinstance(found, str):
+            print(f"{where} not ready")
+            print(f"FAIL {entry.id}: {found}", file=sys.stderr)
+            continue
+        with tempfile.TemporaryDirectory(prefix="agent-router-check-") as scratch:
+            answer = make().ready(found, Path(scratch) / "check")
+        print(f"{where} {answer.version or '-':<12} {'ready' if answer.ready else 'not ready'}")
+        for problem in answer.problems:
+            print(f"FAIL {entry.id}: {problem}", file=sys.stderr)
+        for note in answer.notes:
+            print(f"     {entry.id}: {note}")
+        ready += answer.ready
+    print(f"{ready} of {checked} model(s) ready to run here")
+    return 0 if ready == checked else 1
+
+
 def _pinned(args: argparse.Namespace, mode: Mode | None) -> RunConfiguration | int:
     """What a run of a project would be pinned to here. An exit code when it would be refused.
 
@@ -1321,6 +1380,15 @@ def build_parser() -> argparse.ArgumentParser:
     listed = asking("list", "the tools a profile is given now")
     listed.add_argument("--profile", required=True, choices=_PROFILES)
     listed.set_defaults(run=_tools_list)
+
+    runtime = commands.add_parser("runtime", help="the vendor clients the router runs")
+    actions = runtime.add_subparsers(dest="action", required=True)
+    checked = actions.add_parser(
+        "check", help="ask each model's client whether a run of it could start here"
+    )
+    checked.add_argument("--dir", help=directory)
+    checked.add_argument("--model", action="append", help="check this model only (repeatable)")
+    checked.set_defaults(run=_runtime_check)
 
     gateways = commands.add_parser("gateway", help="the router beside a GridCTL gateway")
     actions = gateways.add_subparsers(dest="action", required=True)

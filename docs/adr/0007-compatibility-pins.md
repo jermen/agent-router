@@ -10,8 +10,8 @@ ships with and updates this table.
 | --- | --- | --- |
 | GridCTL | `v1.0.0-rc.3-9-gc1af8634` | `gridctl version`; `docs/config-schema.md` at commit `c1af8634` |
 | ai-rulez | `5.15.0` | `ai-rulez --version`; configuration, includes and user-scope reference pages; since TCD-70 a development dependency that `tests/test_bundle.py` runs |
-| Claude Code | `2.1.334` | `claude --version`, `claude --help` |
-| Codex CLI | `0.172.0` | `codex --version`, `codex exec --help` |
+| Claude Code | `2.1.334` (client bundle, TCD-70); `2.1.336` (runtime adapter, TCD-64) | `claude --version`, `claude --help`; the adapter's flags, events and errors with the installed client against a stand-in for its API (ADR 0014) |
+| Codex CLI | `0.172.0` (client bundle, TCD-70); `0.173.0` (runtime adapter, TCD-64) | `codex --version`, `codex exec --help`; the adapter's flags, sandbox, events and errors the same way (ADR 0014) |
 | MCP Python SDK | `mcp` `2.3.0`, pinned exactly | The front end is written against the SDK's low-level server; `tests/test_server.py` |
 | Python | 3.12 or newer | CI image |
 
@@ -135,7 +135,12 @@ that stood here.)
    `UserPromptSubmit`, proven against each client's documented event; the live
    sessions are still to be observed ([clients.md](../clients.md), "Limits").
 4. Flags are verified per installed version before use (TCD-64); a missing or changed
-   flag fails readiness, it is not guessed around.
+   flag fails readiness, it is not guessed around. Done in ADR 0014: readiness looks
+   for every option a run is started with in the client's own help, and
+   `agent-router runtime check` asks it of every model the machine can run.
+5. Codex runs a model's commands in bubblewrap and in nothing else on Linux, and a
+   sandbox that cannot start fails no run (ADR 0014). A Codex model is therefore
+   used only where the sandbox probe passes for the router's user.
 
 ## Auth and use modes
 

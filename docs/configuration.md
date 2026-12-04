@@ -203,7 +203,8 @@ ends at is opened once, and that is what is judged and read.
 be resolved by design. `agent-router config check --readiness` reports what the
 machine lacks: a reference that does not resolve, a login's home that is missing
 or somebody else's. Whether the vendor's client is signed in there is the
-adapter's question (TCD-64).
+adapter's question: `agent-router runtime check` asks it
+([runtime.md](runtime.md)).
 
 ### Commands
 
@@ -216,6 +217,13 @@ agent-router config project PROJECT [--workspace PATH] [--mode plan|execute] \
 `check` loads the directory as the router would and records nothing. `project`
 shows what a run in a workspace would be pinned to: the commit, the versions, the
 effective policy and who may receive data of the given sensitivity.
+
+```sh
+agent-router runtime check [--dir DIR] [--model ID ...]
+```
+
+asks the client of each model the machine can use whether a run of it could
+start now, without asking a model ([runtime.md](runtime.md)).
 
 ```sh
 agent-router client status|install|remove|bundle|overhead
@@ -318,7 +326,8 @@ above.
 | `identities` | Maps a presented credential, or the local process, to a principal and tenant | One credential, one principal |
 | `projects[].workspaces` | Canonical absolute path of each repository of a project | The repository that really contains a request's working directory, links resolved, must be one of them |
 | `endpoints` | MCP servers the router and its child runtimes may reach: stdio command (its program by its whole path, with `cwd` for the directory it is started in, `/` when none is named) or HTTP URL, and the tool profiles that get each one (`router`, `planner`, `reviewer`, `worker`) | One credential per endpoint, never an identity credential; behind GridCTL one gateway instance per tool surface (ADR 0007) |
-| `accounts` | Native runtime logins (`native:<name>`) and their home | The login stays inside the runtime. A subscription model of the registry is eligible only where its account is bound here for the same runtime and tenant |
+| `accounts` | Native runtime logins (`native:<name>`), their home, and the account the home is signed in to (`identity`: an address, optionally an organization or workspace) | The login stays inside the runtime. A subscription model of the registry is eligible only where its account is bound here for the same runtime and tenant; a binding without `identity` is used by no dispatch, since the client is asked whom it is signed in as before each one ([runtime.md](runtime.md)) |
+| `runtimes` | The program of each runtime adapter's client, by its whole path | One per adapter, never looked up on a `PATH`; an adapter without one runs nothing here ([runtime.md](runtime.md)) |
 | `state_dir` | Ledger database and artifacts | Private to the principal |
 
 Secrets never appear in any of these documents. A credential is a reference:

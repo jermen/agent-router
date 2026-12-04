@@ -367,6 +367,10 @@ def _ungranted_project(bindings: dict[str, Any]) -> None:
     bindings["projects"][0]["project"] = "payroll"
 
 
+def _client_of_no_adapter(bindings: dict[str, Any]) -> None:
+    bindings["runtimes"] = [{"runtime_adapter": "aider", "program": "/usr/local/bin/aider"}]
+
+
 @pytest.mark.parametrize(
     ("change", "where", "message"),
     [
@@ -374,6 +378,7 @@ def _ungranted_project(bindings: dict[str, Any]) -> None:
         (_foreign_account, "accounts/0/tenant", "another tenant than the policy's"),
         (_two_people, "accounts", "a native login belongs to one person"),
         (_ungranted_project, "projects/0/project", "granted to nobody on this machine"),
+        (_client_of_no_adapter, "runtimes/0/runtime_adapter", "the router does not have"),
     ],
 )
 def test_bindings_that_do_not_fit_the_policy_are_refused(

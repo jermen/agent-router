@@ -4883,7 +4883,7 @@ def test_every_behaviour_of_the_router_around_a_model_has_a_test_or_a_ticket() -
     owed = regressions.owed(found)
     assert owed and all(ticket.startswith("TCD-") and lacking for _, ticket, lacking in owed)
     # An entry says what its tests and fixtures hold. What the behaviour needs beyond
-    # that is owed, and said to be: a session of a native client, a started adapter, a
+    # that is owed, and said to be: a session of a native client, a running supervisor, a
     # reconnecting client, the evaluation in two projects.
     assert {name for name, _, _ in owed} >= {
         "activation-ordinary-prompt",
@@ -4892,7 +4892,9 @@ def test_every_behaviour_of_the_router_around_a_model_has_a_test_or_a_ticket() -
         "two-projects-two-bindings",
     }
     by = {one.id: one for one in found.behaviours}
-    assert (by["provider-disclosure"].tests, by["provider-disclosure"].fixtures) == ((), ())
+    assert by["provider-disclosure"].tests == (
+        "tests/test_runtime.py::test_a_task_reaches_no_client_whose_model_may_not_have_it",
+    )
     journey = "fixtures/v1/journeys/execute-blocked-foreign-inputs.yaml"
     assert [one.id for one in found.behaviours if journey in one.fixtures] == ["registry-identity"]
     # Every test it names is one a test runner can be handed.

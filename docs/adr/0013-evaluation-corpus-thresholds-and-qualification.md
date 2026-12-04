@@ -863,7 +863,7 @@ beyond it is said to be lacking, with the ticket that owes it:
 | An ordinary prompt is not routed | The command parser and the Claude Code hook return without starting a run (two tests) | A session of each native client in which a prompt is seen to go past the router (TCD-75) |
 | A run admitted for planning executes nothing | The project and the pin refuse it at submission (two tests); the recorded `plan-only` journey and `plan-to-execute-escalation` scenario | A test with a running supervisor (TCD-69) |
 | A run sees its own project and no other | Another project's configuration is refused (a test); in the `cross-run-access` scenario the status, the result and the cancellation of a run are denied to another principal, and a submission that names a project its principal may not use is refused | A test with a running supervisor in which one principal who may use two projects is given, in each, that project's records and no other's (TCD-69) |
-| A task's text goes only to a provider that may receive it | Nothing yet | A test with a started adapter (TCD-64) |
+| A task's text goes only to a provider that may receive it | A dispatch asks the eligibility rules before its adapter starts anything, and a refused task's text reaches no client and no file (a test, ADR 0014) | A test with a running supervisor in which every dispatch of a run goes that way (TCD-69) |
 | A gate asked with another registry than the run pinned refuses to decide | The `execute-blocked-foreign-inputs` journey | |
 | A tool call is decided the same way through a gateway and directly | A test in which both ends are fixtures | |
 | The same request submitted twice is one run | A test of the same key after a lost answer; a scenario | |
