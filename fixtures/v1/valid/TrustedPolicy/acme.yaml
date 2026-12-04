@@ -10,6 +10,8 @@ grants:
   - OPS
   openviking_roots:
   - viking://resources/acme/
+  # What OPS and these documents hold, in the operator's word.
+  source_sensitivity: internal
 allowed_modes:
 - plan
 - execute

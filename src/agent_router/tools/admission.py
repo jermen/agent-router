@@ -161,6 +161,10 @@ class Admission:
         self._secret = secret
         self._key = random.token_bytes(32)
 
+    def bound(self, profile: ToolProfile) -> tuple[str, ...]:
+        """The names of the endpoints bound for a profile now. No credential is read."""
+        return tuple(one.name for one in self._endpoints() if profile in one.profiles)
+
     def look(self, terms: Terms | None = None) -> Seen:
         """What is bound now, and every endpoint's credential, each read once.
 

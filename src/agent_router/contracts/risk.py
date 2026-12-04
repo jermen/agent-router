@@ -91,6 +91,10 @@ class RiskAssessment(VersionedContract):
     run_id: RunId
     subject: RiskSubject
     claim: ModelRiskClaim | None = None
+    #: What the claim was given about, when that is another subject than this
+    #: assessment's: a reassessment that asked no model keeps the claim it had,
+    #: and says what it was a claim about.
+    claim_subject: RiskSubject | None = None
     floors: tuple[PolicyFloor, ...] = ()
     effective: EffectiveRisk
     assessed_at: Timestamp
@@ -103,6 +107,14 @@ class RiskAssessment(VersionedContract):
             raise ValueError(
                 "a floor of a later version is of the version that restricts the policy"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _claim_of_its_subject(self) -> Self:
+        if self.claim_subject is not None and (
+            self.claim is None or self.claim_subject == self.subject
+        ):
+            raise ValueError("a claim names another subject only when it is not of this one")
         return self
 
     @model_validator(mode="after")

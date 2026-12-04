@@ -521,3 +521,54 @@ def test_a_login_lost_on_the_way_is_judged_where_it_was_lost(
     assert harness.check_journey(root, manifest) == [
         "bindings: the principal is bound on this machine when the run ended"
     ]
+
+
+def test_a_journey_shows_the_request_as_it_was_made_safe(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """Words that held a credential are shown redacted, and named by the words they were."""
+    import shutil
+
+    from agent_router.contracts.base import text_digest
+    from agent_router.contracts.redaction import redact, tokens
+
+    root = tmp_path_factory.mktemp("journey")
+    shutil.copytree(ROOT / "fixtures", root / "fixtures")
+    valid = root / "fixtures/v1/valid"
+    words = "Move the staging load balancer first; password: hunter22"
+    path = valid / "TaskRequest/plan-jira.json"
+    request = json.loads(path.read_text())
+    before = TaskRequest.parse(request).fingerprint()
+    request["task"]["text"] = words
+    path.write_text(json.dumps(request))
+    after = TaskRequest.parse(request).fingerprint()
+    for one in valid.rglob("*.json"):
+        if before in one.read_text():
+            one.write_text(one.read_text().replace(before, after))
+    path = valid / "TaskContext/jira-only.json"
+    context = json.loads(path.read_text())
+    shown = redact(words)[0]
+    item = {
+        **context["items"][0],
+        "id": "request",
+        "source": {"kind": "user", "uri": "request:text", "revision": text_digest(words)},
+        "digest": text_digest(shown),
+        "tokens": tokens(shown),
+        "redactions": 1,
+        "text": shown,
+    }
+    context["items"].insert(0, item)
+    context["tokens_used"] += item["tokens"]
+    path.write_text(json.dumps(context))
+    manifest = JOURNEYS["plan-only"]
+    assert "hunter22" not in shown and harness.check_journey(root, manifest) == []
+    # Other words under the same name are not what these words were made into.
+    other = "Move the staging load balancer first."
+    context["items"][0] = {**item, "text": other, "digest": text_digest(other)}
+    path.write_text(json.dumps(context))
+    assert "context: request text item" in harness.check_journey(root, manifest)
+    # An older context names no words: it shows them as they are, or the gate could not
+    # be given them (``TaskContext.requirements`` would ask for the words as written).
+    context["items"][0] = {**item, "source": {"kind": "user", "uri": "request:text"}}
+    path.write_text(json.dumps(context))
+    assert "context: request text item" in harness.check_journey(root, manifest)

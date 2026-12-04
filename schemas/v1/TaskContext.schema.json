@@ -207,6 +207,7 @@
     },
     "OmittedItem": {
       "additionalProperties": false,
+      "description": "A source that is not in the context, and why.\n\n``truncated``: the answer was cut short or holds only part of what it\nsays there is (a page of comments). ``read_limit``: past the number of\nreads a context may make.",
       "properties": {
         "reason": {
           "enum": [
@@ -215,7 +216,9 @@
             "ineligible_data",
             "stale",
             "unavailable",
-            "duplicate"
+            "duplicate",
+            "truncated",
+            "read_limit"
           ],
           "title": "Reason",
           "type": "string"
