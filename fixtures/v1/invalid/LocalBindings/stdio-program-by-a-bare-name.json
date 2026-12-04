@@ -1,0 +1,12 @@
+{
+  "why": "The router and a client look a bare name up in different places.",
+  "base": "laptop-direct-servers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/endpoints/0/command/0",
+      "value": "ov"
+    }
+  ],
+  "error": "names its program by its whole path"
+}

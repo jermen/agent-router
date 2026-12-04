@@ -54,6 +54,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from .. import serving
+
 #: The name of the entry in every client. A project has at most one.
 ENTRY = "agent-router"
 #: The program the activation hook runs. Looked for in a client's hook settings.
@@ -140,11 +142,21 @@ def entry(*, config_dir: str | None = None, submit: bool = False) -> dict[str, A
     return {"command": "agent-router", "args": arguments}
 
 
-def directory(found: dict[str, Any]) -> str | None:
-    """The installation an entry names (``--dir``), or ``None`` for the default one."""
+def _served(found: dict[str, Any]) -> tuple[serving.Served | None, list[str]]:
+    """An entry's command line as the front end itself reads it, and its arguments as words."""
     words = found.get("args")
     words = [word for word in words if isinstance(word, str)] if isinstance(words, list) else []
-    return _option(words, "--dir")
+    program = found.get("command")
+    return (serving.read([program, *words]) if isinstance(program, str) else None), words
+
+
+def directory(found: dict[str, Any]) -> str | None:
+    """The installation an entry names (``--dir``), or ``None`` for the default one."""
+    served, words = _served(found)
+    if served is not None:
+        return served.config_dir
+    # Through another program, by its words. A start the front end refuses names nothing.
+    return None if misstarted(found) is not None else _option(words, "--dir")
 
 
 def _plain(found: dict[str, Any]) -> dict[str, Any]:
@@ -431,6 +443,36 @@ def unusable(found: dict[str, Any], client: str) -> str | None:
     return _unusable_for_claude_code(found)
 
 
+def misstarted(found: dict[str, Any]) -> str | None:
+    """Why the router's front end serves nothing when it is started as an entry says.
+
+    For an entry that runs the router's program itself with a command line
+    that serves nothing: ``agent-router mcp serve`` with an option the front
+    end does not have or one cut short, or the program with anything else
+    than ``mcp serve`` (a word of it cut short, ``--help`` before it, another
+    command). Its client takes the entry and starts the program, and the
+    program ends: the entry offers nothing, the tool that starts tasks
+    included, and names no installation. An entry that reaches the front end
+    through another program is not judged here: what that program hands on is
+    its own.
+    """
+    served, words = _served(found)
+    program = found.get("command")
+    if served is not None or not isinstance(program, str):
+        return None
+    if serving.starts([program, *words]):
+        return (
+            f"the router's front end refuses this command line ({serving.PROGRAM} takes its "
+            "options by their whole names): started this way it serves nothing"
+        )
+    if serving.direct([program, *words]):
+        return (
+            f"this command line does not start the router's front end (that is "
+            f"'{serving.PROGRAM} {' '.join(serving.WORDS)}'): started this way it serves nothing"
+        )
+    return None
+
+
 def remote(found: dict[str, Any], client: str) -> bool:
     """Whether an entry is a server at an address, which its client connects to and does not start.
 
@@ -554,9 +596,18 @@ def as_read(
 
 
 def offers_submit(found: dict[str, Any]) -> bool:
-    """Whether an entry starts the front end with the tool that hands a task over."""
-    words = found.get("args")
-    return isinstance(words, list) and "--submit" in words
+    """Whether an entry starts the front end with the tool that hands a task over.
+
+    By the front end's own reading of the command line (``serving``). One
+    the front end refuses offers nothing (``misstarted``). An entry that
+    reaches the front end through another program is read by its words: what
+    that program hands on is not known, and a word that is there is taken
+    for meant.
+    """
+    served, words = _served(found)
+    if served is not None:
+        return served.submit
+    return misstarted(found) is None and serving.SUBMIT in words
 
 
 # --- where a client keeps its own files ----------------------------------------------------

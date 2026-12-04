@@ -1,0 +1,12 @@
+{
+  "why": "An outcome is one of the known ones.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/outcome",
+      "value": "allowed"
+    }
+  ],
+  "error": "outcome"
+}

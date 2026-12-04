@@ -1,0 +1,12 @@
+{
+  "why": "Over HTTP a credential is a bearer token, not a variable.",
+  "base": "laptop-direct-servers.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/endpoints/1/credential_env",
+      "value": "ZABBIX_TOKEN"
+    }
+  ],
+  "error": "and no other endpoint does"
+}

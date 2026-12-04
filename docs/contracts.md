@@ -63,10 +63,11 @@ Three levels of checking, each stronger than the one before:
 | `Candidate` | Router | Authoritative record, no decision | What the gate is asked about: an execute run's patch with its risk, plan, dispatches, evidence, reviews and contributors |
 | `TaskResult` | Router | Authoritative | Plan, or patch with the same records as a candidate plus the gate decision for that run and revision with the evidence it rests on, blockers, external actions and cost; the error of a failed run; `deployed: false` |
 | `ProjectConfig`, `ProjectPolicy` | Repository | Narrowing only | Repositories, checks, context sources; policy that narrows the ceiling |
-| `TrustedPolicy` | Operator | Authoritative | Permission ceiling for a tenant: grants with their context sources, manufacturers, providers, capabilities, budgets, floors |
-| `LocalBindings` | Machine operator | Authoritative, local | Identities, workspaces, endpoints per tool profile, accounts, state directory |
+| `TrustedPolicy` | Operator | Authoritative | Permission ceiling for a tenant: grants with their context sources, manufacturers, providers, capabilities, budgets, floors; the rules that classify MCP tools (`tools`, ADR 0012) |
+| `LocalBindings` | Machine operator | Authoritative, local | Identities, workspaces, endpoints per tool profile (a gateway, or one server named by `server`), accounts, state directory |
 | `ModelRegistry` | Operator | Authoritative | Models with manufacturer, provider, runtime, auth, use modes, qualification, cost, quota, fallback edges |
 | `SubmitResponse`, `RunRef`, `RunStatus`, `CancelRequest`, `CancelResponse`, `RouterError` | Router / client | | Payloads of the four task tools |
+| `ToolCallRecord` | Router | Authoritative record | One line of the tool log: a step of a call the router made or refused (`dispatched` before a call leaves, then what came of it, with one `call_id`), with who asked, the tool and its effect when a rule classifies it, the outcome, digests, sizes and counts of arguments and result, and nothing that was said in either or that a caller wrote (ADR 0012) |
 | `UsageEvent` | Router | Authoritative record | One line of the usage log: a step of a run's spending account, a dispatch's place, launch and settlement, a later charge or write-off, a run's end, a client's context overhead. Identifiers, enumerations and numbers only: no field can hold text, and every place that takes a chosen name has a known origin (ADR 0010) |
 
 ## Task interface

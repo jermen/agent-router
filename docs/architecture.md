@@ -302,7 +302,7 @@ sequenceDiagram
 | Registry, eligibility, policy loading | TCD-63 |
 | Native runtime adapters | TCD-64 |
 | Kimi and compatible API adapter | TCD-65 |
-| MCP profiles, GridCTL stacks per tool surface | TCD-66 |
+| Tool rules, endpoints, the broker and its log, per-run MCP configuration, GridCTL fragments and checks | `agent_router.tools` (TCD-66, [tools.md](tools.md)); a child is started with the configuration in TCD-64, the broker runs in the supervisor of TCD-69 |
 | Context assembly, classification | TCD-67 |
 | Routing, planning, escalation | TCD-68 |
 | Worktrees, integration, persistent ledger | TCD-69 |

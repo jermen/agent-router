@@ -1,0 +1,12 @@
+{
+  "why": "A call's id is the router's, made at random.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/call_id",
+      "value": "call-1"
+    }
+  ],
+  "error": "call_id"
+}

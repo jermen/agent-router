@@ -1,0 +1,12 @@
+{
+  "why": "A rule lists a tool once.",
+  "base": "acme-with-tools.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/tools/0/tools/-",
+      "value": "host_get"
+    }
+  ],
+  "error": "lists a tool twice"
+}

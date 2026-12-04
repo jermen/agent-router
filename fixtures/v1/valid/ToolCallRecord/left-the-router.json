@@ -1,0 +1,15 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:02:10Z",
+  "call_id": "call_00000000000000000000000000000001",
+  "run_id": "run_000000000000000000000000000000a1",
+  "profile": "router",
+  "tool": "zabbix__problem_get",
+  "tool_digest": "sha256:19586f9a204bbfa2f0e81f4434c5f9079f017edb1938148e930bf00451d3af4a",
+  "outcome": "dispatched",
+  "policy_version": "3/1",
+  "arguments_digest": "sha256:a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+  "endpoint": "context",
+  "effect": "read",
+  "argument_count": 2
+}

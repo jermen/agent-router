@@ -1,0 +1,15 @@
+{
+  "why": "A scope bounds what a tool reads.",
+  "base": "acme-with-tools.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/tools/5/scope",
+      "value": {
+        "kind": "jira",
+        "argument": "issueIdOrKey"
+      }
+    }
+  ],
+  "error": "a tool that writes has none"
+}

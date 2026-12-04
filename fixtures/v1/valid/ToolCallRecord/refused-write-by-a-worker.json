@@ -1,0 +1,15 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:02:10Z",
+  "call_id": "call_00000000000000000000000000000005",
+  "run_id": "run_000000000000000000000000000000a1",
+  "profile": "worker",
+  "tool": "repo__write_file",
+  "tool_digest": "sha256:25dd5dcedff175679c781f560d833b60b57d174a472b2033dd3fe99c8be8f458",
+  "outcome": "not_granted",
+  "policy_version": "3/1",
+  "arguments_digest": "sha256:a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+  "agent_run_id": "arun_00000000000000000000000000000004",
+  "effect": "write_workspace",
+  "argument_count": 2
+}

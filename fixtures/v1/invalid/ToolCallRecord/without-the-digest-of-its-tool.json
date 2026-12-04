@@ -1,0 +1,11 @@
+{
+  "why": "The name a caller gave is kept by its digest, classified or not.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/tool_digest"
+    }
+  ],
+  "error": "tool_digest"
+}

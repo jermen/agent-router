@@ -1,0 +1,19 @@
+{
+  "why": "A record counts the arguments of a call. It never holds them.",
+  "base": "read-by-the-router.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/arguments",
+      "value": {
+        "hostids": [
+          "10084"
+        ]
+      }
+    }
+  ],
+  "error": [
+    "arguments",
+    "Extra inputs are not permitted"
+  ]
+}

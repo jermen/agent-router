@@ -1,0 +1,19 @@
+{
+  "why": "A tool is one thing: one capability, one effect.",
+  "base": "acme-with-tools.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/tools/-",
+      "value": {
+        "capability": "edit-files",
+        "server": "repo",
+        "tools": [
+          "read_file"
+        ],
+        "effect": "write_workspace"
+      }
+    }
+  ],
+  "error": "is classified twice"
+}

@@ -40,6 +40,7 @@ from .base import (
     unique,
 )
 from .identity import MAX_LINEAGE_DEPTH
+from .tools import RESERVED_SERVER, Effect, ServerName, ToolRule, classified_once
 
 GitRemote = Annotated[
     str,
@@ -234,6 +235,9 @@ class TrustedPolicy(VersionedContract):
     #: Per tool profile, the part of ``allowed_capabilities`` its child runtimes
     #: may be given. A profile that is not listed may be given all of them.
     profiles: tuple[ProfileCapabilities, ...] = ()
+    #: Which tools of which MCP server realize a capability, and what a call to
+    #: one does. A tool no rule names is given to nobody (``contracts.tools``).
+    tools: tuple[ToolRule, ...] = ()
     max_sensitivity: Sensitivity
     budget: Budget
     limits: DelegationLimits
@@ -251,6 +255,14 @@ class TrustedPolicy(VersionedContract):
                 raise ValueError(
                     f"profile '{entry.profile}' has a capability outside allowed_capabilities"
                 )
+        for rule in self.tools:
+            if rule.capability not in self.allowed_capabilities:
+                raise ValueError(
+                    f"a tool rule names capability '{rule.capability}' outside allowed_capabilities"
+                )
+        twice = classified_once(self.tools)
+        if twice is not None:
+            raise ValueError(f"tool '{twice}' is classified twice")
         if not unique(tuple(rule.id for rule in self.risk_floors)):
             raise ValueError("risk floor ids must be unique")
         if risk_rank(self.human_approval_from) > risk_rank(RiskLevel.HIGH):
@@ -676,9 +688,11 @@ def source_allowed(policy: EffectivePolicy, kind: str, uri: str) -> bool:
 class IdentityBinding(Contract):
     """Maps how a caller authenticates to the principal it is.
 
-    ``credential`` is the reference to the secret the caller must present (the
-    credential the gateway is configured with, for example). Without one the
-    binding applies to the local process owner (stdio).
+    ``credential`` is the reference to the secret a caller that is not a local
+    process must present. Without one the binding applies to the owner of the
+    local process. Every front end there is asks as a local process, the one a
+    gateway starts included: a gateway hands the router no credential and no
+    caller (ADR 0012).
     """
 
     principal: Slug
@@ -706,6 +720,56 @@ class ProjectBinding(Contract):
 #: runtimes of a role's tool profile. A classifier gets no tools at all.
 ToolProfile = Literal["router", "planner", "reviewer", "worker"]
 
+#: What the tools of a profile may do at most, whatever a rule or a capability
+#: says. Every profile reads, and none is given a tool that changes anything.
+#: A worker changes its worktree with its runtime's own file tools, inside the
+#: boundary a supervisor puts around that worktree. A tool of an MCP server
+#: that "writes the workspace" writes wherever its server can: nothing a call
+#: carries binds it to one run's worktree, so it is given to nobody until
+#: something does (ADR 0012). The router itself pushes and opens the merge
+#: request, and nothing deploys.
+PROFILE_EFFECTS: dict[ToolProfile, tuple[Effect, ...]] = {
+    "router": ("read",),
+    "planner": ("read",),
+    "reviewer": ("read",),
+    "worker": ("read",),
+}
+
+
+#: Names a stdio endpoint's credential is not handed over under. The value is
+#: put into the environment of a client's process, under the name the
+#: endpoint's server reads. Under a name that process and the servers it
+#: starts have anyway, it is every server's: Codex gives each stdio server
+#: ``HOME`` and ``PATH`` whatever its entry names. Under a name a client, a
+#: shell or a loader reads itself, it changes what they do (an API key in
+#: the client's own variable is the account the client then runs as, and a
+#: value in an interpreter's is a path it loads code from). And
+#: ``AGENT_ROUTER_`` is where the router puts the tokens of HTTP endpoints.
+#: The names are about where a credential is put. A launcher still gives a
+#: process its ordinary ``HOME`` and ``PATH``.
+RESERVED_VARIABLES: frozenset[str] = frozenset(
+    {
+        "HOME", "PATH", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LANGUAGE", "TMPDIR", "TMP",
+        "TEMP", "TZ", "PWD", "OLDPWD", "SHLVL", "HOSTNAME", "DISPLAY", "EDITOR", "VISUAL",
+        "PAGER", "MAIL", "IFS", "ENV", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "RUBYOPT", "RUBYLIB", "PERL5LIB",
+        "PERL5OPT", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "GEM_HOME", "GEM_PATH",
+    }
+)  # fmt: skip
+RESERVED_VARIABLE_PREFIXES: tuple[str, ...] = (
+    "AGENT_ROUTER_", "ANTHROPIC_", "BASH_", "CLAUDE_", "CODEX_", "DYLD_", "LC_", "LD_",
+    "OPENAI_", "PYTHON", "SSH_", "XDG_",
+)  # fmt: skip
+
+#: Where a stdio endpoint's program is started when its binding names no
+#: directory. It is there on every machine and holds nothing of the user's.
+STDIO_DIRECTORY = "/"
+
+
+def reserved_variable(name: str) -> bool:
+    """Whether a variable name is one no endpoint's credential is handed over under."""
+    return name in RESERVED_VARIABLES or name.startswith(RESERVED_VARIABLE_PREFIXES)
+
 
 class EndpointBinding(Contract):
     """An MCP server the router or its child runtimes may reach.
@@ -713,18 +777,38 @@ class EndpointBinding(Contract):
     ``profiles`` says who gets it. Isolation between roles comes from separate
     endpoints with separate credentials, each serving only that role's tools: a
     gateway group or a client label on a shared credential is not a boundary.
+
+    ``server`` says which MCP server a direct endpoint is, as the tool rules of
+    the trusted policy name it. Without it the endpoint is a gateway that serves
+    several servers and names their tools ``<server>__<tool>``.
+
+    A stdio endpoint is a program somebody starts: the router to ask what it
+    serves and to call it, a native client for a run. What was checked is what
+    runs only when both start the same file in the same directory. So the
+    program is named by its whole path (a bare name is looked up along a
+    ``PATH``, and the router's is not a client's), and it is started in
+    ``directory``: ``cwd``, or ``STDIO_DIRECTORY`` when the binding names none.
     """
 
     name: Slug
     profiles: tuple[ToolProfile, ...] = Field(min_length=1)
+    server: ServerName | None = None
     transport: Literal["stdio", "streamable_http", "sse"]
     url: Annotated[str, StringConstraints(pattern=r"^https?://[^\s@]+$", max_length=500)] | None = (
         None
     )
     command: tuple[Annotated[str, StringConstraints(min_length=1, max_length=500)], ...] | None = (
+        Field(default=None, min_length=1)
+    )
+    #: For a stdio endpoint: the directory its program is started in.
+    cwd: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None
+    credential: CredentialRef | None = None
+    #: For a stdio endpoint with a credential: the variable its process finds
+    #: the value in. Over HTTP a credential is sent as a bearer token. Not a
+    #: name every process has or a client reads itself (``RESERVED_VARIABLES``).
+    credential_env: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")] | None = (
         None
     )
-    credential: CredentialRef | None = None
 
     @model_validator(mode="after")
     def _transport(self) -> Self:
@@ -732,7 +816,40 @@ class EndpointBinding(Contract):
             self.transport != "stdio"
         ) != (self.url is not None):
             raise ValueError(f"endpoint '{self.name}': stdio takes a command, HTTP takes a URL")
+        if self.server == RESERVED_SERVER:
+            raise ValueError(
+                f"endpoint '{self.name}': the router's own server is bound for no profile"
+            )
+        if self.command is not None and not is_canonical_path(self.command[0]):
+            raise ValueError(
+                f"endpoint '{self.name}': a stdio endpoint names its program by its whole "
+                "path. A bare name is looked up where whoever starts it looks, and the "
+                "router and a client do not look in the same places"
+            )
+        if self.cwd is not None and (self.command is None or not is_canonical_path(self.cwd)):
+            raise ValueError(
+                f"endpoint '{self.name}': cwd is the directory a stdio endpoint's program is "
+                "started in, by its whole path"
+            )
+        if (self.transport == "stdio" and self.credential is not None) != (
+            self.credential_env is not None
+        ):
+            raise ValueError(
+                f"endpoint '{self.name}': a stdio endpoint with a credential names the "
+                "variable it is given in (credential_env), and no other endpoint does"
+            )
+        if self.credential_env is not None and reserved_variable(self.credential_env):
+            raise ValueError(
+                f"endpoint '{self.name}': credential_env '{self.credential_env}' is a "
+                "variable every server a client starts has anyway, or one a client reads "
+                "itself: a credential there is not this endpoint's alone"
+            )
         return self
+
+    @property
+    def directory(self) -> str:
+        """Where a stdio endpoint's program is started, by whoever starts it."""
+        return self.cwd or STDIO_DIRECTORY
 
 
 class AccountBinding(Contract):

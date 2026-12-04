@@ -1,0 +1,19 @@
+{
+  "why": "No rule gives a profile the tools that start and follow tasks.",
+  "base": "acme-with-tools.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/tools/-",
+      "value": {
+        "capability": "read-repo",
+        "server": "agent-router",
+        "tools": [
+          "task_status"
+        ],
+        "effect": "read"
+      }
+    }
+  ],
+  "error": "the router's own tools are given to no profile"
+}

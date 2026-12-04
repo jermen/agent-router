@@ -1,0 +1,12 @@
+{
+  "why": "A name no rule knows is the caller's own text: it is not written down.",
+  "base": "refused-unclassified.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/tool",
+      "value": "tf__destroy token=hunter2"
+    }
+  ],
+  "error": "a tool is named when a rule classifies it, and its effect with it"
+}

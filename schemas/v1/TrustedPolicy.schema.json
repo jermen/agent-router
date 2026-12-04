@@ -1,5 +1,30 @@
 {
   "$defs": {
+    "ArgumentScope": {
+      "additionalProperties": false,
+      "description": "The argument of a call that says which of a project's sources it reads.\n\nA Jira or OpenViking credential usually reaches more than one project. A\nrule with a scope is checked per call against what the project was granted\n(``jira_projects``, ``openviking_roots``), which only the router can do. So\na scoped tool is called through the router and is never put into a child\nruntime's own MCP configuration.",
+      "properties": {
+        "argument": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+          "title": "Argument",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "jira",
+            "openviking"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "argument"
+      ],
+      "title": "ArgumentScope",
+      "type": "object"
+    },
     "Budget": {
       "additionalProperties": false,
       "properties": {
@@ -227,6 +252,60 @@
       ],
       "title": "Sensitivity",
       "type": "string"
+    },
+    "ToolRule": {
+      "additionalProperties": false,
+      "description": "Tools of one server that realize one capability and have one effect.",
+      "properties": {
+        "capability": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Capability",
+          "type": "string"
+        },
+        "effect": {
+          "enum": [
+            "read",
+            "write_workspace",
+            "write_external",
+            "deploy"
+          ],
+          "title": "Effect",
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgumentScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "server": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "title": "Server",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "capability",
+        "server",
+        "tools",
+        "effect"
+      ],
+      "title": "ToolRule",
+      "type": "object"
     }
   },
   "$id": "urn:agent-router:schema:v1:TrustedPolicy",
@@ -315,6 +394,14 @@
       "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
       "title": "Tenant",
       "type": "string"
+    },
+    "tools": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ToolRule"
+      },
+      "title": "Tools",
+      "type": "array"
     },
     "version": {
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
