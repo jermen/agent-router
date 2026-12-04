@@ -1,0 +1,12 @@
+{
+  "why": "Approval of an older revision does not count after the patch changed.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviews/0/subject/head_revision",
+      "value": "3333333333333333333333333333333333333333"
+    }
+  ],
+  "error": "no approving review of this diff"
+}

@@ -1,0 +1,15 @@
+{
+  "why": "A merge request comes after the gate, not before it.",
+  "base": "checked-and-reviewed.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/patch/merge_request_url",
+      "value": "https://gitlab.example.com/acme/infra-live/-/merge_requests/731"
+    }
+  ],
+  "error": [
+    "merge_request_url",
+    "Extra inputs are not permitted"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "why": "The assessment says no independent review is needed. Policy requires one from this risk level, and the gate takes the requirement from policy.",
+  "journey": "execute-accepted",
+  "patch": {
+    "result": [
+      {
+        "op": "replace",
+        "path": "/risk/effective/requires_independent_review",
+        "value": false
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "why": "Every manufacturer that changed the diff is recorded.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/agent_runs/5/model",
+      "value": {
+        "registry_id": "kimi-coder",
+        "manufacturer": "moonshot",
+        "runtime_adapter": "openai-compatible",
+        "requested_model": "kimi-k2.7-code",
+        "actual_model": "kimi-k2.7-code"
+      }
+    }
+  ],
+  "error": "contributors are exactly the models"
+}

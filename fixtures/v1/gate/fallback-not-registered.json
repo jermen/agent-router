@@ -1,0 +1,15 @@
+{
+  "why": "The second attempt ran on a model the registry does not name as a fallback of the first.",
+  "journey": "execute-accepted-paid-fallback",
+  "patch": {
+    "registry": [
+      {
+        "op": "remove",
+        "path": "/models/2/fallback"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

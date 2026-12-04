@@ -1,0 +1,12 @@
+{
+  "why": "A fallback replaces another attempt.",
+  "base": "fallback-to-metered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/fallback_of",
+      "value": "arun_00000000000000000000000000000021"
+    }
+  ],
+  "error": "fallback of itself"
+}

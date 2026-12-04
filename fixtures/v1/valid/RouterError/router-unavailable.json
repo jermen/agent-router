@@ -1,0 +1,6 @@
+{
+  "contract_version": "1",
+  "code": "router_unavailable",
+  "message": "The router did not answer; nothing was executed.",
+  "retryable": true
+}

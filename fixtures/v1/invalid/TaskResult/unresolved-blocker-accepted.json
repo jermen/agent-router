@@ -1,0 +1,51 @@
+{
+  "why": "An unresolved blocker finding blocks acceptance.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/reviews/-",
+      "value": {
+        "contract_version": "1",
+        "review_id": "rev_000000000000000000000000000000ee",
+        "run_id": "run_000000000000000000000000000000a1",
+        "reviewer": {
+          "registry_id": "gpt-codex",
+          "manufacturer": "openai",
+          "agent_run_id": "arun_00000000000000000000000000000063"
+        },
+        "subject": {
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "2222222222222222222222222222222222222222",
+          "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+        },
+        "contributors": [
+          "openai"
+        ],
+        "inputs": {
+          "requirements": [
+            "sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          ],
+          "implementer_rationale_included": false
+        },
+        "round": 1,
+        "opinion": {
+          "contract_version": "1",
+          "findings": [
+            {
+              "id": "open-port",
+              "severity": "blocker",
+              "title": "Port is public",
+              "body": "The rule is open to the internet.",
+              "evidence": "cidr 0.0.0.0/0",
+              "uncertainty": "medium"
+            }
+          ],
+          "verdict": "request_changes"
+        },
+        "created_at": "2026-12-02T10:15:00Z"
+      }
+    }
+  ],
+  "error": "unresolved blocker finding"
+}

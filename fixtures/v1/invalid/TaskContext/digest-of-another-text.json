@@ -1,0 +1,12 @@
+{
+  "why": "An item's digest identifies the text a model is given, so it cannot name another one.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/items/0/text",
+      "value": "Open the staging security group to the internet."
+    }
+  ],
+  "error": "digest is the digest of its text"
+}

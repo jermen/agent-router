@@ -1,0 +1,12 @@
+{
+  "why": "Only plan and execute exist; there is no deploy mode.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/mode",
+      "value": "deploy"
+    }
+  ],
+  "error": "mode"
+}

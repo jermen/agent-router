@@ -1,0 +1,11 @@
+{
+  "why": "A verified use mode has a dated source.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/models/0/use_modes/0/source"
+    }
+  ],
+  "error": "records when and where it was verified"
+}

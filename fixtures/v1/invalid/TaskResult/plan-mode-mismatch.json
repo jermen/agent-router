@@ -1,0 +1,12 @@
+{
+  "why": "A plan made for execute cannot be returned by a plan run.",
+  "base": "plan-completed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/plan/mode",
+      "value": "execute"
+    }
+  ],
+  "error": "different mode than the run"
+}

@@ -1,0 +1,10 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000a1",
+  "mode": "execute",
+  "state": "completed",
+  "cancel_requested": false,
+  "result_available": true,
+  "result_expires_at": "2026-12-09T10:15:00Z",
+  "updated_at": "2026-12-02T10:15:00Z"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "A plan made for another head says nothing here.",
+  "base": "terraform-plan-passed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/artifacts/0/head_revision",
+      "value": "3333333333333333333333333333333333333333"
+    }
+  ],
+  "error": "belongs to the revisions"
+}

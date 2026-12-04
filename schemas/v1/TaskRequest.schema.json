@@ -1,0 +1,194 @@
+{
+  "$defs": {
+    "BudgetHint": {
+      "additionalProperties": false,
+      "description": "Caller-requested ceiling. It can only narrow the budget set by policy.",
+      "properties": {
+        "max_cost_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Max Cost Usd"
+        }
+      },
+      "required": [
+        "max_cost_usd"
+      ],
+      "title": "BudgetHint",
+      "type": "object"
+    },
+    "ClientInfo": {
+      "additionalProperties": false,
+      "description": "Self-declared labels for telemetry. They never select or grant access.",
+      "properties": {
+        "bundle_version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bundle Version"
+        },
+        "name": {
+          "enum": [
+            "claude-code",
+            "codex",
+            "cli",
+            "other"
+          ],
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "ClientInfo",
+      "type": "object"
+    },
+    "Mode": {
+      "description": "Immutable for the lifetime of a run; ``plan`` never becomes ``execute``.",
+      "enum": [
+        "plan",
+        "execute"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "TaskSpec": {
+      "additionalProperties": false,
+      "description": "A Jira issue, free text, or an issue with additional instructions.",
+      "properties": {
+        "jira_key": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,8}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Jira Key"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 20000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        }
+      },
+      "title": "TaskSpec",
+      "type": "object"
+    },
+    "WorkspaceHint": {
+      "additionalProperties": false,
+      "description": "Where the user invoked routing. The router canonicalizes and authorizes it.",
+      "properties": {
+        "cwd": {
+          "title": "Cwd",
+          "type": "string"
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repository"
+        }
+      },
+      "required": [
+        "cwd"
+      ],
+      "title": "WorkspaceHint",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:TaskRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Untrusted input of ``task_submit``.\n\n``project`` selects one of the caller's authorized bindings and never grants\naccess. Identity, tenant, lineage, risk and approvals are not part of the\nrequest: a document that tries to supply them does not validate.",
+  "properties": {
+    "budget": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BudgetHint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "client": {
+      "$ref": "#/$defs/ClientInfo"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/Mode"
+    },
+    "project": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Project",
+      "type": "string"
+    },
+    "task": {
+      "$ref": "#/$defs/TaskSpec"
+    },
+    "workspace": {
+      "$ref": "#/$defs/WorkspaceHint"
+    }
+  },
+  "required": [
+    "contract_version",
+    "mode",
+    "task",
+    "project",
+    "workspace",
+    "idempotency_key",
+    "client"
+  ],
+  "title": "TaskRequest",
+  "type": "object"
+}

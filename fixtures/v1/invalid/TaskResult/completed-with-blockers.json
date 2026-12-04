@@ -1,0 +1,17 @@
+{
+  "why": "A completed result has no blockers.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/blockers",
+      "value": [
+        {
+          "code": "failed_check",
+          "message": "lint failed"
+        }
+      ]
+    }
+  ],
+  "error": "a completed result has no blockers"
+}

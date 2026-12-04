@@ -1,0 +1,40 @@
+{
+  "contract_version": "1",
+  "agent_run_id": "arun_0000000000000000000000000000000c",
+  "run_id": "run_000000000000000000000000000000a1",
+  "node": "update-docs",
+  "attempt": 2,
+  "role": "implementer",
+  "model": {
+    "registry_id": "claude-sonnet",
+    "manufacturer": "anthropic",
+    "runtime_adapter": "claude-code",
+    "requested_model": "claude-sonnet-5-5",
+    "actual_model": null
+  },
+  "use_mode": "personal_interactive",
+  "mcp_profile": "worker",
+  "workspace": {
+    "kind": "worktree",
+    "base_revision": "1111111111111111111111111111111111111111",
+    "writable": true
+  },
+  "lineage": {
+    "root_run_id": "run_000000000000000000000000000000a1",
+    "parent_run_id": "run_000000000000000000000000000000a1",
+    "depth": 1
+  },
+  "state": "failed",
+  "usage": {
+    "cost": {
+      "basis": "unknown"
+    }
+  },
+  "started_at": "2026-12-02T10:05:00Z",
+  "finished_at": "2026-12-02T10:05:10Z",
+  "error": {
+    "code": "quota_exhausted",
+    "message": "subscription limit reached",
+    "retryable": false
+  }
+}

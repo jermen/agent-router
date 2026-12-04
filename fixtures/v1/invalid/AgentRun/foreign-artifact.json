@@ -1,0 +1,12 @@
+{
+  "why": "A run cannot reference another run's artifact.",
+  "base": "implementer-succeeded.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/artifacts/0/run_id",
+      "value": "run_000000000000000000000000000000ff"
+    }
+  ],
+  "error": "another run's artifact"
+}

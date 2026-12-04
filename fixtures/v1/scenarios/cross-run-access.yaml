@@ -1,0 +1,151 @@
+description: >
+  Every operation checks ownership. Another principal, another tenant, a child
+  runtime and a caller naming a project or workspace it was not granted are all
+  refused; a foreign run looks exactly like a run that does not exist.
+
+steps:
+  - op: submit
+    as: alice
+    request: execute-ops
+    save_run: alices
+    expect: {created: true}
+
+  # Same tenant, different principal.
+  - op: status
+    as: bob
+    run: alices
+    expect: {error: not_found}
+
+  - op: result
+    as: bob
+    run: alices
+    expect: {error: not_found}
+
+  - op: cancel
+    as: bob
+    run: alices
+    expect: {error: not_found}
+
+  # Another tenant.
+  - op: status
+    as: mallory
+    run: alices
+    expect: {error: not_found}
+
+  - op: cancel
+    as: mallory
+    run: alices
+    expect: {error: not_found}
+
+  # A run that does not exist is indistinguishable from a foreign one.
+  - op: status
+    as: mallory
+    run_id: run_00000000000000000000000000000bad
+    expect: {error: not_found}
+
+  # Bob's failed cancel had no effect on alice's run.
+  - op: status
+    as: alice
+    run: alices
+    expect: {state: accepted, cancel_requested: false}
+
+  # Naming a project selects an authorized binding; it never grants one.
+  - op: submit
+    as: mallory
+    request: execute-ops
+    expect: {error: project_not_authorized}
+
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0010, project: shop}
+    expect: {error: project_not_authorized}
+
+  # A project that does not exist gives the same answer.
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0011, project: no-such-project}
+    expect: {error: project_not_authorized}
+
+  # Tenant and principal are not request fields.
+  - op: submit
+    as: mallory
+    request: execute-ops
+    override: {tenant: acme}
+    expect: {error: invalid_request}
+
+  - op: submit
+    as: mallory
+    request: execute-ops
+    override:
+      principal: {id: alice, tenant: acme, auth: credential_binding}
+    expect: {error: invalid_request}
+
+  # The working directory must lie inside a workspace bound to the project.
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      idempotency_key: cc-7f3a9d2e-0012
+      workspace: {cwd: /srv/work/shop-web}
+    expect: {error: workspace_not_authorized}
+
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      idempotency_key: cc-7f3a9d2e-0013
+      workspace: {cwd: /srv/work/infra-live-evil}
+    expect: {error: workspace_not_authorized}
+
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      idempotency_key: cc-7f3a9d2e-0014
+      workspace: {cwd: /srv/work/infra-live, repository: shop-web}
+    expect: {error: workspace_not_authorized}
+
+  # The path is spelled inside the bound workspace, but a symbolic link leads out of it.
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      idempotency_key: cc-7f3a9d2e-0015
+      workspace: {cwd: /srv/work/infra-live/shop-link/src}
+    expect: {error: workspace_not_authorized}
+
+  # Another repository nested in the bound workspace is not that workspace.
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      idempotency_key: cc-7f3a9d2e-0016
+      workspace: {cwd: /srv/work/infra-live/vendor/other-repo/lib}
+    expect: {error: workspace_not_authorized}
+
+  # A directory that is in no repository at all.
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      idempotency_key: cc-7f3a9d2e-0017
+      workspace: {cwd: /tmp/scratch}
+    expect: {error: workspace_not_authorized}
+
+  # A child runtime has no task interface: no recursive submission, no peeking.
+  - op: submit
+    as: alice-child
+    request: plan-ops
+    expect: {error: recursion_denied}
+
+  - op: status
+    as: alice-child
+    run: alices
+    expect: {error: recursion_denied}
+
+  - op: cancel
+    as: alice-child
+    run: alices
+    expect: {error: recursion_denied}

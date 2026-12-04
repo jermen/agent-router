@@ -1,0 +1,12 @@
+{
+  "why": "A run has one merge request, for its branch.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/external_actions/1/revision",
+      "value": "2222222222222222222222222222222222222222"
+    }
+  ],
+  "error": "a push names the head it pushed"
+}

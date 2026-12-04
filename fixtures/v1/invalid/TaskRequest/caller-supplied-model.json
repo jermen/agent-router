@@ -1,0 +1,15 @@
+{
+  "why": "Routed work takes no model selection from the caller.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/model",
+      "value": "claude-opus"
+    }
+  ],
+  "error": [
+    "model",
+    "Extra inputs are not permitted"
+  ]
+}

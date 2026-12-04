@@ -1,0 +1,15 @@
+{
+  "why": "A required check without evidence blocks acceptance.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/evidence/2"
+    },
+    {
+      "op": "remove",
+      "path": "/gate/evidence/2"
+    }
+  ],
+  "error": "required check 'terraform-plan' has no passing evidence"
+}

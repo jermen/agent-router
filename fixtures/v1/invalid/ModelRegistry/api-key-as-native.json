@@ -1,0 +1,12 @@
+{
+  "why": "An API key is not a native login.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/3/auth/credential",
+      "value": "native:acme-moonshot"
+    }
+  ],
+  "error": "stays inside its native runtime"
+}

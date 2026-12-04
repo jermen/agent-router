@@ -1,0 +1,82 @@
+description: >
+  Submission returns at once; the client polls or reconnects with the run ID.
+  A terminal result survives a restart and is retained for a bounded time, after
+  which the run is still known but its result is gone.
+
+retention_s: 3600
+
+steps:
+  - op: submit
+    as: alice
+    request: plan-ops
+    save_run: run
+    expect: {created: true, state: accepted}
+
+  - op: result
+    as: alice
+    run: run
+    expect: {error: not_ready}
+
+  # A result cannot be committed for a run that never started.
+  - op: finish
+    run: run
+    result: plan-completed
+    expect: {error: dispatch_denied}
+
+  - op: start
+    run: run
+    expect: {state: running}
+
+  - op: status
+    as: alice
+    run: run
+    expect: {state: running, result_available: false, cancel_requested: false}
+
+  - op: work
+    run: run
+    result: plan-completed
+    expect: {worked: 2}
+
+  - op: finish
+    run: run
+    result: plan-completed
+    expect: {state: completed}
+
+  # The client was disconnected meanwhile; it asks again with the same run ID.
+  - op: status
+    as: alice
+    run: run
+    after_s: 600
+    expect: {state: completed, result_available: true}
+
+  - op: result
+    as: alice
+    run: run
+    expect: {status: completed, has_plan: true, agent_runs: 2}
+
+  # A new router process takes over the same state; a finished run is untouched.
+  - op: restart
+    expect: {recovered: true}
+
+  - op: result
+    as: alice
+    run: run
+    expect: {status: completed, has_plan: true, agent_runs: 2}
+
+  # Past retention the result is gone, the run is not forgotten.
+  - op: result
+    as: alice
+    run: run
+    after_s: 7200
+    expect: {error: result_expired}
+
+  - op: status
+    as: alice
+    run: run
+    expect: {state: completed, result_available: false}
+
+  # A late duplicate still maps to the old run instead of starting new work.
+  - op: submit
+    as: alice
+    request: plan-ops
+    expect: {created: false, run: run, state: completed}

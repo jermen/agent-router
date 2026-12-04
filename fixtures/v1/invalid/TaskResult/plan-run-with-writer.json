@@ -1,0 +1,40 @@
+{
+  "why": "A plan run never dispatches a writing worker.",
+  "base": "plan-completed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/agent_runs",
+      "value": [
+        {
+          "contract_version": "1",
+          "agent_run_id": "arun_00000000000000000000000000000009",
+          "run_id": "run_000000000000000000000000000000b2",
+          "node": "change-path",
+          "attempt": 1,
+          "role": "implementer",
+          "model": {
+            "registry_id": "gpt-codex",
+            "manufacturer": "openai",
+            "runtime_adapter": "codex",
+            "requested_model": "gpt-6.2-astra"
+          },
+          "use_mode": "personal_interactive",
+          "mcp_profile": "worker",
+          "workspace": {
+            "kind": "worktree",
+            "base_revision": "1111111111111111111111111111111111111111",
+            "writable": true
+          },
+          "lineage": {
+            "root_run_id": "run_000000000000000000000000000000b2",
+            "parent_run_id": "run_000000000000000000000000000000b2",
+            "depth": 1
+          },
+          "state": "queued"
+        }
+      ]
+    }
+  ],
+  "error": "never dispatches a writing worker"
+}

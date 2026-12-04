@@ -1,0 +1,11 @@
+{
+  "why": "The gate decides about a patch whose risk was assessed.",
+  "base": "checked-and-reviewed.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/risk"
+    }
+  ],
+  "error": "risk"
+}

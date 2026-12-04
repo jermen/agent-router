@@ -1,0 +1,12 @@
+{
+  "why": "The router never deploys.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/deployed",
+      "value": true
+    }
+  ],
+  "error": "deployed"
+}

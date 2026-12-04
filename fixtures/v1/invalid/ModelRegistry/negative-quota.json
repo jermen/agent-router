@@ -1,0 +1,12 @@
+{
+  "why": "A quota limit is positive.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/3/quota/limit",
+      "value": -1
+    }
+  ],
+  "error": "models.3.quota.limit"
+}

@@ -1,0 +1,16 @@
+{
+  "why": "The reviewer is independent, but qualified to review only low-risk work; the change is medium.",
+  "journey": "execute-accepted",
+  "patch": {
+    "registry": [
+      {
+        "op": "replace",
+        "path": "/models/0/qualifications/2/max_risk",
+        "value": "low"
+      }
+    ]
+  },
+  "blockers": [
+    "missing_independent_review"
+  ]
+}

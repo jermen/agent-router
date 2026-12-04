@@ -1,0 +1,15 @@
+{
+  "why": "Client labels are closed too.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/client/role",
+      "value": "admin"
+    }
+  ],
+  "error": [
+    "client.role",
+    "Extra inputs are not permitted"
+  ]
+}

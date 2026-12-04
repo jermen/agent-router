@@ -1,0 +1,16 @@
+{
+  "why": "A successful run has no error.",
+  "base": "implementer-succeeded.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/error",
+      "value": {
+        "code": "internal",
+        "message": "boom",
+        "retryable": false
+      }
+    }
+  ],
+  "error": "has an error unless it succeeded"
+}

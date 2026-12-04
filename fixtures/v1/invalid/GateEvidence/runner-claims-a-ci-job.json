@@ -1,0 +1,12 @@
+{
+  "why": "The trusted runner is not a CI job.",
+  "base": "lint-passed.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/producer/job",
+      "value": "plan:staging"
+    }
+  ],
+  "error": "names its job"
+}

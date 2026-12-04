@@ -1,0 +1,12 @@
+{
+  "why": "A reviewer cannot authorize deployment.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/opinion/verdict",
+      "value": "approve_and_deploy"
+    }
+  ],
+  "error": "opinion.verdict"
+}

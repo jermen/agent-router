@@ -1,0 +1,12 @@
+{
+  "why": "Only policy produces the effective risk.",
+  "base": "low-simple.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/effective/decided_by",
+      "value": "model"
+    }
+  ],
+  "error": "effective.decided_by"
+}

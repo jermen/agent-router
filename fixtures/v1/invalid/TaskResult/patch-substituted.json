@@ -1,0 +1,12 @@
+{
+  "why": "The patch artifact must be the diff the result is about.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/patch/diff/digest",
+      "value": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  ],
+  "error": "not the diff the result is about"
+}

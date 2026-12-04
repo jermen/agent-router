@@ -1,0 +1,33 @@
+{
+  "contract_version": "1",
+  "assessment_id": "risk_00000000000000000000000000000005",
+  "run_id": "run_000000000000000000000000000000a1",
+  "subject": {
+    "kind": "request",
+    "digest": "sha256:2de87c82a8d85fa9a25dd63e98e05a2ddce1f46c986525059337dc21e5bd0c0a"
+  },
+  "effective": {
+    "decided_by": "policy",
+    "policy_version": "3/1",
+    "risk": "critical",
+    "complexity": "complex",
+    "requires_independent_review": true,
+    "requires_human_approval": true
+  },
+  "assessed_at": "2026-12-02T10:00:20Z",
+  "claim": {
+    "source": "model",
+    "model": "claude-haiku",
+    "risk": "critical",
+    "complexity": "complex",
+    "blast_radius": "high",
+    "uncertainty": "high",
+    "reversibility": "irreversible",
+    "production_impact": true,
+    "data_sensitivity": "internal",
+    "required_capabilities": [
+      "edit-files"
+    ],
+    "rationale": "May replace the production database; the ticket is ambiguous."
+  }
+}

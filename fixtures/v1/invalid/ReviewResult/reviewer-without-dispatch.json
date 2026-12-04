@@ -1,0 +1,11 @@
+{
+  "why": "A review names the dispatch that produced it.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/reviewer/agent_run_id"
+    }
+  ],
+  "error": "reviewer.agent_run_id"
+}

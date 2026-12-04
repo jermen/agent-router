@@ -1,0 +1,43 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000c3",
+  "tenant": "acme",
+  "request_fingerprint": "sha256:be96aad7f99b6d6f574b542f6908943e83c1c74f78162ab9b040a8bbe5637c9e",
+  "eligibility": {
+    "decided_by": "policy",
+    "policy_version": "3/0",
+    "max_sensitivity": "public",
+    "eligible_models": [
+      "claude-sonnet",
+      "claude-haiku",
+      "gpt-codex",
+      "kimi-coder"
+    ],
+    "excluded": [
+      {
+        "model": "gemini-cli",
+        "reason": "disabled"
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "user-text",
+      "purpose": "requirement",
+      "source": {
+        "kind": "user",
+        "uri": "request:text"
+      },
+      "retrieved_at": "2026-12-02T10:00:00Z",
+      "digest": "sha256:eea308f0a2530be8a1ef3633ddc246280be70b15104e4ed0b618386c48aed891",
+      "tenant": "acme",
+      "sensitivity": "public",
+      "trust": "untrusted",
+      "tokens": 12,
+      "text": "Fix the typo in the README of the monitoring role."
+    }
+  ],
+  "token_budget": 60000,
+  "tokens_used": 12,
+  "assembled_at": "2026-12-02T10:00:00Z"
+}

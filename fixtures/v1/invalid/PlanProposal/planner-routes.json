@@ -1,0 +1,20 @@
+{
+  "why": "Routing is added by the router, not proposed by the planner.",
+  "base": "planner-output.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/nodes/2/routing",
+      "value": {
+        "proposed_by": "router",
+        "model": "kimi-coder",
+        "manufacturer": "moonshot",
+        "reason": "cheapest"
+      }
+    }
+  ],
+  "error": [
+    "nodes.2.routing",
+    "Extra inputs are not permitted"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "why": "A model's statement that checks passed is not evidence.",
+  "base": "lint-passed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/producer",
+      "value": {
+        "kind": "model",
+        "id": "gpt-codex"
+      }
+    }
+  ],
+  "error": "producer.kind"
+}

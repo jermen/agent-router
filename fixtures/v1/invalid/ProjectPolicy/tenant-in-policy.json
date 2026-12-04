@@ -1,0 +1,15 @@
+{
+  "why": "A project policy cannot name a tenant.",
+  "base": "infra-narrowing.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/tenant",
+      "value": "other"
+    }
+  ],
+  "error": [
+    "tenant",
+    "Extra inputs are not permitted"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "why": "A planner cannot declare review unnecessary.",
+  "base": "planner-output.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/review_required",
+      "value": false
+    }
+  ],
+  "error": [
+    "review_required",
+    "Extra inputs are not permitted"
+  ]
+}

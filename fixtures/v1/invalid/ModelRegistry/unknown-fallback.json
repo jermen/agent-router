@@ -1,0 +1,14 @@
+{
+  "why": "Fallback targets must exist.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/0/fallback",
+      "value": [
+        "gpt-ghost"
+      ]
+    }
+  ],
+  "error": "falls back to unknown"
+}

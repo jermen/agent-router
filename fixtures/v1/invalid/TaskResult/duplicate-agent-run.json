@@ -1,0 +1,12 @@
+{
+  "why": "Agent run ids are unique.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/agent_runs/1/agent_run_id",
+      "value": "arun_00000000000000000000000000000001"
+    }
+  ],
+  "error": "ids must be unique within a run"
+}

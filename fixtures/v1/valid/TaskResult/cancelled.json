@@ -1,0 +1,68 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000a1",
+  "project": "infra",
+  "mode": "execute",
+  "status": "cancelled",
+  "agent_runs": [
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_0000000000000000000000000000000f",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "add-rule",
+      "attempt": 1,
+      "role": "implementer",
+      "model": {
+        "registry_id": "gpt-codex",
+        "manufacturer": "openai",
+        "runtime_adapter": "codex",
+        "requested_model": "gpt-6.2-astra",
+        "actual_model": null
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "worker",
+      "workspace": {
+        "kind": "worktree",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": true
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "cancelled",
+      "usage": {
+        "cost": {
+          "basis": "unknown"
+        }
+      },
+      "started_at": "2026-12-02T10:03:00Z",
+      "finished_at": "2026-12-02T10:04:00Z",
+      "error": {
+        "code": "cancelled",
+        "message": "run was cancelled",
+        "retryable": false
+      }
+    }
+  ],
+  "cost": {
+    "measured": {
+      "basis": "unknown"
+    },
+    "estimated": {
+      "basis": "unknown"
+    },
+    "by_model": [
+      {
+        "model": "gpt-codex",
+        "cost": {
+          "basis": "unknown"
+        }
+      }
+    ],
+    "unknown_usage_runs": 1
+  },
+  "deployed": false,
+  "finished_at": "2026-12-02T10:04:10Z"
+}

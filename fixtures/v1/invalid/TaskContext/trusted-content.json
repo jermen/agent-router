@@ -1,0 +1,12 @@
+{
+  "why": "Retrieved content cannot be marked trusted.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/items/1/trust",
+      "value": "trusted"
+    }
+  ],
+  "error": "trust"
+}

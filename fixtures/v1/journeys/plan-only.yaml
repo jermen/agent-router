@@ -1,0 +1,13 @@
+description: 'autoroute plan OPS-1235: classification, a proposed plan with the models the router would
+  use, and nothing written anywhere.'
+request: TaskRequest/plan-jira.json
+identity: RunIdentity/root-plan.json
+context: TaskContext/jira-only.json
+result: TaskResult/plan-completed.json
+project: ProjectConfig/infra.yaml
+trusted_policy: TrustedPolicy/acme.yaml
+registry: ModelRegistry/three-manufacturers.yaml
+bindings: LocalBindings/gateway.yaml
+project_policy: ProjectPolicy/infra-narrowing.yaml
+expect:
+  blockers: []

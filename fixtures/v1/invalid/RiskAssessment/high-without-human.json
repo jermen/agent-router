@@ -1,0 +1,12 @@
+{
+  "why": "High risk requires independent review and a human.",
+  "base": "floor-raises-one-line-change.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/effective/requires_human_approval",
+      "value": false
+    }
+  ],
+  "error": "require independent review and a human"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "There is no deployment role to propose.",
+  "base": "planner-output.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/nodes/4/role",
+      "value": "deployer"
+    }
+  ],
+  "error": "nodes.4.role"
+}

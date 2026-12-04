@@ -1,0 +1,12 @@
+{
+  "why": "No child run has the submitter profile.",
+  "base": "implementer-succeeded.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/mcp_profile",
+      "value": "submitter"
+    }
+  ],
+  "error": "mcp_profile"
+}

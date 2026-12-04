@@ -1,0 +1,6 @@
+contract_version: '1'
+project: infra
+version: '2'
+allowed_modes:
+- plan
+allowed_capabilities: []

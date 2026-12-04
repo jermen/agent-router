@@ -1,0 +1,45 @@
+{
+  "why": "The project runs lint through the trusted runner, and that run passed. A pipeline job of the same name failed. The gate rests on the runner the project chose, cites that evidence in its decision, and the other result neither helps nor hurts.",
+  "journey": "execute-accepted",
+  "patch": {
+    "candidate": [
+      {
+        "op": "add",
+        "path": "/evidence/-",
+        "value": {
+          "contract_version": "1",
+          "evidence_id": "ev_0000000000000000000000000000007f",
+          "run_id": "run_000000000000000000000000000000a1",
+          "check": "lint",
+          "kind": "lint",
+          "subject": {
+            "base_revision": "1111111111111111111111111111111111111111",
+            "head_revision": "2222222222222222222222222222222222222222",
+            "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+          },
+          "status": "failed",
+          "producer": {
+            "kind": "external_ci",
+            "id": "gitlab:pipeline/48611",
+            "job": "lint",
+            "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48611"
+          },
+          "started_at": "2026-12-02T10:09:20Z",
+          "finished_at": "2026-12-02T10:09:35Z",
+          "artifacts": [
+            {
+              "artifact_id": "art_00000000000000000000000000000003",
+              "run_id": "run_000000000000000000000000000000a1",
+              "kind": "log",
+              "digest": "sha256:a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+              "size_bytes": 2048,
+              "media_type": "text/plain",
+              "created_at": "2026-12-02T10:09:35Z"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "blockers": []
+}

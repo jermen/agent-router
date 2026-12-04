@@ -1,0 +1,28 @@
+contract_version: '1'
+identities:
+- principal: bob
+  tenant: acme
+projects:
+- project: infra
+  workspaces:
+  - repository: infra-live
+    path: /home/bob/src/infra-live
+endpoints:
+- name: openviking
+  profiles:
+  - router
+  transport: stdio
+  command:
+  - ov
+  - mcp
+- name: atlassian
+  profiles:
+  - router
+  transport: streamable_http
+  url: https://mcp.atlassian.com/v1/mcp
+accounts:
+- name: bob-codex
+  runtime_adapter: codex
+  tenant: acme
+  credential: native:bob-codex
+state_dir: /home/bob/.local/state/agent-router

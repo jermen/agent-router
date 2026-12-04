@@ -1,0 +1,15 @@
+{
+  "why": "One dispatch reports an amount below a million. A larger one is a sum, and a sum is not what a dispatch cost.",
+  "base": "implementer-succeeded.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/usage/cost",
+      "value": {
+        "basis": "measured",
+        "usd": "1000000"
+      }
+    }
+  ],
+  "error": "more is a sum"
+}

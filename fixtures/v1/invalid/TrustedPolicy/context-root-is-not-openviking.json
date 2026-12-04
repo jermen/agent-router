@@ -1,0 +1,14 @@
+{
+  "why": "A context root is a viking:// path.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/grants/0/openviking_roots",
+      "value": [
+        "file:///etc"
+      ]
+    }
+  ],
+  "error": "grants.0.openviking_roots.0"
+}

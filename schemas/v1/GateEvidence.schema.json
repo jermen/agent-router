@@ -1,0 +1,314 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Reference to stored content, bound to its run, revisions and digest.",
+      "properties": {
+        "artifact_id": {
+          "pattern": "^art_[0-9a-f]{32}$",
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "base_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Revision"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "head_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head Revision"
+        },
+        "kind": {
+          "enum": [
+            "context",
+            "plan",
+            "diff",
+            "iac_plan",
+            "log",
+            "report",
+            "review",
+            "evidence"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "media_type": {
+          "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$",
+          "title": "Media Type",
+          "type": "string"
+        },
+        "retain_until": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retain Until"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "run_id",
+        "kind",
+        "digest",
+        "size_bytes",
+        "media_type",
+        "created_at"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "CheckKind": {
+      "enum": [
+        "lint",
+        "test",
+        "terraform_validate",
+        "terraform_plan",
+        "ansible_check",
+        "puppet_validate",
+        "custom"
+      ],
+      "title": "CheckKind",
+      "type": "string"
+    },
+    "EvidenceProducer": {
+      "additionalProperties": false,
+      "description": "Who produced the evidence. A model is not a possible producer.\n\nExternal CI names the job that ran, so the gate can compare it with the job\nthe project configuration requires.",
+      "properties": {
+        "id": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job"
+        },
+        "kind": {
+          "enum": [
+            "trusted_runner",
+            "external_ci"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "pattern": "^https://[^\\s@]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "EvidenceProducer",
+      "type": "object"
+    },
+    "RevisionSubject": {
+      "additionalProperties": false,
+      "description": "The exact change a review or a check looked at.",
+      "properties": {
+        "base_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Base Revision",
+          "type": "string"
+        },
+        "diff_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Diff Digest",
+          "type": "string"
+        },
+        "head_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Head Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_revision",
+        "head_revision",
+        "diff_digest"
+      ],
+      "title": "RevisionSubject",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:GateEvidence",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Result of one deterministic check for one exact revision.\n\nEvidence comes from a trusted runner or external CI. An implementer's\nstatement that tests passed is not evidence and has no representation here.\n\nInfrastructure plan evidence carries the plan itself as an artifact bound to\nthe same revisions. ``destructive_changes`` counts every resource the plan\ndeletes or replaces; ``replacements`` is the part of them that is recreated.\nA plan job that failed before producing a plan reports neither.",
+  "properties": {
+    "artifacts": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      },
+      "title": "Artifacts",
+      "type": "array"
+    },
+    "check": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Check",
+      "type": "string"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "destructive_changes": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Destructive Changes"
+    },
+    "evidence_id": {
+      "pattern": "^ev_[0-9a-f]{32}$",
+      "title": "Evidence Id",
+      "type": "string"
+    },
+    "finished_at": {
+      "format": "date-time",
+      "title": "Finished At",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/CheckKind"
+    },
+    "plan_digest": {
+      "anyOf": [
+        {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Plan Digest"
+    },
+    "producer": {
+      "$ref": "#/$defs/EvidenceProducer"
+    },
+    "replacements": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Replacements"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "passed",
+        "failed",
+        "error"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "subject": {
+      "$ref": "#/$defs/RevisionSubject"
+    }
+  },
+  "required": [
+    "contract_version",
+    "evidence_id",
+    "run_id",
+    "check",
+    "kind",
+    "subject",
+    "status",
+    "producer",
+    "started_at",
+    "finished_at"
+  ],
+  "title": "GateEvidence",
+  "type": "object"
+}

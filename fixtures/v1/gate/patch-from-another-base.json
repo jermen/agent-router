@@ -1,0 +1,16 @@
+{
+  "why": "The run was pinned to a base revision at submission. A patch that starts elsewhere was not made in this run's workspace.",
+  "journey": "execute-accepted",
+  "patch": {
+    "identity": [
+      {
+        "op": "replace",
+        "path": "/workspace/base_revision",
+        "value": "9999999999999999999999999999999999999999"
+      }
+    ]
+  },
+  "blockers": [
+    "stale_evidence"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "why": "A risk floor needs a matcher.",
+  "base": "infra-narrowing.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/risk_floors/0/paths"
+    }
+  ],
+  "error": "matches nothing"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "The workspace root is canonical.",
+  "base": "root-execute.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/workspace/root",
+      "value": "srv/work"
+    }
+  ],
+  "error": "workspace root must be a canonical absolute path"
+}

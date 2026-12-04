@@ -1,0 +1,29 @@
+{
+  "why": "Output that arrived after cancellation is not offered.",
+  "base": "cancelled.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/gate",
+      "value": {
+        "decided_by": "policy",
+        "policy_version": "3/1",
+        "run_id": "run_000000000000000000000000000000a1",
+        "subject": {
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "2222222222222222222222222222222222222222",
+          "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+        },
+        "decision": "blocked",
+        "required_checks": [],
+        "blockers": [
+          {
+            "code": "failed_check",
+            "message": "lint failed"
+          }
+        ]
+      }
+    }
+  ],
+  "error": "a cancelled run offers no"
+}

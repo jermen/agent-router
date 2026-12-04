@@ -1,0 +1,19 @@
+{
+  "why": "Finding ids are unique.",
+  "base": "approve-with-suggestion.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/findings/-",
+      "value": {
+        "id": "cidr-comment",
+        "severity": "warning",
+        "title": "Again",
+        "body": "Same id twice.",
+        "evidence": "n/a",
+        "uncertainty": "low"
+      }
+    }
+  ],
+  "error": "finding ids must be unique"
+}

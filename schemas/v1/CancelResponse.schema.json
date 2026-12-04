@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "RunState": {
+      "enum": [
+        "accepted",
+        "running",
+        "cancelling",
+        "completed",
+        "blocked",
+        "failed",
+        "cancelled"
+      ],
+      "title": "RunState",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:CancelResponse",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``effective`` is false when the run had already finished: completion won.",
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "effective": {
+      "title": "Effective",
+      "type": "boolean"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/RunState"
+    }
+  },
+  "required": [
+    "contract_version",
+    "run_id",
+    "state",
+    "effective"
+  ],
+  "title": "CancelResponse",
+  "type": "object"
+}

@@ -1,0 +1,37 @@
+contract_version: '1'
+project: infra
+version: '1'
+repositories:
+- id: infra-live
+  default_branch: master
+  remote: git@gitlab.example.com:acme/infra-live.git
+  required_checks:
+  - lint
+  - terraform-validate
+  - terraform-plan
+checks:
+- id: lint
+  kind: lint
+  argv:
+  - terraform
+  - fmt
+  - -check
+  - -recursive
+  timeout_s: 120
+- id: terraform-validate
+  kind: terraform_validate
+  argv:
+  - terraform
+  - validate
+- id: terraform-plan
+  kind: terraform_plan
+  ci_job: plan:staging
+  ci_definition:
+  - .gitlab-ci.yml
+  - ci/**
+context:
+  jira_projects:
+  - OPS
+  openviking_roots:
+  - viking://resources/acme/
+  token_budget: 60000

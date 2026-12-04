@@ -1,0 +1,12 @@
+{
+  "why": "The reviewer's snapshot is the reviewed head.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/agent_runs/8/workspace/base_revision",
+      "value": "1111111111111111111111111111111111111111"
+    }
+  ],
+  "error": "no approving review of this diff"
+}

@@ -1,0 +1,115 @@
+"""Versioned contracts of the agent router (v1).
+
+``CONTRACTS`` maps the public name of every top-level document to its model.
+The JSON Schemas under ``schemas/v1`` are generated from it.
+"""
+
+from __future__ import annotations
+
+from .api import (
+    CancelRequest,
+    CancelResponse,
+    ErrorCode,
+    RouterError,
+    RunRef,
+    RunState,
+    RunStatus,
+    SubmitResponse,
+)
+from .base import CONTRACT_VERSION, Contract, Cost, Mode, RiskLevel, Role, Sensitivity, UseMode
+from .evidence import ArtifactRef, GateEvidence
+from .gate import GateInputs, decide, dispatch_blocker, gate_blockers, push_blockers
+from .identity import Principal, RunIdentity
+from .plan import ExecutionPlan, PlanLimits, PlanProposal
+from .project import (
+    EffectivePolicy,
+    LocalBindings,
+    PolicyWideningError,
+    ProjectConfig,
+    ProjectPolicy,
+    TrustedPolicy,
+    effective_policy,
+    source_allowed,
+)
+from .registry import ModelRegistry
+from .result import Candidate, GateDecision, TaskResult
+from .review import ReviewOpinion, ReviewResult
+from .risk import RiskAssessment
+from .run import AgentRun
+from .task import TaskContext, TaskRequest
+
+CONTRACTS: dict[str, type[Contract]] = {
+    "TaskRequest": TaskRequest,
+    "RunIdentity": RunIdentity,
+    "TaskContext": TaskContext,
+    "RiskAssessment": RiskAssessment,
+    "PlanProposal": PlanProposal,
+    "ExecutionPlan": ExecutionPlan,
+    "AgentRun": AgentRun,
+    "ReviewOpinion": ReviewOpinion,
+    "ReviewResult": ReviewResult,
+    "GateEvidence": GateEvidence,
+    "Candidate": Candidate,
+    "TaskResult": TaskResult,
+    "ProjectConfig": ProjectConfig,
+    "ProjectPolicy": ProjectPolicy,
+    "TrustedPolicy": TrustedPolicy,
+    "LocalBindings": LocalBindings,
+    "ModelRegistry": ModelRegistry,
+    "SubmitResponse": SubmitResponse,
+    "RunRef": RunRef,
+    "RunStatus": RunStatus,
+    "CancelRequest": CancelRequest,
+    "CancelResponse": CancelResponse,
+    "RouterError": RouterError,
+}
+
+__all__ = [
+    "CONTRACTS",
+    "CONTRACT_VERSION",
+    "AgentRun",
+    "ArtifactRef",
+    "CancelRequest",
+    "CancelResponse",
+    "Candidate",
+    "Contract",
+    "Cost",
+    "EffectivePolicy",
+    "ErrorCode",
+    "ExecutionPlan",
+    "GateDecision",
+    "GateEvidence",
+    "GateInputs",
+    "LocalBindings",
+    "Mode",
+    "ModelRegistry",
+    "PlanLimits",
+    "PlanProposal",
+    "PolicyWideningError",
+    "Principal",
+    "ProjectConfig",
+    "ProjectPolicy",
+    "ReviewOpinion",
+    "ReviewResult",
+    "RiskAssessment",
+    "RiskLevel",
+    "Role",
+    "RouterError",
+    "RunIdentity",
+    "RunRef",
+    "RunState",
+    "RunStatus",
+    "Sensitivity",
+    "SubmitResponse",
+    "TaskContext",
+    "TaskRequest",
+    "TaskResult",
+    "TrustedPolicy",
+    "UseMode",
+    "decide",
+    "dispatch_blocker",
+    "effective_policy",
+    "gate_blockers",
+    "push_blockers",
+    "source_allowed",
+]

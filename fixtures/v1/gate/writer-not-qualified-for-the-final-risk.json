@@ -1,0 +1,16 @@
+{
+  "why": "The implementing model is qualified to implement low-risk work. The final diff is medium, so the patch is not handed over on its work.",
+  "journey": "execute-accepted",
+  "patch": {
+    "registry": [
+      {
+        "op": "replace",
+        "path": "/models/2/qualifications/0/max_risk",
+        "value": "low"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "$defs": {
+    "Mode": {
+      "description": "Immutable for the lifetime of a run; ``plan`` never becomes ``execute``.",
+      "enum": [
+        "plan",
+        "execute"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "RunState": {
+      "enum": [
+        "accepted",
+        "running",
+        "cancelling",
+        "completed",
+        "blocked",
+        "failed",
+        "cancelled"
+      ],
+      "title": "RunState",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:SubmitResponse",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``created`` is false when the same request was submitted before.",
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "created": {
+      "title": "Created",
+      "type": "boolean"
+    },
+    "mode": {
+      "$ref": "#/$defs/Mode"
+    },
+    "poll_after_s": {
+      "maximum": 300,
+      "minimum": 1,
+      "title": "Poll After S",
+      "type": "integer"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/RunState"
+    }
+  },
+  "required": [
+    "contract_version",
+    "run_id",
+    "mode",
+    "state",
+    "created",
+    "poll_after_s"
+  ],
+  "title": "SubmitResponse",
+  "type": "object"
+}

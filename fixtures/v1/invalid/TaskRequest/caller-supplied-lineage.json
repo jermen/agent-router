@@ -1,0 +1,15 @@
+{
+  "why": "Lineage comes from the credential, not from the request.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/parent_run_id",
+      "value": "run_000000000000000000000000000000ff"
+    }
+  ],
+  "error": [
+    "parent_run_id",
+    "Extra inputs are not permitted"
+  ]
+}

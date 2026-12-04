@@ -1,0 +1,2006 @@
+{
+  "$defs": {
+    "AgentRun": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "artifacts": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "attempt": {
+          "maximum": 6,
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NormalizedError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fallback_of": {
+          "anyOf": [
+            {
+              "pattern": "^arun_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fallback Of"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "lineage": {
+          "$ref": "#/$defs/Lineage"
+        },
+        "mcp_profile": {
+          "enum": [
+            "classifier",
+            "planner",
+            "reviewer",
+            "worker"
+          ],
+          "title": "Mcp Profile",
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelBinding"
+        },
+        "node": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Node",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "uncertain"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "use_mode": {
+          "$ref": "#/$defs/UseMode"
+        },
+        "workspace": {
+          "$ref": "#/$defs/AgentWorkspace"
+        }
+      },
+      "required": [
+        "contract_version",
+        "agent_run_id",
+        "run_id",
+        "node",
+        "attempt",
+        "role",
+        "model",
+        "use_mode",
+        "mcp_profile",
+        "workspace",
+        "lineage",
+        "state"
+      ],
+      "title": "AgentRun",
+      "type": "object"
+    },
+    "AgentWorkspace": {
+      "additionalProperties": false,
+      "description": "``worktree`` isolates source edits only; it is not a security sandbox.",
+      "properties": {
+        "base_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Revision"
+        },
+        "kind": {
+          "enum": [
+            "none",
+            "snapshot",
+            "worktree"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "writable": {
+          "title": "Writable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "writable"
+      ],
+      "title": "AgentWorkspace",
+      "type": "object"
+    },
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Reference to stored content, bound to its run, revisions and digest.",
+      "properties": {
+        "artifact_id": {
+          "pattern": "^art_[0-9a-f]{32}$",
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "base_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Revision"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "head_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head Revision"
+        },
+        "kind": {
+          "enum": [
+            "context",
+            "plan",
+            "diff",
+            "iac_plan",
+            "log",
+            "report",
+            "review",
+            "evidence"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "media_type": {
+          "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$",
+          "title": "Media Type",
+          "type": "string"
+        },
+        "retain_until": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retain Until"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "run_id",
+        "kind",
+        "digest",
+        "size_bytes",
+        "media_type",
+        "created_at"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "Blocker": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "missing_independent_review",
+            "unresolved_findings",
+            "missing_evidence",
+            "failed_check",
+            "stale_evidence",
+            "destructive_change",
+            "human_approval_required",
+            "no_eligible_model",
+            "budget_exhausted",
+            "paid_fallback_consent",
+            "policy_denied",
+            "uncertain_external_action",
+            "context_unavailable",
+            "router_error"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "Blocker",
+      "type": "object"
+    },
+    "CheckKind": {
+      "enum": [
+        "lint",
+        "test",
+        "terraform_validate",
+        "terraform_plan",
+        "ansible_check",
+        "puppet_validate",
+        "custom"
+      ],
+      "title": "CheckKind",
+      "type": "string"
+    },
+    "Complexity": {
+      "enum": [
+        "trivial",
+        "simple",
+        "moderate",
+        "complex"
+      ],
+      "title": "Complexity",
+      "type": "string"
+    },
+    "Contributor": {
+      "additionalProperties": false,
+      "description": "A model that changed the final diff, including integration changes.",
+      "properties": {
+        "manufacturer": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Manufacturer",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "roles": {
+          "items": {
+            "enum": [
+              "implementer",
+              "integrator"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Roles",
+          "type": "array"
+        }
+      },
+      "required": [
+        "model",
+        "manufacturer",
+        "roles"
+      ],
+      "title": "Contributor",
+      "type": "object"
+    },
+    "Cost": {
+      "additionalProperties": false,
+      "description": "An amount of money together with how much is actually known about it.\n\n``unknown`` and ``subscription`` carry no amount on purpose: a missing price is\nnever reported as zero and a subscription has no reliable marginal price.",
+      "properties": {
+        "basis": {
+          "enum": [
+            "measured",
+            "estimated",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usd"
+        }
+      },
+      "required": [
+        "basis"
+      ],
+      "title": "Cost",
+      "type": "object"
+    },
+    "CostSummary": {
+      "additionalProperties": false,
+      "description": "Measured charges, estimates and unknowns are reported apart, never summed.",
+      "properties": {
+        "by_model": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModelCost"
+          },
+          "title": "By Model",
+          "type": "array"
+        },
+        "estimated": {
+          "$ref": "#/$defs/Cost"
+        },
+        "measured": {
+          "$ref": "#/$defs/Cost"
+        },
+        "unknown_usage_runs": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Unknown Usage Runs",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "measured",
+        "estimated"
+      ],
+      "title": "CostSummary",
+      "type": "object"
+    },
+    "EffectiveRisk": {
+      "additionalProperties": false,
+      "description": "The decision the router acts on. Only policy code produces it.",
+      "properties": {
+        "complexity": {
+          "$ref": "#/$defs/Complexity"
+        },
+        "decided_by": {
+          "const": "policy",
+          "title": "Decided By",
+          "type": "string"
+        },
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "requires_human_approval": {
+          "title": "Requires Human Approval",
+          "type": "boolean"
+        },
+        "requires_independent_review": {
+          "title": "Requires Independent Review",
+          "type": "boolean"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        }
+      },
+      "required": [
+        "decided_by",
+        "policy_version",
+        "risk",
+        "complexity",
+        "requires_independent_review",
+        "requires_human_approval"
+      ],
+      "title": "EffectiveRisk",
+      "type": "object"
+    },
+    "EvidenceProducer": {
+      "additionalProperties": false,
+      "description": "Who produced the evidence. A model is not a possible producer.\n\nExternal CI names the job that ran, so the gate can compare it with the job\nthe project configuration requires.",
+      "properties": {
+        "id": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job"
+        },
+        "kind": {
+          "enum": [
+            "trusted_runner",
+            "external_ci"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "pattern": "^https://[^\\s@]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "EvidenceProducer",
+      "type": "object"
+    },
+    "ExecutionPlan": {
+      "additionalProperties": false,
+      "description": "A plan describes work; it does not authorize it.\n\nA plan produced in plan mode may propose implementation nodes. Whether any\nnode is dispatched is decided by the run's immutable mode and policy.",
+      "properties": {
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "estimate": {
+          "$ref": "#/$defs/Cost"
+        },
+        "limits": {
+          "$ref": "#/$defs/PlanLimits"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/PlanNode"
+          },
+          "minItems": 1,
+          "title": "Nodes",
+          "type": "array"
+        },
+        "origin": {
+          "$ref": "#/$defs/PlanOrigin"
+        },
+        "plan_id": {
+          "pattern": "^plan_[0-9a-f]{32}$",
+          "title": "Plan Id",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract_version",
+        "plan_id",
+        "run_id",
+        "mode",
+        "origin",
+        "limits",
+        "nodes",
+        "estimate"
+      ],
+      "title": "ExecutionPlan",
+      "type": "object"
+    },
+    "ExternalAction": {
+      "additionalProperties": false,
+      "description": "An external effect the run attempted, as the ledger knows it.\n\nA push is one action per head revision: pushing a corrected revision is a new\naction, not a repetition of the first. A run opens at most one merge request,\nfor its run branch. ``uncertain`` means the external system could not say\nwhether the action happened.",
+      "properties": {
+        "key": {
+          "enum": [
+            "push-run-branch",
+            "open-merge-request"
+          ],
+          "title": "Key",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "state": {
+          "enum": [
+            "confirmed",
+            "absent",
+            "uncertain"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "state"
+      ],
+      "title": "ExternalAction",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "evidence": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Evidence",
+          "type": "string"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "resolved": {
+          "default": false,
+          "title": "Resolved",
+          "type": "boolean"
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "warning",
+            "suggestion"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "title",
+        "body",
+        "evidence",
+        "uncertainty"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "GateDecision": {
+      "additionalProperties": false,
+      "description": "Deterministic decision about one revision of one run's patch. Never a model's vote.\n\nProduced by ``agent_router.contracts.gate.decide`` from a ``Candidate`` and\ntrusted inputs. It names the run it was made for, so it cannot be recorded for\nanother, and the evidence it rests on, so the result that carries it can be\nchecked against the same evidence and no other. ``required_checks`` is what the\npinned project configuration required, not a statement the result makes about\nitself.",
+      "properties": {
+        "blockers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Blocker"
+          },
+          "title": "Blockers",
+          "type": "array"
+        },
+        "decided_by": {
+          "const": "policy",
+          "title": "Decided By",
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "accepted",
+            "blocked"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "evidence": {
+          "default": [],
+          "items": {
+            "pattern": "^ev_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "required_checks": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Required Checks",
+          "type": "array"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/RevisionSubject"
+        }
+      },
+      "required": [
+        "decided_by",
+        "policy_version",
+        "run_id",
+        "subject",
+        "decision",
+        "required_checks"
+      ],
+      "title": "GateDecision",
+      "type": "object"
+    },
+    "GateEvidence": {
+      "additionalProperties": false,
+      "description": "Result of one deterministic check for one exact revision.\n\nEvidence comes from a trusted runner or external CI. An implementer's\nstatement that tests passed is not evidence and has no representation here.\n\nInfrastructure plan evidence carries the plan itself as an artifact bound to\nthe same revisions. ``destructive_changes`` counts every resource the plan\ndeletes or replaces; ``replacements`` is the part of them that is recreated.\nA plan job that failed before producing a plan reports neither.",
+      "properties": {
+        "artifacts": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "check": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Check",
+          "type": "string"
+        },
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "destructive_changes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Destructive Changes"
+        },
+        "evidence_id": {
+          "pattern": "^ev_[0-9a-f]{32}$",
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "finished_at": {
+          "format": "date-time",
+          "title": "Finished At",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CheckKind"
+        },
+        "plan_digest": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Digest"
+        },
+        "producer": {
+          "$ref": "#/$defs/EvidenceProducer"
+        },
+        "replacements": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replacements"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/RevisionSubject"
+        }
+      },
+      "required": [
+        "contract_version",
+        "evidence_id",
+        "run_id",
+        "check",
+        "kind",
+        "subject",
+        "status",
+        "producer",
+        "started_at",
+        "finished_at"
+      ],
+      "title": "GateEvidence",
+      "type": "object"
+    },
+    "Level": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Level",
+      "type": "string"
+    },
+    "Lineage": {
+      "additionalProperties": false,
+      "description": "Parentage of a run. The root run has depth 0 and no parent.",
+      "properties": {
+        "depth": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Depth",
+          "type": "integer"
+        },
+        "parent_run_id": {
+          "anyOf": [
+            {
+              "pattern": "^run_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Run Id"
+        },
+        "root_run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Root Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root_run_id",
+        "depth"
+      ],
+      "title": "Lineage",
+      "type": "object"
+    },
+    "Mode": {
+      "description": "Immutable for the lifetime of a run; ``plan`` never becomes ``execute``.",
+      "enum": [
+        "plan",
+        "execute"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "ModelBinding": {
+      "additionalProperties": false,
+      "description": "Requested registry model and the model the runtime actually reported.",
+      "properties": {
+        "actual_model": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actual Model"
+        },
+        "manufacturer": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Manufacturer",
+          "type": "string"
+        },
+        "registry_id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Registry Id",
+          "type": "string"
+        },
+        "requested_model": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Requested Model",
+          "type": "string"
+        },
+        "runtime_adapter": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Runtime Adapter",
+          "type": "string"
+        }
+      },
+      "required": [
+        "registry_id",
+        "manufacturer",
+        "runtime_adapter",
+        "requested_model"
+      ],
+      "title": "ModelBinding",
+      "type": "object"
+    },
+    "ModelCost": {
+      "additionalProperties": false,
+      "properties": {
+        "cost": {
+          "$ref": "#/$defs/Cost"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "cost"
+      ],
+      "title": "ModelCost",
+      "type": "object"
+    },
+    "ModelRiskClaim": {
+      "additionalProperties": false,
+      "description": "Structured classifier output. A claim, never proof of low risk.",
+      "properties": {
+        "blast_radius": {
+          "$ref": "#/$defs/Level"
+        },
+        "complexity": {
+          "$ref": "#/$defs/Complexity"
+        },
+        "data_sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "dependencies": {
+          "default": [],
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "production_impact": {
+          "title": "Production Impact",
+          "type": "boolean"
+        },
+        "rationale": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "required_capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Required Capabilities",
+          "type": "array"
+        },
+        "reversibility": {
+          "enum": [
+            "reversible",
+            "hard_to_reverse",
+            "irreversible"
+          ],
+          "title": "Reversibility",
+          "type": "string"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "source": {
+          "const": "model",
+          "title": "Source",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "source",
+        "model",
+        "risk",
+        "complexity",
+        "blast_radius",
+        "uncertainty",
+        "reversibility",
+        "production_impact",
+        "data_sensitivity",
+        "rationale"
+      ],
+      "title": "ModelRiskClaim",
+      "type": "object"
+    },
+    "NodeRouting": {
+      "additionalProperties": false,
+      "description": "The registry model the router would dispatch a node to.\n\nA proposal computed by router code from the registry and policy, shown in\nplan mode. It authorizes nothing: every dispatch is decided again when it\nhappens, and may choose differently (quota, fallback, a reassessed risk).\nWithout a model, ``reason`` says why none is available for the node.",
+      "properties": {
+        "manufacturer": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Manufacturer"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "proposed_by": {
+          "const": "router",
+          "title": "Proposed By",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposed_by",
+        "reason"
+      ],
+      "title": "NodeRouting",
+      "type": "object"
+    },
+    "NormalizedError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "timeout",
+            "cancelled",
+            "interrupted",
+            "quota_exhausted",
+            "rate_limited",
+            "auth_failed",
+            "runtime_missing",
+            "malformed_output",
+            "model_mismatch",
+            "policy_denied",
+            "tool_denied",
+            "budget_exceeded",
+            "internal"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "title": "NormalizedError",
+      "type": "object"
+    },
+    "PatchResult": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Branch"
+        },
+        "diff": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "merge_request_url": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "pattern": "^https://[^\\s@]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Merge Request Url"
+        },
+        "subject": {
+          "$ref": "#/$defs/RevisionSubject"
+        }
+      },
+      "required": [
+        "subject",
+        "diff"
+      ],
+      "title": "PatchResult",
+      "type": "object"
+    },
+    "PlanLimits": {
+      "additionalProperties": false,
+      "description": "Authoritative bounds taken from policy, never from the planner.",
+      "properties": {
+        "decided_by": {
+          "const": "policy",
+          "title": "Decided By",
+          "type": "string"
+        },
+        "max_depth": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_fan_out": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Fan Out",
+          "type": "integer"
+        },
+        "max_nodes": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Nodes",
+          "type": "integer"
+        },
+        "max_parallel": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Parallel",
+          "type": "integer"
+        },
+        "max_retries": {
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Policy Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decided_by",
+        "policy_version",
+        "max_nodes",
+        "max_depth",
+        "max_fan_out",
+        "max_parallel",
+        "max_retries"
+      ],
+      "title": "PlanLimits",
+      "type": "object"
+    },
+    "PlanNode": {
+      "additionalProperties": false,
+      "description": "A proposed node with what the router adds to it.",
+      "properties": {
+        "capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "depends_on": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "instructions": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "investigator",
+            "implementer",
+            "integrator",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "routing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeRouting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "write_scope": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Write Scope",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "title",
+        "instructions"
+      ],
+      "title": "PlanNode",
+      "type": "object"
+    },
+    "PlanOrigin": {
+      "additionalProperties": false,
+      "description": "``direct`` is the deterministic single-worker path; ``model`` is planner output.",
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "source": {
+          "enum": [
+            "direct",
+            "model"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "title": "PlanOrigin",
+      "type": "object"
+    },
+    "PolicyFloor": {
+      "additionalProperties": false,
+      "description": "A deterministic rule that matched and the minimum risk it imposes.",
+      "properties": {
+        "min_risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "origin": {
+          "enum": [
+            "trusted",
+            "project"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "rule": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "origin",
+        "min_risk",
+        "reason"
+      ],
+      "title": "PolicyFloor",
+      "type": "object"
+    },
+    "ReviewInputs": {
+      "additionalProperties": false,
+      "description": "What the reviewer was given: requirements, evidence, the diff. No rationale first.\n\n``requirements`` lists the digest of every requirement item of the run's\ncontext, the person's own instructions included. A review that saw only some\nof them did not review against the task.",
+      "properties": {
+        "evidence": {
+          "default": [],
+          "items": {
+            "pattern": "^ev_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "implementer_rationale_included": {
+          "title": "Implementer Rationale Included",
+          "type": "boolean"
+        },
+        "requirements": {
+          "items": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "requirements",
+        "implementer_rationale_included"
+      ],
+      "title": "ReviewInputs",
+      "type": "object"
+    },
+    "ReviewOpinion": {
+      "additionalProperties": false,
+      "description": "What a reviewer returns: findings and a verdict.\n\nThis is the whole of the reviewer's own output and, like all model output, a\nclaim. Who reviewed, which revision, and what they were given is recorded by\nthe router in ``ReviewResult`` and cannot be stated here.",
+      "properties": {
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "findings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "verdict": {
+          "enum": [
+            "approve",
+            "request_changes",
+            "abstain"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract_version",
+        "verdict"
+      ],
+      "title": "ReviewOpinion",
+      "type": "object"
+    },
+    "ReviewResult": {
+      "additionalProperties": false,
+      "description": "The router's record of one review of one revision.\n\nOnly ``opinion`` comes from the reviewer. An approving opinion is an input to\nthe gate, not an authorization: it counts only when the reviewer is\nindependent of every manufacturer that contributed to the reviewed diff, when\nthe recorded dispatch really was that reviewer, and never for a later revision.",
+      "properties": {
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "contributors": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Contributors",
+          "type": "array"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "inputs": {
+          "$ref": "#/$defs/ReviewInputs"
+        },
+        "opinion": {
+          "$ref": "#/$defs/ReviewOpinion"
+        },
+        "review_id": {
+          "pattern": "^rev_[0-9a-f]{32}$",
+          "title": "Review Id",
+          "type": "string"
+        },
+        "reviewer": {
+          "$ref": "#/$defs/Reviewer"
+        },
+        "round": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Round",
+          "type": "integer"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/RevisionSubject"
+        }
+      },
+      "required": [
+        "contract_version",
+        "review_id",
+        "run_id",
+        "reviewer",
+        "subject",
+        "contributors",
+        "inputs",
+        "round",
+        "opinion",
+        "created_at"
+      ],
+      "title": "ReviewResult",
+      "type": "object"
+    },
+    "Reviewer": {
+      "additionalProperties": false,
+      "description": "The registry model that reviewed and the dispatch that proves it.\n\nv1 has no human reviewer. A person reviews the returned patch or the merge\nrequest outside the router, where the model of their session cannot speak\nfor them.",
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "manufacturer": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Manufacturer",
+          "type": "string"
+        },
+        "registry_id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Registry Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "registry_id",
+        "manufacturer",
+        "agent_run_id"
+      ],
+      "title": "Reviewer",
+      "type": "object"
+    },
+    "RevisionSubject": {
+      "additionalProperties": false,
+      "description": "The exact change a review or a check looked at.",
+      "properties": {
+        "base_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Base Revision",
+          "type": "string"
+        },
+        "diff_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Diff Digest",
+          "type": "string"
+        },
+        "head_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Head Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_revision",
+        "head_revision",
+        "diff_digest"
+      ],
+      "title": "RevisionSubject",
+      "type": "object"
+    },
+    "RiskAssessment": {
+      "additionalProperties": false,
+      "description": "Complexity and risk are independent; risk can only be raised by evidence.\n\nThe effective risk is at least the highest of: every matched floor, the\nmodel's own claim, and ``high`` when the claim is missing or highly uncertain.",
+      "properties": {
+        "assessed_at": {
+          "format": "date-time",
+          "title": "Assessed At",
+          "type": "string"
+        },
+        "assessment_id": {
+          "pattern": "^risk_[0-9a-f]{32}$",
+          "title": "Assessment Id",
+          "type": "string"
+        },
+        "claim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRiskClaim"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "effective": {
+          "$ref": "#/$defs/EffectiveRisk"
+        },
+        "floors": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PolicyFloor"
+          },
+          "title": "Floors",
+          "type": "array"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/RiskSubject"
+        }
+      },
+      "required": [
+        "contract_version",
+        "assessment_id",
+        "run_id",
+        "subject",
+        "effective",
+        "assessed_at"
+      ],
+      "title": "RiskAssessment",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "RiskSubject": {
+      "additionalProperties": false,
+      "description": "What was assessed: the request, a plan, or the actual final diff.",
+      "properties": {
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "request",
+            "plan",
+            "diff"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "digest"
+      ],
+      "title": "RiskSubject",
+      "type": "object"
+    },
+    "Role": {
+      "enum": [
+        "classifier",
+        "planner",
+        "investigator",
+        "implementer",
+        "integrator",
+        "reviewer"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "Sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "description": "Token counts as reported by the runtime; ``None`` means not reported.",
+      "properties": {
+        "cached_input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cached Input Tokens"
+        },
+        "cost": {
+          "$ref": "#/$defs/Cost"
+        },
+        "input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Tokens"
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Tokens"
+        }
+      },
+      "required": [
+        "cost"
+      ],
+      "title": "Usage",
+      "type": "object"
+    },
+    "UseMode": {
+      "description": "Personal user-triggered delegation and shared/unattended execution are distinct.",
+      "enum": [
+        "personal_interactive",
+        "unattended"
+      ],
+      "title": "UseMode",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:TaskResult",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What ``task_result`` returns for a terminal run.\n\nThe router returns a plan, or a patch/merge request with evidence. It never\ndeploys: ``deployed`` is constant.\n\nValidation makes a result consistent with itself: an accepted patch has\npassing evidence and an independent approval for the same revision, recorded\nby dispatches the result contains. Whether those records are the ones the\nrun's pinned configuration, policy and registry demand is decided by the gate\n(``agent_router.contracts.gate``) from trusted inputs this document cannot\nsupply about itself.",
+  "properties": {
+    "agent_runs": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AgentRun"
+      },
+      "title": "Agent Runs",
+      "type": "array"
+    },
+    "blockers": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Blocker"
+      },
+      "title": "Blockers",
+      "type": "array"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "contributors": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Contributor"
+      },
+      "title": "Contributors",
+      "type": "array"
+    },
+    "cost": {
+      "$ref": "#/$defs/CostSummary"
+    },
+    "deployed": {
+      "const": false,
+      "title": "Deployed",
+      "type": "boolean"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NormalizedError"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "evidence": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/GateEvidence"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "external_actions": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ExternalAction"
+      },
+      "title": "External Actions",
+      "type": "array"
+    },
+    "finished_at": {
+      "format": "date-time",
+      "title": "Finished At",
+      "type": "string"
+    },
+    "gate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GateDecision"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "mode": {
+      "$ref": "#/$defs/Mode"
+    },
+    "patch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PatchResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecutionPlan"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "project": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Project",
+      "type": "string"
+    },
+    "reviews": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ReviewResult"
+      },
+      "title": "Reviews",
+      "type": "array"
+    },
+    "risk": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RiskAssessment"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "completed",
+        "blocked",
+        "failed",
+        "cancelled"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "run_id",
+    "project",
+    "mode",
+    "status",
+    "cost",
+    "deployed",
+    "finished_at"
+  ],
+  "title": "TaskResult",
+  "type": "object"
+}

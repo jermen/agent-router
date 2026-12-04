@@ -1,0 +1,15 @@
+{
+  "why": "A quota is unknown or it has a limit, not both.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/2/quota",
+      "value": {
+        "kind": "unknown",
+        "limit": 48
+      }
+    }
+  ],
+  "error": "only a fixed quota states a limit"
+}

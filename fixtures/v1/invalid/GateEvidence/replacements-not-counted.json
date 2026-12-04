@@ -1,0 +1,12 @@
+{
+  "why": "A replacement destroys a resource and is counted.",
+  "base": "terraform-plan-passed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/replacements",
+      "value": 2
+    }
+  ],
+  "error": "counted among them"
+}

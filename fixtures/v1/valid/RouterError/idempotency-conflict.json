@@ -1,0 +1,6 @@
+{
+  "contract_version": "1",
+  "code": "idempotency_conflict",
+  "message": "idempotency key was already used for a different request",
+  "retryable": false
+}

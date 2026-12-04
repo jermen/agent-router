@@ -1,0 +1,12 @@
+# Architecture decision records
+
+| ADR | Decision |
+| --- | --- |
+| [0001](0001-interactive-router-python-mcp-sqlite.md) | One supervisor per principal owns live runs and recovery; Python, MCP plus a small CLI, SQLite state; no worker pool |
+| [0002](0002-component-boundaries-and-file-owners.md) | ai-rulez distributes client text, GridCTL exposes, the router decides; one owner per generated file |
+| [0003](0003-identity-authority-and-policy-precedence.md) | Identity from a credential binding; trusted policy is the ceiling for models, providers and context sources, projects only narrow; resolved workspaces; models decide nothing |
+| [0004](0004-asynchronous-run-lifecycle.md) | Submit, status, result, cancel; one result type; idempotency, immutable mode, races, the two external actions, retention, recovery |
+| [0005](0005-untrusted-output-evidence-and-review.md) | Model output is a claim wrapped by a router record; evidence and review are bound to an exact revision; the gate and its trusted inputs; checks in CI |
+| [0006](0006-isolation-beyond-worktrees.md) | Worktrees isolate edits; process, filesystem, tool and credential controls isolate the agent |
+| [0007](0007-compatibility-pins.md) | Pinned versions of GridCTL, ai-rulez and the native clients, what the design assumes of them; role isolation by separate gateway instances; use modes and paid fallback |
+| [0008](0008-remaining-implementation-choices.md) | Choices left to later tickets, their owners and constraints; contract evolution |

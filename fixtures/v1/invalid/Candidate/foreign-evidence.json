@@ -1,0 +1,17 @@
+{
+  "why": "A candidate cannot include another run's records.",
+  "base": "checked-and-reviewed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/evidence/0/run_id",
+      "value": "run_000000000000000000000000000000ff"
+    },
+    {
+      "op": "replace",
+      "path": "/evidence/0/artifacts",
+      "value": []
+    }
+  ],
+  "error": "another run's records"
+}

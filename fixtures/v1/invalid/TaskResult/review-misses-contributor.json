@@ -1,0 +1,29 @@
+{
+  "why": "A review that did not cover every contributing manufacturer does not approve the integrated diff.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/agent_runs/5/model",
+      "value": {
+        "registry_id": "kimi-coder",
+        "manufacturer": "moonshot",
+        "runtime_adapter": "openai-compatible",
+        "requested_model": "kimi-k2.7-code",
+        "actual_model": "kimi-k2.7-code"
+      }
+    },
+    {
+      "op": "add",
+      "path": "/contributors/-",
+      "value": {
+        "model": "kimi-coder",
+        "manufacturer": "moonshot",
+        "roles": [
+          "implementer"
+        ]
+      }
+    }
+  ],
+  "error": "no approving review of this diff"
+}

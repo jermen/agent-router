@@ -1,0 +1,16 @@
+{
+  "why": "A subscription login cannot carry metered API cost.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/2/cost",
+      "value": {
+        "kind": "metered",
+        "input_usd_per_mtok": "2.00",
+        "output_usd_per_mtok": "8.00"
+      }
+    }
+  ],
+  "error": "metered cost belongs to API-key auth"
+}

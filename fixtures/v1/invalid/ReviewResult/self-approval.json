@@ -1,0 +1,14 @@
+{
+  "why": "A reviewer cannot approve work of its own manufacturer.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/contributors",
+      "value": [
+        "anthropic"
+      ]
+    }
+  ],
+  "error": "cannot approve work of its own manufacturer"
+}

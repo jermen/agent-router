@@ -1,0 +1,14 @@
+{
+  "why": "A proposal must be acyclic before limits are even applied.",
+  "base": "planner-output.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/nodes/0/depends_on",
+      "value": [
+        "review"
+      ]
+    }
+  ],
+  "error": "contain a cycle"
+}

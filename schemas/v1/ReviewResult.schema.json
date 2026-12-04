@@ -1,0 +1,284 @@
+{
+  "$defs": {
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "evidence": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Evidence",
+          "type": "string"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "resolved": {
+          "default": false,
+          "title": "Resolved",
+          "type": "boolean"
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "warning",
+            "suggestion"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "title",
+        "body",
+        "evidence",
+        "uncertainty"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "Level": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Level",
+      "type": "string"
+    },
+    "ReviewInputs": {
+      "additionalProperties": false,
+      "description": "What the reviewer was given: requirements, evidence, the diff. No rationale first.\n\n``requirements`` lists the digest of every requirement item of the run's\ncontext, the person's own instructions included. A review that saw only some\nof them did not review against the task.",
+      "properties": {
+        "evidence": {
+          "default": [],
+          "items": {
+            "pattern": "^ev_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "implementer_rationale_included": {
+          "title": "Implementer Rationale Included",
+          "type": "boolean"
+        },
+        "requirements": {
+          "items": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "requirements",
+        "implementer_rationale_included"
+      ],
+      "title": "ReviewInputs",
+      "type": "object"
+    },
+    "ReviewOpinion": {
+      "additionalProperties": false,
+      "description": "What a reviewer returns: findings and a verdict.\n\nThis is the whole of the reviewer's own output and, like all model output, a\nclaim. Who reviewed, which revision, and what they were given is recorded by\nthe router in ``ReviewResult`` and cannot be stated here.",
+      "properties": {
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "findings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "verdict": {
+          "enum": [
+            "approve",
+            "request_changes",
+            "abstain"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract_version",
+        "verdict"
+      ],
+      "title": "ReviewOpinion",
+      "type": "object"
+    },
+    "Reviewer": {
+      "additionalProperties": false,
+      "description": "The registry model that reviewed and the dispatch that proves it.\n\nv1 has no human reviewer. A person reviews the returned patch or the merge\nrequest outside the router, where the model of their session cannot speak\nfor them.",
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "manufacturer": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Manufacturer",
+          "type": "string"
+        },
+        "registry_id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Registry Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "registry_id",
+        "manufacturer",
+        "agent_run_id"
+      ],
+      "title": "Reviewer",
+      "type": "object"
+    },
+    "RevisionSubject": {
+      "additionalProperties": false,
+      "description": "The exact change a review or a check looked at.",
+      "properties": {
+        "base_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Base Revision",
+          "type": "string"
+        },
+        "diff_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Diff Digest",
+          "type": "string"
+        },
+        "head_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Head Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_revision",
+        "head_revision",
+        "diff_digest"
+      ],
+      "title": "RevisionSubject",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:ReviewResult",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The router's record of one review of one revision.\n\nOnly ``opinion`` comes from the reviewer. An approving opinion is an input to\nthe gate, not an authorization: it counts only when the reviewer is\nindependent of every manufacturer that contributed to the reviewed diff, when\nthe recorded dispatch really was that reviewer, and never for a later revision.",
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "contributors": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Contributors",
+      "type": "array"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "inputs": {
+      "$ref": "#/$defs/ReviewInputs"
+    },
+    "opinion": {
+      "$ref": "#/$defs/ReviewOpinion"
+    },
+    "review_id": {
+      "pattern": "^rev_[0-9a-f]{32}$",
+      "title": "Review Id",
+      "type": "string"
+    },
+    "reviewer": {
+      "$ref": "#/$defs/Reviewer"
+    },
+    "round": {
+      "maximum": 5,
+      "minimum": 1,
+      "title": "Round",
+      "type": "integer"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "subject": {
+      "$ref": "#/$defs/RevisionSubject"
+    }
+  },
+  "required": [
+    "contract_version",
+    "review_id",
+    "run_id",
+    "reviewer",
+    "subject",
+    "contributors",
+    "inputs",
+    "round",
+    "opinion",
+    "created_at"
+  ],
+  "title": "ReviewResult",
+  "type": "object"
+}

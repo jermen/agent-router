@@ -1,0 +1,12 @@
+{
+  "why": "Findings point inside the repository.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/opinion/findings/0/file",
+      "value": "../../etc/shadow"
+    }
+  ],
+  "error": "repository-relative file"
+}

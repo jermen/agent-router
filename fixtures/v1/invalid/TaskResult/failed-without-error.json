@@ -1,0 +1,11 @@
+{
+  "why": "A failed result says what failed.",
+  "base": "execute-failed-runtime-missing.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/error"
+    }
+  ],
+  "error": "carries its error"
+}

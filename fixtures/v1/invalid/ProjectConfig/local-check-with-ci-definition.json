@@ -1,0 +1,14 @@
+{
+  "why": "A local check has no pipeline definition.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/checks/0/ci_definition",
+      "value": [
+        ".gitlab-ci.yml"
+      ]
+    }
+  ],
+  "error": "names the files that define it"
+}

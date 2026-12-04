@@ -1,0 +1,29 @@
+{
+  "why": "The result lists the checks it passed. The gate takes the required checks from the project configuration, which asks for one more.",
+  "journey": "execute-accepted",
+  "patch": {
+    "project": [
+      {
+        "op": "add",
+        "path": "/checks/-",
+        "value": {
+          "id": "policy-test",
+          "kind": "custom",
+          "argv": [
+            "conftest",
+            "test",
+            "."
+          ]
+        }
+      },
+      {
+        "op": "add",
+        "path": "/repositories/0/required_checks/-",
+        "value": "policy-test"
+      }
+    ]
+  },
+  "blockers": [
+    "missing_evidence"
+  ]
+}

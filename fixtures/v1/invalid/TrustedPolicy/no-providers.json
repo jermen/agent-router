@@ -1,0 +1,11 @@
+{
+  "why": "Who may serve a model is decided, not left open.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/allowed_providers"
+    }
+  ],
+  "error": "allowed_providers"
+}

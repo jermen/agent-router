@@ -1,0 +1,12 @@
+{
+  "why": "A destructive plan is never accepted automatically.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/evidence/2/destructive_changes",
+      "value": 2
+    }
+  ],
+  "error": "destructive infrastructure plan"
+}

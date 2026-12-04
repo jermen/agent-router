@@ -1,0 +1,29 @@
+{
+  "why": "The same records, but the caller stated no budget: moving from a subscription to a metered model was not theirs to be surprised by.",
+  "journey": "execute-accepted-paid-fallback",
+  "patch": {
+    "request": [
+      {
+        "op": "remove",
+        "path": "/budget"
+      }
+    ],
+    "identity": [
+      {
+        "op": "replace",
+        "path": "/request_fingerprint",
+        "value": "sha256:5d23fa7235e9bf50391636300c21db4dab116f98ccca7abb56eefb8fc3340d65"
+      }
+    ],
+    "context": [
+      {
+        "op": "replace",
+        "path": "/request_fingerprint",
+        "value": "sha256:5d23fa7235e9bf50391636300c21db4dab116f98ccca7abb56eefb8fc3340d65"
+      }
+    ]
+  },
+  "blockers": [
+    "paid_fallback_consent"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "why": "Only an execute run has a candidate patch.",
+  "base": "checked-and-reviewed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/mode",
+      "value": "plan"
+    },
+    {
+      "op": "replace",
+      "path": "/plan/mode",
+      "value": "plan"
+    }
+  ],
+  "error": "only an execute run has a candidate patch"
+}

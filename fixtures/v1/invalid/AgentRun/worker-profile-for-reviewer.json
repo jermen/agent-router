@@ -1,0 +1,12 @@
+{
+  "why": "The tool profile follows the role.",
+  "base": "reviewer-read-only.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/mcp_profile",
+      "value": "worker"
+    }
+  ],
+  "error": "runs with the 'reviewer'"
+}

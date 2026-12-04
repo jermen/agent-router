@@ -1,0 +1,12 @@
+{
+  "why": "A review that refers to evidence the run does not have for this revision does not count.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/reviews/0/inputs/evidence/-",
+      "value": "ev_0000000000000000000000000000004d"
+    }
+  ],
+  "error": "no approving review of this diff"
+}

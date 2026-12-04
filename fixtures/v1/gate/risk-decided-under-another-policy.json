@@ -1,0 +1,16 @@
+{
+  "why": "The project policy changed while the run was in flight: risk decided under the old version does not carry over.",
+  "journey": "execute-accepted",
+  "patch": {
+    "project_policy": [
+      {
+        "op": "replace",
+        "path": "/version",
+        "value": "2"
+      }
+    ]
+  },
+  "blockers": [
+    "stale_evidence"
+  ]
+}

@@ -1,0 +1,16 @@
+description: 'autoroute OPS-1240: Codex implements and integrates, CI plans, Claude reviews, the gate
+  accepts and a merge request is opened.'
+request: TaskRequest/execute-jira-with-instructions.json
+identity: RunIdentity/root-execute.json
+context: TaskContext/jira-and-openviking.json
+result: TaskResult/execute-accepted.json
+project: ProjectConfig/infra.yaml
+trusted_policy: TrustedPolicy/acme.yaml
+registry: ModelRegistry/three-manufacturers.yaml
+bindings: LocalBindings/gateway.yaml
+project_policy: ProjectPolicy/infra-narrowing.yaml
+changed_paths:
+- modules/network/staging/sg.tf
+- docs/network.md
+expect:
+  blockers: []

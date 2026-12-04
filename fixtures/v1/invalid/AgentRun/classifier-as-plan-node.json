@@ -1,0 +1,12 @@
+{
+  "why": "Classification is the router's own step, not a plan node.",
+  "base": "classifier-without-workspace.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/node",
+      "value": "inspect-network"
+    }
+  ],
+  "error": "router's own nodes"
+}

@@ -1,0 +1,16 @@
+{
+  "why": "Evidence from a CI job other than the one the project names for the check does not count.",
+  "journey": "execute-accepted",
+  "patch": {
+    "result": [
+      {
+        "op": "replace",
+        "path": "/evidence/2/producer/job",
+        "value": "plan:sandbox"
+      }
+    ]
+  },
+  "blockers": [
+    "missing_evidence"
+  ]
+}

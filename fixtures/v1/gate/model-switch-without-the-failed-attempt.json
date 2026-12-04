@@ -1,0 +1,15 @@
+{
+  "why": "The second attempt ran on another model and does not say which attempt it replaces. The router reads a change of model from the attempts themselves: without the failed attempt it names, it is not a fallback the registry or the caller allowed.",
+  "journey": "execute-accepted-paid-fallback",
+  "patch": {
+    "candidate": [
+      {
+        "op": "remove",
+        "path": "/agent_runs/2/fallback_of"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

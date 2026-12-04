@@ -1,0 +1,305 @@
+{
+  "$defs": {
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_agent_runs": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Agent Runs",
+          "type": "integer"
+        },
+        "max_cost_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Max Cost Usd"
+        },
+        "max_parallel": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Parallel",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_cost_usd",
+        "max_agent_runs",
+        "max_parallel"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "DelegationLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max_depth": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_fan_out": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Fan Out",
+          "type": "integer"
+        },
+        "max_lineage_depth": {
+          "maximum": 4,
+          "minimum": 1,
+          "title": "Max Lineage Depth",
+          "type": "integer"
+        },
+        "max_nodes": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Nodes",
+          "type": "integer"
+        },
+        "max_retries": {
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_nodes",
+        "max_depth",
+        "max_fan_out",
+        "max_retries",
+        "max_lineage_depth"
+      ],
+      "title": "DelegationLimits",
+      "type": "object"
+    },
+    "Mode": {
+      "description": "Immutable for the lifetime of a run; ``plan`` never becomes ``execute``.",
+      "enum": [
+        "plan",
+        "execute"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "ProjectGrant": {
+      "additionalProperties": false,
+      "description": "Which principals may select a project, and what the project may read.\n\nSelecting a project grants nothing more. ``jira_projects`` and\n``openviking_roots`` are the ceiling for the context sources a repository's\nown configuration can name, so two projects behind the same credentials still\nread only what the operator gave each of them.",
+      "properties": {
+        "jira_projects": {
+          "default": [],
+          "items": {
+            "pattern": "^[A-Z][A-Z0-9]{1,15}$",
+            "type": "string"
+          },
+          "title": "Jira Projects",
+          "type": "array"
+        },
+        "openviking_roots": {
+          "default": [],
+          "items": {
+            "maxLength": 500,
+            "pattern": "^viking://[^\\s?#]+$",
+            "type": "string"
+          },
+          "title": "Openviking Roots",
+          "type": "array"
+        },
+        "principals": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Principals",
+          "type": "array"
+        },
+        "project": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Project",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "principals"
+      ],
+      "title": "ProjectGrant",
+      "type": "object"
+    },
+    "RiskFloorRule": {
+      "additionalProperties": false,
+      "description": "Deterministic floor: matching paths or keywords raise the minimum risk.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "keywords": {
+          "default": [],
+          "items": {
+            "maxLength": 80,
+            "minLength": 2,
+            "type": "string"
+          },
+          "title": "Keywords",
+          "type": "array"
+        },
+        "min_risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "min_risk",
+        "reason"
+      ],
+      "title": "RiskFloorRule",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "Sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:TrustedPolicy",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Permission ceiling for one tenant, owned by the installation's operator.",
+  "properties": {
+    "allowed_capabilities": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+        "type": "string"
+      },
+      "title": "Allowed Capabilities",
+      "type": "array"
+    },
+    "allowed_manufacturers": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Allowed Manufacturers",
+      "type": "array"
+    },
+    "allowed_modes": {
+      "items": {
+        "$ref": "#/$defs/Mode"
+      },
+      "minItems": 1,
+      "title": "Allowed Modes",
+      "type": "array"
+    },
+    "allowed_providers": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Allowed Providers",
+      "type": "array"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "grants": {
+      "items": {
+        "$ref": "#/$defs/ProjectGrant"
+      },
+      "title": "Grants",
+      "type": "array"
+    },
+    "human_approval_from": {
+      "$ref": "#/$defs/RiskLevel"
+    },
+    "limits": {
+      "$ref": "#/$defs/DelegationLimits"
+    },
+    "max_sensitivity": {
+      "$ref": "#/$defs/Sensitivity"
+    },
+    "review_from": {
+      "$ref": "#/$defs/RiskLevel"
+    },
+    "risk_floors": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RiskFloorRule"
+      },
+      "title": "Risk Floors",
+      "type": "array"
+    },
+    "tenant": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Tenant",
+      "type": "string"
+    },
+    "version": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "tenant",
+    "version",
+    "grants",
+    "allowed_modes",
+    "allowed_manufacturers",
+    "allowed_providers",
+    "allowed_capabilities",
+    "max_sensitivity",
+    "budget",
+    "limits",
+    "review_from",
+    "human_approval_from"
+  ],
+  "title": "TrustedPolicy",
+  "type": "object"
+}

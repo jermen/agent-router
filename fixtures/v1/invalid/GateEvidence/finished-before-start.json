@@ -1,0 +1,12 @@
+{
+  "why": "Time runs forward.",
+  "base": "lint-passed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/finished_at",
+      "value": "2026-12-02T09:00:00Z"
+    }
+  ],
+  "error": "cannot finish before it starts"
+}

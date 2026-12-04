@@ -1,0 +1,137 @@
+{
+  "$defs": {
+    "Mode": {
+      "description": "Immutable for the lifetime of a run; ``plan`` never becomes ``execute``.",
+      "enum": [
+        "plan",
+        "execute"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "ProgressEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "accepted",
+            "context",
+            "classification",
+            "planning",
+            "dispatch",
+            "integration",
+            "validation",
+            "review",
+            "finalizing",
+            "recovery"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "phase",
+        "message"
+      ],
+      "title": "ProgressEvent",
+      "type": "object"
+    },
+    "RunState": {
+      "enum": [
+        "accepted",
+        "running",
+        "cancelling",
+        "completed",
+        "blocked",
+        "failed",
+        "cancelled"
+      ],
+      "title": "RunState",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:RunStatus",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cancel_requested": {
+      "title": "Cancel Requested",
+      "type": "boolean"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/Mode"
+    },
+    "progress": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProgressEvent"
+      },
+      "title": "Progress",
+      "type": "array"
+    },
+    "result_available": {
+      "title": "Result Available",
+      "type": "boolean"
+    },
+    "result_expires_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Result Expires At"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/RunState"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "run_id",
+    "mode",
+    "state",
+    "cancel_requested",
+    "result_available",
+    "updated_at"
+  ],
+  "title": "RunStatus",
+  "type": "object"
+}

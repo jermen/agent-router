@@ -1,0 +1,243 @@
+"""Lifecycle scenarios run against the reference ledger.
+
+A persistent ledger joins ``STORES`` and has to pass the same scenarios,
+including the ones that close the store and open it again.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from conftest import ROOT
+
+from agent_router.contracts import (
+    GateDecision,
+    Principal,
+    TaskRequest,
+    TaskResult,
+    decide,
+    harness,
+)
+from agent_router.contracts.api import ErrorCode
+from agent_router.contracts.lifecycle import Caller, LedgerError
+from agent_router.contracts.run import AgentRun
+
+WORLD = harness.load_world(ROOT)
+SCENARIOS = dict(harness.scenarios(ROOT))
+STORES: dict[str, harness.StoreFactory] = {"reference": harness.reference_store}
+ALICE = Caller(Principal.parse(WORLD["callers"]["alice"]["principal"]), 0)
+NOW = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+
+#: Situations the contract fixtures must cover.
+REQUIRED = {
+    "plan-to-execute-escalation",
+    "duplicate-submission",
+    "reconnect-result-retrieval",
+    "cancellation-racing-completion",
+    "cancellation-racing-external-action",
+    "cross-run-access",
+    "uncertain-external-action",
+    "corrected-revision-after-review",
+    "recovery-keeps-the-record",
+}
+
+
+def test_required_scenarios_exist() -> None:
+    assert set(SCENARIOS) >= REQUIRED
+
+
+@pytest.mark.parametrize("store", STORES)
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_scenario(name: str, store: str) -> None:
+    assert harness.run_scenario(SCENARIOS[name], WORLD, STORES[store]) == []
+
+
+def test_runner_reports_a_wrong_expectation() -> None:
+    """The runner itself must not pass vacuously."""
+    scenario: dict[str, Any] = {
+        "steps": [
+            {"op": "submit", "as": "alice", "request": "plan-ops", "expect": {"created": False}},
+            {"op": "status", "as": "bob", "run_id": "run_" + "0" * 31 + "1"},
+        ]
+    }
+    problems = harness.run_scenario(scenario, WORLD)
+    assert len(problems) == 2
+    assert "expected created=False" in problems[0]
+    assert "unexpected error 'not_found'" in problems[1]
+
+
+def test_restart_cuts_off_the_old_process() -> None:
+    """After a restart only the new ledger sees later writes: the store is reopened, not reused."""
+    scenario: dict[str, Any] = {
+        "steps": [
+            {"op": "submit", "as": "alice", "request": "plan-ops", "save_run": "run"},
+            {"op": "start", "run": "run", "expect": {"state": "running"}},
+            {"op": "restart", "expect": {"recovered": True}},
+            # The interrupted run was closed by recovery, with a result a client can read.
+            {"op": "status", "as": "alice", "run": "run", "expect": {"state": "failed"}},
+            {
+                "op": "result",
+                "as": "alice",
+                "run": "run",
+                "expect": {"status": "failed", "failure": "interrupted", "actions": {}},
+            },
+            # The same request with the same key still answers with that run.
+            {
+                "op": "submit",
+                "as": "alice",
+                "request": "plan-ops",
+                "expect": {"created": False, "run": "run", "state": "failed"},
+            },
+        ]
+    }
+    assert harness.run_scenario(scenario, WORLD) == []
+
+
+def test_results_offered_to_the_ledger_are_typed() -> None:
+    """Every result template of the scenario world is a valid ``TaskResult`` fixture."""
+    valid = {f.id for f in harness.fixtures(ROOT) if f.valid}
+    assert WORLD["results"]
+    for name, template in WORLD["results"].items():
+        assert template["mode"] in ("plan", "execute"), name
+    assert {
+        "valid/TaskResult/plan-completed.json",
+        "valid/TaskResult/execute-accepted.json",
+    } <= valid
+
+
+def test_run_ids_do_not_repeat_across_stores() -> None:
+    """A run ID names the run branch on a shared git host, so two routers never agree on one."""
+    from datetime import UTC, datetime
+
+    from agent_router.contracts import Principal, TaskRequest
+    from agent_router.contracts.lifecycle import Caller
+    from agent_router.contracts.result import run_branch
+
+    caller = Caller(Principal.parse(WORLD["callers"]["alice"]["principal"]), 0)
+    request = TaskRequest.parse(WORLD["requests"]["execute-ops"])
+    now = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+    issued = [
+        harness.world_store(WORLD).open().submit(caller, request, now).run_id for _ in range(3)
+    ]
+    assert len(set(issued)) == 3
+    assert all(run_branch(run_id) == f"autoroute/{run_id}" for run_id in issued)
+
+
+def _running(request: str = "execute-ops") -> tuple[Any, Any, str]:
+    """A fresh store with one running run: the store, its ledger and the run ID."""
+    store = harness.world_store(WORLD)
+    ledger = store.open()
+    run_id = ledger.submit(ALICE, TaskRequest.parse(WORLD["requests"][request]), NOW).run_id
+    ledger.start(run_id, NOW)
+    return store, ledger, run_id
+
+
+def _attempts(run_id: str) -> list[dict[str, Any]]:
+    """The failed subscription attempt and its metered fallback, as this run's."""
+    paid = harness.rebind(WORLD["results"]["execute-paid-fallback"], run_id)
+    return [run for run in paid["agent_runs"] if run["node"] == "fix-typo"]
+
+
+def _work(ledger: Any, run_id: str, documents: list[dict[str, Any]]) -> None:
+    for document in documents:
+        ledger.authorize_dispatch(run_id, AgentRun.parse(harness.opened(document)))
+        ledger.record_agent_run(run_id, AgentRun.parse(document))
+
+
+def _failed(run_id: str, attempts: list[dict[str, Any]], **fields: Any) -> TaskResult:
+    failed = harness.rebind(WORLD["results"]["execute-failed"], run_id)
+    return TaskResult.parse({**failed, "agent_runs": attempts, **fields})
+
+
+def test_a_result_is_priced_by_the_ledger() -> None:
+    """The stored cost is that of the recorded dispatches, whatever the offered result says."""
+    _store, ledger, run_id = _running()
+    attempts = _attempts(run_id)
+    _work(ledger, run_id, attempts)
+    free = {"measured": {"basis": "measured", "usd": "0"}, "estimated": {"basis": "unknown"}}
+    offered = _failed(run_id, attempts, cost=free)
+    assert offered.cost.measured.usd == Decimal("0")
+    ledger.finish(run_id, offered, NOW)
+    stored = ledger.result(ALICE, run_id, NOW)
+    assert stored.cost.measured.usd == Decimal("0.0072")
+    assert stored.cost.unknown_usage_runs == 1
+
+
+@pytest.mark.parametrize("ending", ["finish", "restart"])
+def test_what_the_ledger_accepted_it_can_always_report(ending: str) -> None:
+    """Two receipts, each the largest amount one dispatch can report, still add up."""
+    store, ledger, run_id = _running()
+    attempts = _attempts(run_id)
+    for document in attempts:
+        document["usage"] = {**document["usage"], "cost": {"basis": "estimated", "usd": "999999"}}
+    _work(ledger, run_id, attempts)
+    if ending == "finish":
+        ledger.finish(run_id, _failed(run_id, attempts), NOW)
+    else:
+        ledger = store.open()
+        ledger.recover(NOW, lambda _run, _key, _revision: "unknown")
+    stored = ledger.result(ALICE, run_id, NOW)
+    assert stored.status == "failed"
+    assert stored.cost.estimated.usd == Decimal("1999998")
+
+
+def test_a_receipt_ends_the_dispatch_that_was_authorized() -> None:
+    """The end reports state, usage and the answering model. It does not change what was asked."""
+    store, ledger, run_id = _running()
+    first, second = _attempts(run_id)
+    ledger.authorize_dispatch(run_id, AgentRun.parse(harness.opened(second)))
+    renamed = {**second["model"], "requested_model": "other", "actual_model": "other"}
+    for changed in ({"use_mode": "unattended"}, {"model": renamed}, {"attempt": 3}):
+        with pytest.raises(LedgerError) as refused:
+            ledger.record_agent_run(run_id, AgentRun.parse({**second, **changed}))
+        assert refused.value.code is ErrorCode.INTERNAL, changed
+    # The runtime may say which model really answered.
+    ledger.record_agent_run(run_id, AgentRun.parse(second))
+
+    # A dispatch that is only starting has nothing to report yet, a charge least of all.
+    early = {**harness.opened(first), "usage": second["usage"]}
+    with pytest.raises(LedgerError) as refused:
+        ledger.authorize_dispatch(run_id, AgentRun.parse(early))
+    assert refused.value.code is ErrorCode.INTERNAL
+    ledger = store.open()
+    ledger.recover(NOW, lambda _run, _key, _revision: "unknown")
+    stored = ledger.result(ALICE, run_id, NOW)
+    assert [run.use_mode.value for run in stored.agent_runs] == ["personal_interactive"]
+
+
+def test_a_refusal_under_another_policy_is_still_the_run_s_decision() -> None:
+    """The policy changed while the run was in flight: the gate refuses, and that is recorded."""
+    journeys = dict(harness.journeys(ROOT))
+    later = harness.load_journey(
+        ROOT,
+        journeys["execute-accepted"],
+        {"trusted_policy": [{"op": "replace", "path": "/version", "value": "4"}]},
+    )
+    candidate = later.result.candidate()
+    assert candidate is not None
+    refusal = decide(candidate, later.gate_inputs())
+    assert (refusal.decision, refusal.policy_version) == ("blocked", "3/1")
+    assert {blocker.code for blocker in refusal.blockers} == {"stale_evidence"}
+
+    _store, ledger, run_id = _running()
+
+    def mine(decision: GateDecision, **subject: str) -> GateDecision:
+        document = harness.rebind(decision.model_dump(mode="json"), run_id)
+        document["subject"] = {**document["subject"], **subject}
+        return GateDecision.parse(document)
+
+    elsewhere = "9" * 40
+    accepted = later.result.gate
+    assert accepted is not None and accepted.decision == "accepted"
+    with pytest.raises(LedgerError) as refused:
+        ledger.record_gate(run_id, mine(accepted, base_revision=elsewhere))
+    assert refused.value.code is ErrorCode.INTERNAL
+    # A refusal is recorded as it is, also for a patch that starts somewhere else.
+    ledger.record_gate(run_id, mine(refusal, base_revision=elsewhere))
+    ledger.record_gate(run_id, mine(refusal))
+    with pytest.raises(LedgerError) as denied:
+        ledger.begin_action(run_id, "open-merge-request")
+    assert denied.value.code is ErrorCode.DISPATCH_DENIED

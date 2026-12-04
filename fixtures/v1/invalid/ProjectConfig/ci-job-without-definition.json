@@ -1,0 +1,11 @@
+{
+  "why": "A CI job names the files that define it, so a patch that changes them is noticed.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/checks/2/ci_definition"
+    }
+  ],
+  "error": "names the files that define it"
+}

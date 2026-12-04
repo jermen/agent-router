@@ -1,0 +1,12 @@
+{
+  "why": "A model claim cannot pose as policy.",
+  "base": "low-simple.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/claim/source",
+      "value": "policy"
+    }
+  ],
+  "error": "claim.source"
+}

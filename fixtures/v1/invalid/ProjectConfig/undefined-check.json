@@ -1,0 +1,12 @@
+{
+  "why": "Required checks must be defined.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/repositories/0/required_checks/-",
+      "value": "smoke"
+    }
+  ],
+  "error": "requires undefined checks"
+}

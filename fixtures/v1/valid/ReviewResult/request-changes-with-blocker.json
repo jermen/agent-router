@@ -1,0 +1,48 @@
+{
+  "contract_version": "1",
+  "review_id": "rev_00000000000000000000000000000003",
+  "run_id": "run_000000000000000000000000000000a1",
+  "reviewer": {
+    "registry_id": "claude-sonnet",
+    "manufacturer": "anthropic",
+    "agent_run_id": "arun_00000000000000000000000000000009"
+  },
+  "subject": {
+    "base_revision": "1111111111111111111111111111111111111111",
+    "head_revision": "2222222222222222222222222222222222222222",
+    "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+  },
+  "contributors": [
+    "openai"
+  ],
+  "inputs": {
+    "requirements": [
+      "sha256:137120e3b008e522365f3180b57341ddda483f0990e967f940d310e16001a33e",
+      "sha256:8baa974b5475058fada33d6415d7793d486bcc6c30639d4aa81bed699e6fe256"
+    ],
+    "evidence": [
+      "ev_00000000000000000000000000000001",
+      "ev_00000000000000000000000000000002",
+      "ev_00000000000000000000000000000003"
+    ],
+    "implementer_rationale_included": false
+  },
+  "round": 1,
+  "opinion": {
+    "contract_version": "1",
+    "findings": [
+      {
+        "id": "wide-open",
+        "severity": "blocker",
+        "title": "Rule is open to the internet",
+        "body": "The CIDR is 0.0.0.0/0, the ticket asks for the office range.",
+        "file": "modules/network/staging/sg.tf",
+        "line": 44,
+        "evidence": "cidr_blocks = [\"0.0.0.0/0\"]",
+        "uncertainty": "low"
+      }
+    ],
+    "verdict": "request_changes"
+  },
+  "created_at": "2026-12-02T10:15:00Z"
+}

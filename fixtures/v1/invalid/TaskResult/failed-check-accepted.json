@@ -1,0 +1,12 @@
+{
+  "why": "A failed required check blocks acceptance.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/evidence/1/status",
+      "value": "failed"
+    }
+  ],
+  "error": "required check 'terraform-validate' has no passing evidence"
+}

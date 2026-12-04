@@ -1,0 +1,12 @@
+{
+  "why": "An empty allow list is not a ceiling.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/allowed_manufacturers",
+      "value": []
+    }
+  ],
+  "error": "allowed_manufacturers"
+}

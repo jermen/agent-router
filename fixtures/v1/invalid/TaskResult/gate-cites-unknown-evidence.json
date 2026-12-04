@@ -1,0 +1,12 @@
+{
+  "why": "The evidence a decision rests on is in the result, for the revision it decides about.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/gate/evidence/-",
+      "value": "ev_000000000000000000000000000000ee"
+    }
+  ],
+  "error": "cites evidence of the result"
+}

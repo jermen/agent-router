@@ -1,0 +1,53 @@
+{
+  "contract_version": "1",
+  "agent_run_id": "arun_00000000000000000000000000000021",
+  "run_id": "run_000000000000000000000000000000c3",
+  "node": "fix-typo",
+  "attempt": 2,
+  "role": "implementer",
+  "model": {
+    "registry_id": "kimi-coder",
+    "manufacturer": "moonshot",
+    "runtime_adapter": "openai-compatible",
+    "requested_model": "kimi-k2.7-code",
+    "actual_model": "kimi-k2.7-code"
+  },
+  "use_mode": "personal_interactive",
+  "mcp_profile": "worker",
+  "workspace": {
+    "kind": "worktree",
+    "base_revision": "1111111111111111111111111111111111111111",
+    "writable": true
+  },
+  "lineage": {
+    "root_run_id": "run_000000000000000000000000000000c3",
+    "parent_run_id": "run_000000000000000000000000000000c3",
+    "depth": 1
+  },
+  "state": "succeeded",
+  "usage": {
+    "input_tokens": 9000,
+    "output_tokens": 700,
+    "cost": {
+      "basis": "measured",
+      "usd": "0.0072"
+    }
+  },
+  "started_at": "2026-12-02T10:01:00Z",
+  "finished_at": "2026-12-02T10:03:00Z",
+  "fallback_of": "arun_00000000000000000000000000000020",
+  "artifacts": [
+    {
+      "artifact_id": "art_0000000000000000000000000000000b",
+      "run_id": "run_000000000000000000000000000000c3",
+      "kind": "diff",
+      "digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5",
+      "size_bytes": 2048,
+      "media_type": "text/x-diff",
+      "created_at": "2026-12-02T10:03:00Z",
+      "base_revision": "1111111111111111111111111111111111111111",
+      "head_revision": "5555555555555555555555555555555555555555",
+      "retain_until": "2026-12-09T10:09:00Z"
+    }
+  ]
+}

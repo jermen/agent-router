@@ -1,0 +1,17 @@
+{
+  "why": "A result names every blocker of its gate decision.",
+  "base": "execute-blocked-mixed-manufacturers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/blockers",
+      "value": [
+        {
+          "code": "budget_exhausted",
+          "message": "The budget is spent."
+        }
+      ]
+    }
+  ],
+  "error": "names every blocker of its gate decision"
+}

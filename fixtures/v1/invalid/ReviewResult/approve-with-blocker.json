@@ -1,0 +1,12 @@
+{
+  "why": "Approval with an unresolved blocker is contradictory.",
+  "base": "request-changes-with-blocker.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/opinion/verdict",
+      "value": "approve"
+    }
+  ],
+  "error": "unresolved blocker"
+}

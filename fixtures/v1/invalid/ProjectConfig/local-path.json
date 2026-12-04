@@ -1,0 +1,15 @@
+{
+  "why": "Portable configuration has no machine paths.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/repositories/0/path",
+      "value": "/srv/work/infra-live"
+    }
+  ],
+  "error": [
+    "path",
+    "Extra inputs are not permitted"
+  ]
+}

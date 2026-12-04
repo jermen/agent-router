@@ -1,0 +1,12 @@
+{
+  "why": "Human approval starts at high risk or lower.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/human_approval_from",
+      "value": "critical"
+    }
+  ],
+  "error": "human approval starts at high risk or lower"
+}

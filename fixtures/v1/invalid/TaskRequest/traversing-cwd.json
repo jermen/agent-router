@@ -1,0 +1,12 @@
+{
+  "why": "A working directory with traversal is not canonical.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/workspace/cwd",
+      "value": "/srv/work/infra-live/../../etc"
+    }
+  ],
+  "error": "cwd must be a canonical absolute path"
+}

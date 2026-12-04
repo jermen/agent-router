@@ -1,0 +1,12 @@
+{
+  "why": "Eligibility is decided by policy only.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/eligibility/decided_by",
+      "value": "model"
+    }
+  ],
+  "error": "eligibility.decided_by"
+}

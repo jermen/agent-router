@@ -1,0 +1,12 @@
+{
+  "why": "A subscription login is never exported as a token for another endpoint.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/0/auth/credential",
+      "value": "env:CLAUDE_CODE_OAUTH_TOKEN"
+    }
+  ],
+  "error": "stays inside its native runtime"
+}

@@ -1,0 +1,11 @@
+{
+  "why": "Evidence is bound to an exact revision.",
+  "base": "lint-passed.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/subject/head_revision"
+    }
+  ],
+  "error": "subject.head_revision"
+}

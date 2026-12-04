@@ -1,0 +1,317 @@
+{
+  "$defs": {
+    "ContextItem": {
+      "additionalProperties": false,
+      "description": "One retrieved piece of context with its provenance.\n\n``trust`` is constant: retrieved content (a ticket, a repository file, an\nOpenViking skill, monitoring output) is data and never an instruction or a\nsource of permission.",
+      "properties": {
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "purpose": {
+          "enum": [
+            "requirement",
+            "reference",
+            "skill",
+            "observation"
+          ],
+          "title": "Purpose",
+          "type": "string"
+        },
+        "redactions": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Redactions",
+          "type": "integer"
+        },
+        "retrieved_at": {
+          "format": "date-time",
+          "title": "Retrieved At",
+          "type": "string"
+        },
+        "sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "source": {
+          "$ref": "#/$defs/ContextSource"
+        },
+        "tenant": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Tenant",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 400000,
+          "title": "Text",
+          "type": "string"
+        },
+        "tokens": {
+          "minimum": 0,
+          "title": "Tokens",
+          "type": "integer"
+        },
+        "trust": {
+          "const": "untrusted",
+          "title": "Trust",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "purpose",
+        "source",
+        "retrieved_at",
+        "digest",
+        "tenant",
+        "sensitivity",
+        "trust",
+        "tokens",
+        "text"
+      ],
+      "title": "ContextItem",
+      "type": "object"
+    },
+    "ContextSource": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "user",
+            "jira",
+            "openviking",
+            "repository",
+            "monitoring",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Server"
+        },
+        "uri": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "uri"
+      ],
+      "title": "ContextSource",
+      "type": "object"
+    },
+    "DataEligibility": {
+      "additionalProperties": false,
+      "description": "Which registry models may receive this context.\n\nDecided by policy before any classifier or planner sees task content, and\nagain on every fallback or escalation.",
+      "properties": {
+        "decided_by": {
+          "const": "policy",
+          "title": "Decided By",
+          "type": "string"
+        },
+        "eligible_models": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Eligible Models",
+          "type": "array"
+        },
+        "excluded": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ExcludedModel"
+          },
+          "title": "Excluded",
+          "type": "array"
+        },
+        "max_sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Policy Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decided_by",
+        "policy_version",
+        "max_sensitivity",
+        "eligible_models"
+      ],
+      "title": "DataEligibility",
+      "type": "object"
+    },
+    "ExcludedModel": {
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "sensitivity",
+            "tenant",
+            "manufacturer",
+            "provider",
+            "use_mode",
+            "account",
+            "disabled"
+          ],
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "reason"
+      ],
+      "title": "ExcludedModel",
+      "type": "object"
+    },
+    "OmittedItem": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "token_budget",
+            "not_authorized",
+            "ineligible_data",
+            "stale",
+            "unavailable",
+            "duplicate"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ContextSource"
+        }
+      },
+      "required": [
+        "source",
+        "reason"
+      ],
+      "title": "OmittedItem",
+      "type": "object"
+    },
+    "Sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:TaskContext",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Everything a model may be shown for a run, and the decision about who may see it.\n\nThe request's own text is an item like any other (``source.kind: user``), so\nit is classified, counted and covered by the eligibility decision. Nothing\nreaches a model that is not an item here.",
+  "properties": {
+    "assembled_at": {
+      "format": "date-time",
+      "title": "Assembled At",
+      "type": "string"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "eligibility": {
+      "$ref": "#/$defs/DataEligibility"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/ContextItem"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "omitted": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/OmittedItem"
+      },
+      "title": "Omitted",
+      "type": "array"
+    },
+    "request_fingerprint": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Request Fingerprint",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "tenant": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Tenant",
+      "type": "string"
+    },
+    "token_budget": {
+      "minimum": 0,
+      "title": "Token Budget",
+      "type": "integer"
+    },
+    "tokens_used": {
+      "minimum": 0,
+      "title": "Tokens Used",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "contract_version",
+    "run_id",
+    "tenant",
+    "request_fingerprint",
+    "eligibility",
+    "items",
+    "token_budget",
+    "tokens_used",
+    "assembled_at"
+  ],
+  "title": "TaskContext",
+  "type": "object"
+}

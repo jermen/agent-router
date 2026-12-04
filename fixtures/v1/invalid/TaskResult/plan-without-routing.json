@@ -1,0 +1,11 @@
+{
+  "why": "A completed plan says for every node which model would run it, or why none can.",
+  "base": "plan-completed.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/plan/nodes/1/routing"
+    }
+  ],
+  "error": "which model would run it"
+}

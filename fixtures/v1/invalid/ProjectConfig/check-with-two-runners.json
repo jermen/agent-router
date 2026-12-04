@@ -1,0 +1,12 @@
+{
+  "why": "A check has exactly one runner.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/checks/0/ci_job",
+      "value": "lint"
+    }
+  ],
+  "error": "either an argument vector or a CI job"
+}

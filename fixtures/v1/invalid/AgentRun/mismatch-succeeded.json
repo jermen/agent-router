@@ -1,0 +1,12 @@
+{
+  "why": "A run answered by another model cannot succeed.",
+  "base": "implementer-succeeded.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/model/actual_model",
+      "value": "gpt-6.1-sol"
+    }
+  ],
+  "error": "fails as mismatch"
+}

@@ -1,0 +1,16 @@
+{
+  "why": "A reviewer never gets a writable workspace.",
+  "base": "reviewer-read-only.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/workspace",
+      "value": {
+        "kind": "worktree",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": true
+      }
+    }
+  ],
+  "error": "is read-only"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "The attempts of a node are numbered. Two dispatches cannot be the same attempt.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/agent_runs/5/node",
+      "value": "add-rule"
+    }
+  ],
+  "error": "each number once"
+}

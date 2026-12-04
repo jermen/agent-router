@@ -1,0 +1,11 @@
+{
+  "why": "Terraform plan evidence is bound to the plan.",
+  "base": "terraform-plan-passed.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/plan_digest"
+    }
+  ],
+  "error": "records the plan digest"
+}

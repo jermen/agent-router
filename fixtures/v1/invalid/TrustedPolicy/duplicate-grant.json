@@ -1,0 +1,17 @@
+{
+  "why": "A project is granted once.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/grants/-",
+      "value": {
+        "project": "infra",
+        "principals": [
+          "mallory"
+        ]
+      }
+    }
+  ],
+  "error": "a project is granted once"
+}

@@ -1,0 +1,14 @@
+{
+  "why": "A reviewer is read-only.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/nodes/5/write_scope",
+      "value": [
+        "modules/network/staging/sg.tf"
+      ]
+    }
+  ],
+  "error": "read-only and cannot have a write scope"
+}

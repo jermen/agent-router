@@ -1,0 +1,14 @@
+{
+  "why": "There is no submitter tool profile for a child.",
+  "base": "gateway.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/endpoints/2/profiles",
+      "value": [
+        "submitter"
+      ]
+    }
+  ],
+  "error": "endpoints.2.profiles"
+}

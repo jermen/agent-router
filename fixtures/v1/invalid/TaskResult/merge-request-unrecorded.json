@@ -1,0 +1,18 @@
+{
+  "why": "A merge request in a result is one the ledger recorded as done.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/external_actions",
+      "value": [
+        {
+          "key": "push-run-branch",
+          "revision": "2222222222222222222222222222222222222222",
+          "state": "confirmed"
+        }
+      ]
+    }
+  ],
+  "error": "confirmed external action of the run"
+}

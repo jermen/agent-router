@@ -1,0 +1,276 @@
+description: >
+  An external side effect (pushing the run branch, opening a merge request) is
+  recorded as an intent before it is attempted. After a crash the router asks the
+  external system what happened. It repeats nothing that may already exist, and
+  when the external system cannot answer, the run is blocked for a human: no
+  response is not proof that nothing happened.
+
+steps:
+  # --- intent, confirmation and no repetition ---------------------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    save_run: clean
+    expect: {created: true}
+
+  - op: start
+    run: clean
+    expect: {state: running}
+
+  - op: work
+    run: clean
+    result: execute-accepted
+    expect: {worked: 9}
+
+  - op: begin_action
+    run: clean
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  # A second attempt while the first has no known outcome is refused.
+  - op: begin_action
+    run: clean
+    key: push-run-branch
+    head: head
+    expect: {error: uncertain_external_action}
+
+  # The run cannot finish while an action is in doubt.
+  - op: finish
+    run: clean
+    result: execute-accepted
+    expect: {error: uncertain_external_action}
+
+  - op: resolve_action
+    run: clean
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {action: confirmed}
+
+  # Asking again reports that it already happened; the caller must not repeat it.
+  - op: begin_action
+    run: clean
+    key: push-run-branch
+    head: head
+    expect: {action: confirmed}
+
+  # The hand-over needs the gate: no merge request without its recorded decision.
+  - op: begin_action
+    run: clean
+    key: open-merge-request
+    expect: {error: dispatch_denied}
+
+  # A result that carries a gate decision the ledger never recorded is refused.
+  - op: finish
+    run: clean
+    result: execute-accepted
+    expect: {error: internal}
+
+  - op: record_gate
+    run: clean
+    result: execute-accepted
+    expect: {gate: accepted}
+
+  # A result that returns a merge request the ledger never recorded is refused.
+  - op: finish
+    run: clean
+    result: execute-accepted
+    expect: {error: internal}
+
+  - op: begin_action
+    run: clean
+    key: open-merge-request
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: clean
+    key: open-merge-request
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: finish
+    run: clean
+    result: execute-accepted
+    expect: {state: completed}
+
+  # The client receives the patch and the ledger's own record of what happened outside.
+  - op: result
+    as: alice
+    run: clean
+    expect:
+      status: completed
+      has_patch: true
+      actions: {push-run-branch@head: confirmed, open-merge-request: confirmed}
+
+  # --- crash with the outcome unknown: blocked, never retried blindly ---------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0020}
+    save_run: doubtful
+    expect: {created: true}
+
+  - op: start
+    run: doubtful
+    expect: {state: running}
+
+  - op: begin_action
+    run: doubtful
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: doubtful
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: record_gate
+    run: doubtful
+    result: execute-accepted
+    expect: {gate: accepted}
+
+  - op: begin_action
+    run: doubtful
+    key: open-merge-request
+    expect: {action: pending}
+
+  - op: restart
+    probe: {push-run-branch@head: present, open-merge-request: unknown}
+    expect: {recovered: true}
+
+  - op: status
+    as: alice
+    run: doubtful
+    expect: {state: blocked, result_available: true}
+
+  - op: result
+    as: alice
+    run: doubtful
+    expect:
+      status: blocked
+      blockers: [uncertain_external_action]
+      actions: {push-run-branch@head: confirmed, open-merge-request: uncertain}
+
+  - op: begin_action
+    run: doubtful
+    key: open-merge-request
+    expect: {error: dispatch_denied}
+
+  # --- crash, the external system shows the action happened --------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0021}
+    save_run: happened
+    expect: {created: true}
+
+  - op: start
+    run: happened
+    expect: {state: running}
+
+  - op: begin_action
+    run: happened
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  # The question to the git host is about that head: is the run branch at it?
+  - op: restart
+    probe: {push-run-branch@head: present}
+    expect: {recovered: true}
+
+  # Interrupted work is not resumed on its own; the user decides with a new request.
+  - op: status
+    as: alice
+    run: happened
+    expect: {state: failed}
+
+  # The result says the branch exists, so the user can find and remove it.
+  - op: result
+    as: alice
+    run: happened
+    expect: {status: failed, failure: interrupted, actions: {push-run-branch@head: confirmed}}
+
+  # --- crash, the external system shows nothing happened ------------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0022}
+    save_run: absent
+    expect: {created: true}
+
+  - op: start
+    run: absent
+    expect: {state: running}
+
+  - op: begin_action
+    run: absent
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: cancel
+    as: alice
+    run: absent
+    expect: {state: cancelling}
+
+  - op: restart
+    probe: {push-run-branch@head: absent}
+    expect: {recovered: true}
+
+  - op: status
+    as: alice
+    run: absent
+    expect: {state: cancelled, cancel_requested: true}
+
+  - op: result
+    as: alice
+    run: absent
+    expect: {status: cancelled, actions: {push-run-branch@head: absent}}
+
+  # A run accepted but never started is untouched by a restart.
+  - op: submit
+    as: bob
+    request: bob-plan
+    save_run: waiting
+    expect: {created: true, state: accepted}
+
+  - op: restart
+    expect: {recovered: true}
+
+  - op: status
+    as: bob
+    run: waiting
+    expect: {state: accepted}
+
+  # --- the ledger stores nothing it could not report later ------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0023}
+    save_run: strict
+    expect: {created: true}
+
+  - op: start
+    run: strict
+    expect: {state: running}
+
+  # A push names the full head. An abbreviated one is refused and not recorded.
+  - op: begin_action
+    run: strict
+    key: push-run-branch
+    head: "2222222"
+    expect: {error: internal}
+
+  - op: restart
+    expect: {recovered: true}
+
+  # The refused write left nothing behind that would stop the run from ending.
+  - op: result
+    as: alice
+    run: strict
+    expect: {status: failed, failure: interrupted, actions: {}}

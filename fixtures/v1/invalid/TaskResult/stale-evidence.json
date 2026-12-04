@@ -1,0 +1,16 @@
+{
+  "why": "Evidence for an older revision does not count.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/evidence/0/subject/head_revision",
+      "value": "3333333333333333333333333333333333333333"
+    },
+    {
+      "op": "remove",
+      "path": "/gate/evidence/0"
+    }
+  ],
+  "error": "required check 'lint' has no passing evidence"
+}

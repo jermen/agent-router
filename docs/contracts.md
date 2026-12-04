@@ -1,0 +1,151 @@
+# Contracts (v1)
+
+Source of truth: the Pydantic models in `src/agent_router/contracts`. Generated JSON
+Schemas are in `schemas/v1`, examples in `fixtures/v1`.
+
+```sh
+agent-router contracts check                       # fixtures, scenarios, journeys, gate cases, schema drift
+agent-router contracts validate TaskRequest FILE   # one JSON or YAML document
+agent-router contracts export                      # regenerate schemas/v1
+```
+
+`validate` reports the field and the rule a document breaks, never the rejected
+value, and exits 2 for a file it cannot read or parse: a document is often invalid
+because someone pasted a secret into it.
+
+## Rules that hold for every contract
+
+* **Closed.** Unknown fields are rejected, in the models and in the JSON Schemas.
+* **Immutable** once parsed, and strictly typed on the wire.
+* **Versioned.** Top-level documents carry `contract_version: "1"`.
+* **Claims and decisions are different fields.** Anything authoritative carries
+  `decided_by: policy`; model output is labelled as such and can only raise required
+  controls ([ADR 0005](adr/0005-untrusted-output-evidence-and-review.md)).
+* **No secrets.** A credential is a reference (`env:`, `file:`, `vault:`, `keyring:`,
+  `native:`).
+* **Unknown stays unknown.** A cost without a known amount has no amount; an unknown
+  quota is not unlimited and states no limit.
+* **One canonical form.** An amount of money is the same value however it is
+  written, in validation, in digests and in the request fingerprint.
+
+Three levels of checking, each stronger than the one before:
+
+1. **JSON Schemas** describe structure. A consumer that validates only against them
+   must not treat a document as accepted.
+2. **The models** add cross-field rules: an acyclic plan, evidence bound to the
+   reviewed revision, a reviewer bound to its dispatch. A valid document is
+   consistent with itself.
+3. **The decisions** (`agent_router.contracts.gate`) compare records with trusted
+   inputs no document can supply about itself: the pinned project configuration, the
+   effective policy, the pinned registry, the bindings of the machine, the
+   eligibility decision, the stated budget. `dispatch_blocker` decides whether a
+   model may run a role, `push_blockers` whether a branch may be pushed for CI, and
+   `decide` whether a patch may be handed over
+   ([ADR 0005](adr/0005-untrusted-output-evidence-and-review.md)).
+
+## Documents
+
+| Contract | Written by | Trust | What it is |
+| --- | --- | --- | --- |
+| `TaskRequest` | Client | Untrusted | Mode, task (Jira key and/or text), project selector, working directory, idempotency key |
+| `RunIdentity` | Router | Authoritative | Principal and tenant, authorized project, canonical workspace and base revision, immutable mode, configuration versions, request fingerprint, idempotency key, lineage |
+| `TaskContext` | Router | Content untrusted, provenance authoritative | Retrieved items with source, revision, digest, sensitivity; the eligibility decision; what was omitted and why |
+| `RiskAssessment` | Router | Claim + decision | The classifier's claim, the matched policy floors, the effective risk |
+| `PlanProposal` | Planner model | Claim | Nodes with roles, dependencies, write scopes, checks; nothing else |
+| `ExecutionPlan` | Router, from a proposal | Claim within authoritative limits | The proposal's nodes under the limits of the effective policy, with the router's routing proposal and estimate |
+| `AgentRun` | Router | Authoritative record | One dispatch: role, model requested and actually used, workspace, tool profile, state, normalized error, usage |
+| `GateEvidence` | Trusted runner or CI | Authoritative | One check result for one exact revision; a CI result names its job; a plan result carries its plan |
+| `ReviewOpinion` | Reviewer model | Claim | Findings and a verdict; nothing else |
+| `ReviewResult` | Router, around an opinion | Record of a claim | The reviewer and its dispatch, the exact revision, the contributor set, the requirements and evidence the reviewer was given |
+| `Candidate` | Router | Authoritative record, no decision | What the gate is asked about: an execute run's patch with its risk, plan, dispatches, evidence, reviews and contributors |
+| `TaskResult` | Router | Authoritative | Plan, or patch with the same records as a candidate plus the gate decision for that run and revision with the evidence it rests on, blockers, external actions and cost; the error of a failed run; `deployed: false` |
+| `ProjectConfig`, `ProjectPolicy` | Repository | Narrowing only | Repositories, checks, context sources; policy that narrows the ceiling |
+| `TrustedPolicy` | Operator | Authoritative | Permission ceiling for a tenant: grants with their context sources, manufacturers, providers, capabilities, budgets, floors |
+| `LocalBindings` | Machine operator | Authoritative, local | Identities, workspaces, endpoints per tool profile, accounts, state directory |
+| `ModelRegistry` | Operator | Authoritative | Models with manufacturer, provider, runtime, auth, use modes, qualification, cost, quota, fallback edges |
+| `SubmitResponse`, `RunRef`, `RunStatus`, `CancelRequest`, `CancelResponse`, `RouterError` | Router / client | | Payloads of the four task tools |
+
+## Task interface
+
+See [ADR 0004](adr/0004-asynchronous-run-lifecycle.md) for semantics.
+
+| Tool | Request | Response | Errors |
+| --- | --- | --- | --- |
+| `task_submit` | `TaskRequest` | `SubmitResponse` | `invalid_request`, `project_not_authorized`, `workspace_not_authorized`, `mode_not_allowed`, `idempotency_conflict`, `recursion_denied` |
+| `task_status` | `RunRef` | `RunStatus` | `not_found`, `recursion_denied` |
+| `task_result` | `RunRef` | `TaskResult` | `not_found`, `not_ready`, `result_expired`, `recursion_denied` |
+| `task_cancel` | `CancelRequest` | `CancelResponse` | `not_found`, `recursion_denied` |
+
+Every tool can also answer `unauthenticated`, `router_unavailable` or `internal`.
+Internal transitions use `mode_violation`, `dispatch_denied` and
+`uncertain_external_action`.
+
+## Fixtures
+
+* `fixtures/v1/valid/<Contract>/` holds documents that must validate, from a
+  one-line plan request to a complete accepted execute result with a six-node plan.
+* `fixtures/v1/invalid/<Contract>/` holds one reason for rejection each: a valid base
+  document, a JSON-pointer patch and the expected error fragment.
+* `fixtures/v1/journeys/` names the documents of one whole run: request, identity,
+  context and result, with the project, policies, registry and local bindings they
+  ran under. The check joins them: the identity fingerprints that request, the
+  eligibility decision is what the registry, policy and bindings give, every
+  dispatch was allowed and is a node of the plan or one of the router's own steps
+  (`classify`, `plan`, `reassess`), the recorded times are a possible schedule
+  (dependencies first, an attempt after the one before it, a fallback after the
+  failure, a revision after a review that asked for changes to the revision that
+  had gone through every required check from the runner the project defines,
+  pushed first when one of them is a CI job, checks after the diff,
+  review after its evidence, nothing after the result, never more at once than
+  policy allows), a review was given every requirement, the cost is what the
+  dispatches reported, the diff stays inside the write scopes, and the gate reaches
+  the decision the result records.
+
+| Journey | Shows |
+| --- | --- |
+| `plan-only` | A plan with the models the router would use; nothing written |
+| `execute-accepted` | Six nodes, checks from the runner and from CI, an independent review, a merge request |
+| `execute-accepted-after-fix` | The reviewer finds a blocker; the corrected head gets its own checks, push, review and decision, and only it is handed over |
+| `execute-blocked-mixed-manufacturers` | No reviewer independent of both manufacturers: patch and run branch returned, no merge request |
+| `execute-accepted-paid-fallback` | Quota runs out; the fallback to a metered model is allowed by the stated budget |
+| `execute-blocked-paid-fallback` | The same without a budget: the metered dispatch is refused before it happens |
+
+* `fixtures/v1/gate/` takes an accepted journey and changes one trusted input or one
+  record. Every document still validates on its own; only the gate, which holds the
+  other documents, blocks, and each case says with which blockers. A state no
+  accepted result can show, such as a failed check, is a change of the candidate
+  itself. A case with an empty list is a change that must make no difference.
+* `fixtures/v1/scenarios/` holds operation sequences run against a ledger. A result,
+  a gate decision or a dispatch offered to the ledger comes from a valid `TaskResult`
+  fixture, and what a client reads back is checked as one. `dispatch` authorizes
+  dispatches of such a result as they start, `record_run` reports how they ended,
+  and `work` does both for each. A push is written with the head it pushes
+  (`push-run-branch@head`):
+
+| Scenario | Shows |
+| --- | --- |
+| `plan-to-execute-escalation` | A plan run cannot be upgraded by a request, a resubmission or a dispatch |
+| `duplicate-submission` | Same caller, key and payload return the existing run; a changed payload is rejected |
+| `reconnect-result-retrieval` | Polling with the run ID, results across a restart, retention and expiry |
+| `cancellation-racing-completion` | First committed transition wins; no dispatch after cancel; a cancelled run does not end while a worker has not reported in, and its result keeps the dispatches the ledger recorded |
+| `cancellation-racing-external-action` | A cancelled run does not end while a push or merge request is unaccounted for, in either order of acknowledgement |
+| `cross-run-access` | Other principals, tenants, projects, directories, links out of the workspace, nested repositories and child runtimes are refused |
+| `uncertain-external-action` | Intent before effect, no blind repetition, no merge request without the gate's recorded decision, blocked when the outcome is unknown; a refused write leaves nothing behind |
+| `corrected-revision-after-review` | A corrected head is pushed, checked, reviewed and decided before it is handed over; a crash between that push and its acknowledgement; a decision does not follow the branch to a later head or to another run; a push and the hand-over never overlap, and the hand-over freezes the branch |
+| `recovery-keeps-the-record` | A new supervisor finds the runs that wait and their requests; every dispatch is on record from its authorization; a receipt is idempotent and cannot be taken back; a result contains exactly the recorded dispatches |
+
+The scenarios run against `ReferenceStore`, the in-memory model of the lifecycle.
+`restart` closes the ledger and opens the store again, so nothing survives in the
+memory of the old process. A persistent store registers in `tests/test_scenarios.py`
+and must pass the same files.
+
+## Adding to the contracts
+
+1. Change the model.
+2. Add a valid fixture, and an invalid one for every new rule. A rule of the gate
+   gets a gate case.
+3. Keep the journeys telling one story: derive fingerprints and digests, do not
+   invent them.
+4. `agent-router contracts export`, then `agent-router contracts check`.
+5. A change that removes or redefines a field starts `v2`
+   ([ADR 0008](adr/0008-remaining-implementation-choices.md)).

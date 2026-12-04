@@ -1,0 +1,12 @@
+{
+  "why": "A review records who contributed to the diff.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/contributors",
+      "value": []
+    }
+  ],
+  "error": "contributors"
+}

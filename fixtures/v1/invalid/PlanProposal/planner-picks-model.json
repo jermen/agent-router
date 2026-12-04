@@ -1,0 +1,15 @@
+{
+  "why": "A planner does not choose who runs a node.",
+  "base": "planner-output.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/nodes/2/model",
+      "value": "claude-opus"
+    }
+  ],
+  "error": [
+    "nodes.2.model",
+    "Extra inputs are not permitted"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "why": "A plan run pushes nothing and opens nothing.",
+  "base": "plan-completed.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/external_actions",
+      "value": [
+        {
+          "key": "push-run-branch",
+          "revision": "2222222222222222222222222222222222222222",
+          "state": "confirmed"
+        }
+      ]
+    }
+  ],
+  "error": "a plan run has no external actions"
+}

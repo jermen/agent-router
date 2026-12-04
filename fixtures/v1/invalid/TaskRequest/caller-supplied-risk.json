@@ -1,0 +1,15 @@
+{
+  "why": "The caller cannot declare its own task low risk.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/risk",
+      "value": "low"
+    }
+  ],
+  "error": [
+    "risk",
+    "Extra inputs are not permitted"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "why": "The context files the Jira issue of the request under reference material, and the reviewer was given only the person's instruction. The issue is still what was asked.",
+  "journey": "execute-accepted",
+  "patch": {
+    "context": [
+      {
+        "op": "replace",
+        "path": "/items/0/purpose",
+        "value": "reference"
+      }
+    ],
+    "result": [
+      {
+        "op": "remove",
+        "path": "/reviews/0/inputs/requirements/0"
+      }
+    ]
+  },
+  "blockers": [
+    "missing_independent_review"
+  ]
+}

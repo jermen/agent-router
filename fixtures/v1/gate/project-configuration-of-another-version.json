@@ -1,0 +1,21 @@
+{
+  "why": "The run pinned version 1 of the project configuration. The configuration at hand is a later one that requires no checks at all; it does not get to decide for this run.",
+  "journey": "execute-accepted",
+  "patch": {
+    "project": [
+      {
+        "op": "replace",
+        "path": "/version",
+        "value": "2"
+      },
+      {
+        "op": "replace",
+        "path": "/repositories/0/required_checks",
+        "value": []
+      }
+    ]
+  },
+  "blockers": [
+    "stale_evidence"
+  ]
+}

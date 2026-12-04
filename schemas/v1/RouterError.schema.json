@@ -1,0 +1,70 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "enum": [
+        "unauthenticated",
+        "invalid_request",
+        "project_not_authorized",
+        "workspace_not_authorized",
+        "mode_not_allowed",
+        "not_found",
+        "idempotency_conflict",
+        "recursion_denied",
+        "mode_violation",
+        "dispatch_denied",
+        "not_ready",
+        "result_expired",
+        "uncertain_external_action",
+        "router_unavailable",
+        "internal"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:RouterError",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An explicit blocker. A failed routing request is never executed another way.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "message": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Message",
+      "type": "string"
+    },
+    "retryable": {
+      "title": "Retryable",
+      "type": "boolean"
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
+    }
+  },
+  "required": [
+    "contract_version",
+    "code",
+    "message",
+    "retryable"
+  ],
+  "title": "RouterError",
+  "type": "object"
+}

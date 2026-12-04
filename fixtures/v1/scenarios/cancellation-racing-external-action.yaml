@@ -1,0 +1,225 @@
+description: >
+  A cancel request arrives while a push or a merge request is in flight. The run
+  does not end, cancelled or otherwise, until that action is accounted for:
+  whichever way the acknowledgement and the cancellation interleave, the client
+  learns what exists outside, or that nobody could tell.
+
+steps:
+  # --- the acknowledgement arrives after the cancel request -------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    save_run: acked
+    expect: {created: true}
+
+  - op: start
+    run: acked
+    expect: {state: running}
+
+  - op: begin_action
+    run: acked
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: cancel
+    as: alice
+    run: acked
+    expect: {state: cancelling, effective: true}
+
+  # Nothing new starts after cancellation.
+  - op: begin_action
+    run: acked
+    key: open-merge-request
+    expect: {error: dispatch_denied}
+
+  - op: begin_action
+    run: acked
+    key: push-run-branch
+    head: later
+    expect: {error: dispatch_denied}
+
+  # The push that was already under way reports success; that is still recorded.
+  - op: resolve_action
+    run: acked
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: finish
+    run: acked
+    result: execute-failed
+    expect: {state: cancelled}
+
+  - op: result
+    as: alice
+    run: acked
+    expect: {status: cancelled, actions: {push-run-branch@head: confirmed}}
+
+  # --- the workers stop before any acknowledgement ------------------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0030}
+    save_run: silent
+    expect: {created: true}
+
+  - op: start
+    run: silent
+    expect: {state: running}
+
+  - op: begin_action
+    run: silent
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: cancel
+    as: alice
+    run: silent
+    expect: {state: cancelling}
+
+  # The run cannot be closed as cancelled over an action nobody has accounted for.
+  - op: finish
+    run: silent
+    result: execute-failed
+    expect: {error: uncertain_external_action}
+
+  - op: status
+    as: alice
+    run: silent
+    expect: {state: cancelling, result_available: false}
+
+  # The router asks the git host; the branch is not there.
+  - op: resolve_action
+    run: silent
+    key: push-run-branch
+    head: head
+    outcome: absent
+    expect: {action: absent}
+
+  - op: finish
+    run: silent
+    result: execute-failed
+    expect: {state: cancelled}
+
+  - op: result
+    as: alice
+    run: silent
+    expect: {status: cancelled, actions: {push-run-branch@head: absent}}
+
+  # --- the workers stop and the external system cannot answer -------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0031}
+    save_run: unknown
+    expect: {created: true}
+
+  - op: start
+    run: unknown
+    expect: {state: running}
+
+  - op: begin_action
+    run: unknown
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: unknown
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: record_gate
+    run: unknown
+    result: execute-accepted
+    expect: {gate: accepted}
+
+  - op: begin_action
+    run: unknown
+    key: open-merge-request
+    expect: {action: pending}
+
+  - op: cancel
+    as: alice
+    run: unknown
+    expect: {state: cancelling}
+
+  - op: resolve_action
+    run: unknown
+    key: open-merge-request
+    outcome: unknown
+    expect: {action: uncertain}
+
+  # Not "cancelled": a merge request may exist, and the result has to say so.
+  - op: finish
+    run: unknown
+    result: execute-failed
+    expect: {state: blocked}
+
+  - op: cancel
+    as: alice
+    run: unknown
+    expect: {state: blocked, effective: false}
+
+  - op: result
+    as: alice
+    run: unknown
+    expect:
+      status: blocked
+      blockers: [uncertain_external_action]
+      actions: {push-run-branch@head: confirmed, open-merge-request: uncertain}
+
+  # --- the same without a cancel request: an uncertain action blocks a finished run --------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0032}
+    save_run: finished
+    expect: {created: true}
+
+  - op: start
+    run: finished
+    expect: {state: running}
+
+  - op: begin_action
+    run: finished
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: finished
+    key: push-run-branch
+    head: head
+    outcome: unknown
+    expect: {action: uncertain}
+
+  # Nobody knows what the branch holds, so nothing more is pushed onto it.
+  - op: begin_action
+    run: finished
+    key: push-run-branch
+    head: later
+    expect: {error: uncertain_external_action}
+
+  - op: finish
+    run: finished
+    result: execute-accepted
+    expect: {state: blocked}
+
+  - op: result
+    as: alice
+    run: finished
+    expect: {status: blocked, has_patch: false, blockers: [uncertain_external_action]}
+
+  # An action that is not pending cannot be resolved again.
+  - op: resolve_action
+    run: finished
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {error: internal}

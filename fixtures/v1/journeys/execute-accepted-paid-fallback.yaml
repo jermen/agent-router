@@ -1,0 +1,15 @@
+description: 'A low-risk text task: Codex runs out of quota and the router falls back to a metered model,
+  which the caller allowed by stating a budget.'
+request: TaskRequest/execute-text-with-budget.json
+identity: RunIdentity/execute-text-with-budget.json
+context: TaskContext/text-only-with-budget.json
+result: TaskResult/execute-accepted-paid-fallback.json
+project: ProjectConfig/infra.yaml
+trusted_policy: TrustedPolicy/acme.yaml
+registry: ModelRegistry/three-manufacturers.yaml
+bindings: LocalBindings/gateway.yaml
+project_policy: ProjectPolicy/infra-inherit.yaml
+changed_paths:
+- roles/monitoring/README.md
+expect:
+  blockers: []

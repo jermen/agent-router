@@ -1,0 +1,15 @@
+{
+  "why": "Independence is required from every contributor.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/contributors",
+      "value": [
+        "openai",
+        "anthropic"
+      ]
+    }
+  ],
+  "error": "cannot approve work of its own manufacturer"
+}

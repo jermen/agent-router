@@ -1,0 +1,15 @@
+{
+  "why": "A result cannot carry a free-form approval.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/approved_for_production",
+      "value": true
+    }
+  ],
+  "error": [
+    "approved_for_production",
+    "Extra inputs are not permitted"
+  ]
+}

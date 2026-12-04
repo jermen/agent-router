@@ -1,0 +1,11 @@
+{
+  "why": "Without a patch there is nothing to decide.",
+  "base": "checked-and-reviewed.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/patch"
+    }
+  ],
+  "error": "patch"
+}

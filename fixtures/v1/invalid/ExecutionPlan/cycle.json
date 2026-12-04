@@ -1,0 +1,14 @@
+{
+  "why": "A plan must be acyclic.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/nodes/0/depends_on",
+      "value": [
+        "review"
+      ]
+    }
+  ],
+  "error": "contain a cycle"
+}

@@ -1,0 +1,19 @@
+{
+  "why": "Trusted policy does not allow the provider that served one of the models.",
+  "journey": "execute-accepted",
+  "patch": {
+    "trusted_policy": [
+      {
+        "op": "replace",
+        "path": "/allowed_providers",
+        "value": [
+          "anthropic",
+          "moonshot"
+        ]
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

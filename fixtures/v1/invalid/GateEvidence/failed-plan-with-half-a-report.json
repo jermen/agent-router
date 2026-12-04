@@ -1,0 +1,12 @@
+{
+  "why": "A failed plan job reports its plan completely or not at all.",
+  "base": "terraform-plan-job-failed.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/destructive_changes",
+      "value": 0
+    }
+  ],
+  "error": "records the plan digest"
+}

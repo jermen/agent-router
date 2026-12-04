@@ -1,0 +1,12 @@
+{
+  "why": "Depth is bounded by policy.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/limits/max_depth",
+      "value": 2
+    }
+  ],
+  "error": "depth exceeds the policy limit"
+}

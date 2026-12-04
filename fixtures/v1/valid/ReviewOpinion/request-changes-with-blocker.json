@@ -1,0 +1,16 @@
+{
+  "contract_version": "1",
+  "findings": [
+    {
+      "id": "wide-open",
+      "severity": "blocker",
+      "title": "Rule is open to the internet",
+      "body": "The CIDR is 0.0.0.0/0, the ticket asks for the office range.",
+      "file": "modules/network/staging/sg.tf",
+      "line": 44,
+      "evidence": "cidr_blocks = [\"0.0.0.0/0\"]",
+      "uncertainty": "low"
+    }
+  ],
+  "verdict": "request_changes"
+}
