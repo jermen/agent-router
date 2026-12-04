@@ -31,9 +31,11 @@ behaviours:
     owed: TCD-69
     lacking: A test with a running supervisor in which one principal who may use two projects is given, in each, the records of that project's runs and no other's.
   - id: provider-disclosure
-    what: A task's text goes only to a provider that may receive it. Nothing holds this yet.
-    owed: TCD-64
-    lacking: A test with a started adapter that the text of a restricted task reaches no provider it may not go to.
+    what: A task's text goes only to a provider that may receive it. A dispatch asks the eligibility rules immediately before its adapter starts anything, and the text of a task a model may not have reaches no client and no file.
+    tests:
+      - tests/test_runtime.py::test_a_task_reaches_no_client_whose_model_may_not_have_it
+    owed: TCD-69
+    lacking: A test with a running supervisor in which every dispatch of a run, a fallback's included, goes through the dispatch entry with the run's own sensitivity.
   - id: registry-identity
     what: In the recorded journey a gate that is asked with a registry other than the one the run pinned refuses to decide and names the input.
     fixtures:

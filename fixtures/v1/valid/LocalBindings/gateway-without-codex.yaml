@@ -34,4 +34,6 @@ accounts:
   tenant: acme
   credential: native:alice-claude
   home: /home/alice
+  identity:
+    email: alice@example.com
 state_dir: /var/lib/agent-router/alice

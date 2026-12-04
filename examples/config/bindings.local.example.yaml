@@ -18,9 +18,13 @@ accounts:
   tenant: home
   credential: native:me-claude
   home: /home/me
+  identity:
+    email: me@example.com
 - name: me-codex
   runtime_adapter: codex
   tenant: home
   credential: native:me-codex
   home: /home/me
+  identity:
+    email: me@example.com
 state_dir: /home/me/.local/state/agent-router

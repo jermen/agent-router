@@ -1,0 +1,12 @@
+{
+  "why": "A path that climbs out of a directory says something else than it seems to.",
+  "base": "laptop-with-clients.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/runtimes/0/program",
+      "value": "/home/bob/.local/share/claude/versions/../latest"
+    }
+  ],
+  "error": "a runtime names its program by its whole path"
+}

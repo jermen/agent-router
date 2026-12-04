@@ -162,6 +162,17 @@ def cross_problems(
                 )
             )
 
+    for index, runtime in enumerate(bindings.runtimes):
+        if runtime.runtime_adapter not in ADAPTERS:
+            problems.append(
+                Problem(
+                    BINDINGS_FILE,
+                    f"runtimes/{index}/runtime_adapter",
+                    f"a client is bound for '{runtime.runtime_adapter}', a runtime adapter the "
+                    "router does not have",
+                )
+            )
+
     # A native login is one person's. Two principals behind one machine's logins
     # would be two people on one subscription, whoever started the run.
     people = {identity.principal for identity in bindings.identities}

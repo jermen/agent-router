@@ -852,19 +852,82 @@ class EndpointBinding(Contract):
         return self.cwd or STDIO_DIRECTORY
 
 
+#: An address as a client reports a login's: something before and after one ``@``.
+LoginEmail = Annotated[str, StringConstraints(pattern=r"^[^@\s]{1,64}@[^@\s]{1,189}$")]
+#: An organization's or workspace's identifier as a client reports it.
+LoginOrganization = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+]
+
+
+#: Upper-case ASCII letters to lower-case, and nothing else.
+_ASCII_LOWER = {ord(upper): ord(upper.lower()) for upper in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+
+
+class AccountIdentity(Contract):
+    """Who a native login is signed in as, in the words its client says it.
+
+    The adapter asks the client before every dispatch on the login, and a
+    session it cannot tie to this identity gets no task (ADR 0014). The
+    address is compared as ``admits`` says. ``organization`` is the
+    identifier of the organization or workspace the login works in (Claude
+    Code's ``orgId``, Codex's ChatGPT account ID); named, it has to match
+    exactly too. Left out, the address is admitted in every organization or
+    workspace its account works in, as the operator chose.
+    """
+
+    email: LoginEmail
+    organization: LoginOrganization | None = None
+
+    def admits(self, email: object) -> bool:
+        """Whether an address a client said is this identity's.
+
+        ASCII letters are compared without regard to case, every other
+        character exactly: no provider is known to treat two spellings of
+        any other character as one account, so none is taken for another.
+        """
+        return isinstance(email, str) and (
+            email.translate(_ASCII_LOWER) == self.email.translate(_ASCII_LOWER)
+        )
+
+
 class AccountBinding(Contract):
-    """A native runtime login. ``native:`` keeps the runtime's own supported auth."""
+    """A native runtime login. ``native:`` keeps the runtime's own supported auth.
+
+    ``identity`` is the account the operator admitted. A binding without one
+    is used by no dispatch: which account a client is signed in to is then
+    nobody's to say.
+    """
 
     name: Slug
     runtime_adapter: Slug
     tenant: Slug
     credential: CredentialRef
     home: str | None = None
+    identity: AccountIdentity | None = None
 
     @model_validator(mode="after")
     def _canonical(self) -> Self:
         if self.home is not None and not is_canonical_path(self.home):
             raise ValueError("an account home is a canonical absolute path")
+        return self
+
+
+class RuntimeBinding(Contract):
+    """Where a runtime adapter's client is on this machine.
+
+    The program is named by its whole path and never looked up on a ``PATH``:
+    the client a run is started with is the one the operator checked
+    (``agent-router runtime check``), not whatever a variable finds first.
+    """
+
+    runtime_adapter: Slug
+    program: str
+
+    @model_validator(mode="after")
+    def _canonical(self) -> Self:
+        if not is_canonical_path(self.program):
+            raise ValueError("a runtime names its program by its whole path")
         return self
 
 
@@ -875,6 +938,8 @@ class LocalBindings(VersionedContract):
     projects: tuple[ProjectBinding, ...] = ()
     endpoints: tuple[EndpointBinding, ...] = ()
     accounts: tuple[AccountBinding, ...] = ()
+    #: The client of each runtime adapter. An adapter without one runs nothing here.
+    runtimes: tuple[RuntimeBinding, ...] = ()
     state_dir: str
 
     @model_validator(mode="after")
@@ -889,6 +954,8 @@ class LocalBindings(VersionedContract):
         )
         if not all(unique(group) for group in names):
             raise ValueError("binding names and identity credentials must be unique")
+        if not unique(tuple(runtime.runtime_adapter for runtime in self.runtimes)):
+            raise ValueError("a runtime adapter has one client on a machine")
         tools = tuple(e.credential for e in self.endpoints if e.credential is not None)
         callers = {identity.credential for identity in self.identities}
         if not unique(tools) or callers & set(tools):
