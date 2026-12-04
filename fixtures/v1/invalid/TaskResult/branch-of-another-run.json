@@ -1,0 +1,12 @@
+{
+  "why": "A run pushes only its own branch.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/patch/branch",
+      "value": "autoroute/run_000000000000000000000000000000ff"
+    }
+  ],
+  "error": "only its own branch"
+}

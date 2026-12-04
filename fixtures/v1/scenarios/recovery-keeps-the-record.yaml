@@ -1,0 +1,222 @@
+description: >
+  What a supervisor needs after a restart is in the store, not in the memory of
+  the process that died: the runs that wait to be started and their requests,
+  every dispatch from the moment it was authorized, and what each one cost. A
+  receipt cannot be taken back, and a result cannot leave out or reprice what
+  the ledger recorded.
+
+steps:
+  # --- accepted by one process, started by the next ------------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    save_run: queued
+    expect: {created: true, state: accepted}
+
+  - op: restart
+    expect: {recovered: true}
+
+  - op: status
+    as: alice
+    run: queued
+    expect: {state: accepted}
+
+  # The new process finds its work in the store. No client has to ask again and
+  # no run ID has to be remembered from before.
+  - op: queued
+    expect: {queued: [queued]}
+
+  # It reads the request itself; a fingerprint would not tell it what to do.
+  - op: request
+    run: queued
+    expect: {mode: execute, project: infra, idempotency_key: cc-7f3a9d2e-0002}
+
+  - op: start
+    run: queued
+    expect: {state: running}
+
+  - op: queued
+    expect: {queued: []}
+
+  # Nothing is dispatched or recorded for a run that has not started.
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0049}
+    save_run: idle
+    expect: {created: true, state: accepted}
+
+  - op: dispatch
+    run: idle
+    result: execute-paid-fallback
+    node: fix-typo
+    expect: {error: dispatch_denied}
+
+  - op: record_run
+    run: idle
+    result: execute-paid-fallback
+    node: fix-typo
+    expect: {error: dispatch_denied}
+
+  # --- a metered dispatch ended, then the router crashed ---------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0050}
+    save_run: charged
+    expect: {created: true}
+
+  - op: start
+    run: charged
+    expect: {state: running}
+
+  # The subscription attempt fails without a usage report.
+  - op: work
+    run: charged
+    result: execute-paid-fallback
+    nodes: [fix-typo]
+    expect: {worked: 1}
+
+  # An attempt is authorized once. A second dispatch under the same number is refused.
+  - op: dispatch
+    run: charged
+    result: execute-paid-fallback
+    node: fix-typo
+    expect: {error: internal}
+
+  - op: dispatch
+    run: charged
+    result: execute-paid-fallback
+    node: fix-typo
+    attempt: 2
+    expect: {dispatched: true}
+
+  # Recorded when the dispatch ends, with its usage: the money is already spent.
+  - op: record_run
+    run: charged
+    result: execute-paid-fallback
+    node: fix-typo
+    attempt: 2
+    expect: {recorded: true}
+
+  # The same receipt delivered again changes nothing.
+  - op: record_run
+    run: charged
+    result: execute-paid-fallback
+    node: fix-typo
+    attempt: 2
+    expect: {recorded: true}
+
+  # The same dispatch reported again without its usage would erase a known charge.
+  - op: record_run
+    run: charged
+    result: execute-paid-fallback
+    node: fix-typo
+    attempt: 2
+    without: [usage]
+    expect: {error: internal}
+
+  # One more dispatch is under way when the router dies.
+  - op: dispatch
+    run: charged
+    result: execute-paid-fallback
+    node: reassess
+    expect: {dispatched: true}
+
+  - op: restart
+    expect: {recovered: true}
+
+  # The interrupted run reports everything that ran. The charge that was known is
+  # still known; the failed attempt and the dispatch that was cut off are counted
+  # as unknown, not priced at zero.
+  - op: result
+    as: alice
+    run: charged
+    expect:
+      status: failed
+      failure: interrupted
+      agent_runs: 3
+      measured_usd: "0.0072"
+      unknown_usage: 2
+
+  # --- cancelled while a worker was running ----------------------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0051}
+    save_run: stopped
+    expect: {created: true}
+
+  - op: start
+    run: stopped
+    expect: {state: running}
+
+  - op: dispatch
+    run: stopped
+    result: execute-paid-fallback
+    node: fix-typo
+    expect: {dispatched: true}
+
+  - op: cancel
+    as: alice
+    run: stopped
+    expect: {state: cancelling}
+
+  # The worker ends with a failure and no usage report. It is counted, not priced at zero.
+  - op: record_run
+    run: stopped
+    result: execute-paid-fallback
+    node: fix-typo
+    expect: {recorded: true}
+
+  - op: finish
+    run: stopped
+    result: execute-failed
+    expect: {state: cancelled}
+
+  - op: result
+    as: alice
+    run: stopped
+    expect: {status: cancelled, agent_runs: 1, measured_usd: null, unknown_usage: 1}
+
+  # --- a result contains exactly the recorded dispatches -----------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0052}
+    save_run: honest
+    expect: {created: true}
+
+  - op: start
+    run: honest
+    expect: {state: running}
+
+  - op: work
+    run: honest
+    result: execute-paid-fallback
+    nodes: [fix-typo, "fix-typo#2"]
+    expect: {worked: 2}
+
+  # This result says nothing ran.
+  - op: finish
+    run: honest
+    result: execute-failed
+    expect: {error: internal}
+
+  # And this one names two dispatches the ledger never authorized.
+  - op: finish
+    run: honest
+    result: execute-paid-fallback
+    expect: {error: internal}
+
+  # A run with a dispatch that never reported in cannot be closed at all.
+  - op: dispatch
+    run: honest
+    result: execute-paid-fallback
+    node: classify
+    expect: {dispatched: true}
+
+  - op: finish
+    run: honest
+    result: execute-failed
+    expect: {error: internal}

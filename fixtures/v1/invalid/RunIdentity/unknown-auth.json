@@ -1,0 +1,12 @@
+{
+  "why": "Only verified authentication methods exist.",
+  "base": "root-execute.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/principal/auth",
+      "value": "client_label"
+    }
+  ],
+  "error": "principal.auth"
+}

@@ -1,0 +1,16 @@
+{
+  "why": "Delegation depth is bounded.",
+  "base": "root-execute.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/lineage",
+      "value": {
+        "root_run_id": "run_000000000000000000000000000000ff",
+        "parent_run_id": "run_000000000000000000000000000000ff",
+        "depth": 9
+      }
+    }
+  ],
+  "error": "lineage.depth"
+}

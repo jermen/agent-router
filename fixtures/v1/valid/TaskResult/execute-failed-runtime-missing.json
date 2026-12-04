@@ -1,0 +1,24 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000a1",
+  "project": "infra",
+  "mode": "execute",
+  "status": "failed",
+  "error": {
+    "code": "runtime_missing",
+    "message": "codex is not installed for this principal",
+    "retryable": false
+  },
+  "cost": {
+    "measured": {
+      "basis": "unknown"
+    },
+    "estimated": {
+      "basis": "unknown"
+    },
+    "by_model": [],
+    "unknown_usage_runs": 0
+  },
+  "deployed": false,
+  "finished_at": "2026-12-02T10:00:30Z"
+}

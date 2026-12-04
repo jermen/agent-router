@@ -1,0 +1,15 @@
+{
+  "why": "A plan cannot carry an approval or a mode upgrade.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/approved",
+      "value": true
+    }
+  ],
+  "error": [
+    "approved",
+    "Extra inputs are not permitted"
+  ]
+}

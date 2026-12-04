@@ -1,0 +1,36 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000a1",
+  "project": "infra",
+  "mode": "execute",
+  "status": "blocked",
+  "blockers": [
+    {
+      "code": "uncertain_external_action",
+      "message": "The merge request may or may not exist; check before retrying."
+    }
+  ],
+  "external_actions": [
+    {
+      "key": "push-run-branch",
+      "revision": "2222222222222222222222222222222222222222",
+      "state": "confirmed"
+    },
+    {
+      "key": "open-merge-request",
+      "state": "uncertain"
+    }
+  ],
+  "cost": {
+    "measured": {
+      "basis": "unknown"
+    },
+    "estimated": {
+      "basis": "unknown"
+    },
+    "by_model": [],
+    "unknown_usage_runs": 0
+  },
+  "deployed": false,
+  "finished_at": "2026-12-02T10:13:00Z"
+}

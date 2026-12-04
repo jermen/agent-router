@@ -1,0 +1,47 @@
+{
+  "contract_version": "1",
+  "plan_id": "plan_00000000000000000000000000000001",
+  "run_id": "run_000000000000000000000000000000d4",
+  "mode": "execute",
+  "origin": {
+    "source": "direct"
+  },
+  "limits": {
+    "decided_by": "policy",
+    "policy_version": "3/0",
+    "max_nodes": 12,
+    "max_depth": 5,
+    "max_fan_out": 4,
+    "max_parallel": 4,
+    "max_retries": 2
+  },
+  "nodes": [
+    {
+      "id": "fix-typo",
+      "role": "implementer",
+      "title": "Fix the README typo",
+      "instructions": "Correct the typo in roles/monitoring/README.md.",
+      "write_scope": [
+        "roles/monitoring/README.md"
+      ],
+      "capabilities": [
+        "edit-files"
+      ],
+      "checks": [
+        "lint"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "gpt-codex",
+        "manufacturer": "openai",
+        "reason": "cheapest qualified implementer"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    }
+  ],
+  "estimate": {
+    "basis": "subscription"
+  }
+}

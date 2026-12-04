@@ -1,0 +1,11 @@
+{
+  "why": "CI evidence names the job, so the gate can compare it.",
+  "base": "terraform-plan-passed.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/producer/job"
+    }
+  ],
+  "error": "names its job"
+}

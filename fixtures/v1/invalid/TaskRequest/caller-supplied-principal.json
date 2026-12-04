@@ -1,0 +1,19 @@
+{
+  "why": "A request cannot say who the caller is.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/principal",
+      "value": {
+        "id": "root",
+        "tenant": "acme",
+        "auth": "oauth"
+      }
+    }
+  ],
+  "error": [
+    "principal",
+    "Extra inputs are not permitted"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "why": "The plan passed and would replace a resource. Such a patch goes to a person, not through the gate.",
+  "journey": "execute-accepted",
+  "patch": {
+    "candidate": [
+      {
+        "op": "replace",
+        "path": "/evidence/2/destructive_changes",
+        "value": 1
+      },
+      {
+        "op": "replace",
+        "path": "/evidence/2/replacements",
+        "value": 1
+      }
+    ]
+  },
+  "blockers": [
+    "destructive_change"
+  ]
+}

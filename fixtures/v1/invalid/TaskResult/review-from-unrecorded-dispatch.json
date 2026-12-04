@@ -1,0 +1,12 @@
+{
+  "why": "An approval counts only when the dispatch it names is in the run's records.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviews/0/reviewer/agent_run_id",
+      "value": "arun_00000000000000000000000000000063"
+    }
+  ],
+  "error": "no approving review of this diff"
+}

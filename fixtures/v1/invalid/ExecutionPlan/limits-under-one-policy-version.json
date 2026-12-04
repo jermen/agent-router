@@ -1,0 +1,12 @@
+{
+  "why": "A decision names the trusted and the project policy it was made under, apart.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/limits/policy_version",
+      "value": "3+1"
+    }
+  ],
+  "error": "limits.policy_version"
+}

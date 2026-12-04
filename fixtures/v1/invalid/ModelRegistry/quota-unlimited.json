@@ -1,0 +1,14 @@
+{
+  "why": "Unknown quota is not unlimited.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/2/quota",
+      "value": {
+        "kind": "unlimited"
+      }
+    }
+  ],
+  "error": "models.2.quota.kind"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "A worker cannot run under the name of a router step.",
+  "base": "implementer-succeeded.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/node",
+      "value": "plan"
+    }
+  ],
+  "error": "router's own nodes"
+}

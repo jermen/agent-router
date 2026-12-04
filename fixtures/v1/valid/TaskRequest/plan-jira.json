@@ -1,0 +1,17 @@
+{
+  "contract_version": "1",
+  "mode": "plan",
+  "task": {
+    "jira_key": "OPS-1235"
+  },
+  "project": "infra",
+  "workspace": {
+    "cwd": "/srv/work/infra-live"
+  },
+  "idempotency_key": "cc-7f3a9d2e-0001",
+  "client": {
+    "name": "claude-code",
+    "version": "2.1.334",
+    "bundle_version": "0.1.0"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "why": "A stdio endpoint takes a command.",
+  "base": "laptop-direct-mcp.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/endpoints/0",
+      "value": {
+        "name": "openviking",
+        "profiles": [
+          "router"
+        ],
+        "transport": "stdio",
+        "url": "http://127.0.0.1:1933/mcp"
+      }
+    }
+  ],
+  "error": "stdio takes a command"
+}

@@ -1,0 +1,15 @@
+{
+  "why": "A request cannot choose its tenant.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/tenant",
+      "value": "other"
+    }
+  ],
+  "error": [
+    "tenant",
+    "Extra inputs are not permitted"
+  ]
+}

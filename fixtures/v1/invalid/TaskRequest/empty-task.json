@@ -1,0 +1,12 @@
+{
+  "why": "A task needs a Jira key or text.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/task",
+      "value": {}
+    }
+  ],
+  "error": "a task needs a Jira key or text"
+}

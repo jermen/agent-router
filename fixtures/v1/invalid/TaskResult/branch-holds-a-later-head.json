@@ -1,0 +1,16 @@
+{
+  "why": "After a later push the run branch no longer holds the returned head.",
+  "base": "execute-blocked-mixed-manufacturers.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/external_actions/-",
+      "value": {
+        "key": "push-run-branch",
+        "revision": "6666666666666666666666666666666666666666",
+        "state": "confirmed"
+      }
+    }
+  ],
+  "error": "run branch when it holds the returned head"
+}

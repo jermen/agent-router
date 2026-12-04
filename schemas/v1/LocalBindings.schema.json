@@ -1,0 +1,268 @@
+{
+  "$defs": {
+    "AccountBinding": {
+      "additionalProperties": false,
+      "description": "A native runtime login. ``native:`` keeps the runtime's own supported auth.",
+      "properties": {
+        "credential": {
+          "pattern": "^(env|file|vault|keyring|native):[A-Za-z0-9_./#@:-]{1,200}$",
+          "title": "Credential",
+          "type": "string"
+        },
+        "home": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Home"
+        },
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "runtime_adapter": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Runtime Adapter",
+          "type": "string"
+        },
+        "tenant": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Tenant",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "runtime_adapter",
+        "tenant",
+        "credential"
+      ],
+      "title": "AccountBinding",
+      "type": "object"
+    },
+    "EndpointBinding": {
+      "additionalProperties": false,
+      "description": "An MCP server the router or its child runtimes may reach.\n\n``profiles`` says who gets it. Isolation between roles comes from separate\nendpoints with separate credentials, each serving only that role's tools: a\ngateway group or a client label on a shared credential is not a boundary.",
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "pattern": "^(env|file|vault|keyring|native):[A-Za-z0-9_./#@:-]{1,200}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential"
+        },
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "profiles": {
+          "items": {
+            "enum": [
+              "router",
+              "planner",
+              "reviewer",
+              "worker"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Profiles",
+          "type": "array"
+        },
+        "transport": {
+          "enum": [
+            "stdio",
+            "streamable_http",
+            "sse"
+          ],
+          "title": "Transport",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "pattern": "^https?://[^\\s@]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "name",
+        "profiles",
+        "transport"
+      ],
+      "title": "EndpointBinding",
+      "type": "object"
+    },
+    "IdentityBinding": {
+      "additionalProperties": false,
+      "description": "Maps how a caller authenticates to the principal it is.\n\n``credential`` is the reference to the secret the caller must present (the\ncredential the gateway is configured with, for example). Without one the\nbinding applies to the local process owner (stdio).",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "pattern": "^(env|file|vault|keyring|native):[A-Za-z0-9_./#@:-]{1,200}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential"
+        },
+        "principal": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Principal",
+          "type": "string"
+        },
+        "tenant": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Tenant",
+          "type": "string"
+        }
+      },
+      "required": [
+        "principal",
+        "tenant"
+      ],
+      "title": "IdentityBinding",
+      "type": "object"
+    },
+    "ProjectBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Project",
+          "type": "string"
+        },
+        "workspaces": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceBinding"
+          },
+          "minItems": 1,
+          "title": "Workspaces",
+          "type": "array"
+        }
+      },
+      "required": [
+        "project",
+        "workspaces"
+      ],
+      "title": "ProjectBinding",
+      "type": "object"
+    },
+    "WorkspaceBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "repository": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Repository",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "path"
+      ],
+      "title": "WorkspaceBinding",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:LocalBindings",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Machine-local, never committed and never sent to a model.",
+  "properties": {
+    "accounts": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AccountBinding"
+      },
+      "title": "Accounts",
+      "type": "array"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "endpoints": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/EndpointBinding"
+      },
+      "title": "Endpoints",
+      "type": "array"
+    },
+    "identities": {
+      "items": {
+        "$ref": "#/$defs/IdentityBinding"
+      },
+      "minItems": 1,
+      "title": "Identities",
+      "type": "array"
+    },
+    "projects": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProjectBinding"
+      },
+      "title": "Projects",
+      "type": "array"
+    },
+    "state_dir": {
+      "title": "State Dir",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "identities",
+    "state_dir"
+  ],
+  "title": "LocalBindings",
+  "type": "object"
+}

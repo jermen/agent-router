@@ -1,0 +1,98 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000a1",
+  "tenant": "acme",
+  "request_fingerprint": "sha256:2de87c82a8d85fa9a25dd63e98e05a2ddce1f46c986525059337dc21e5bd0c0a",
+  "eligibility": {
+    "decided_by": "policy",
+    "policy_version": "3/1",
+    "max_sensitivity": "internal",
+    "eligible_models": [
+      "claude-sonnet",
+      "claude-haiku",
+      "gpt-codex"
+    ],
+    "excluded": [
+      {
+        "model": "kimi-coder",
+        "reason": "manufacturer"
+      },
+      {
+        "model": "gemini-cli",
+        "reason": "disabled"
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "jira-ops-1240",
+      "purpose": "requirement",
+      "source": {
+        "kind": "jira",
+        "server": "atlassian",
+        "uri": "jira:OPS-1240",
+        "revision": "2026-12-01T16:20:11Z"
+      },
+      "retrieved_at": "2026-12-02T10:00:00Z",
+      "digest": "sha256:137120e3b008e522365f3180b57341ddda483f0990e967f940d310e16001a33e",
+      "tenant": "acme",
+      "sensitivity": "internal",
+      "trust": "untrusted",
+      "tokens": 420,
+      "text": "Open TCP 8443 from the office range to the staging load balancer. [redacted]",
+      "redactions": 1
+    },
+    {
+      "id": "ov-sg-conventions",
+      "purpose": "reference",
+      "source": {
+        "kind": "openviking",
+        "server": "openviking",
+        "uri": "viking://resources/acme/security-groups.md"
+      },
+      "retrieved_at": "2026-12-02T10:00:00Z",
+      "digest": "sha256:c4d17c1141dfa5335c41ef0b70c3b78cf557d3a09dc7e3aa862dcf39a5324d92",
+      "tenant": "acme",
+      "sensitivity": "internal",
+      "trust": "untrusted",
+      "tokens": 610,
+      "text": "Security groups are managed in modules/network."
+    },
+    {
+      "id": "user-instructions",
+      "purpose": "requirement",
+      "source": {
+        "kind": "user",
+        "uri": "request:text"
+      },
+      "retrieved_at": "2026-12-02T10:00:00Z",
+      "digest": "sha256:8baa974b5475058fada33d6415d7793d486bcc6c30639d4aa81bed699e6fe256",
+      "tenant": "acme",
+      "sensitivity": "internal",
+      "trust": "untrusted",
+      "tokens": 14,
+      "text": "Only the staging security group; leave production alone."
+    }
+  ],
+  "token_budget": 60000,
+  "tokens_used": 1044,
+  "assembled_at": "2026-12-02T10:00:00Z",
+  "omitted": [
+    {
+      "source": {
+        "kind": "jira",
+        "server": "atlassian",
+        "uri": "jira:OPS-1240#comments"
+      },
+      "reason": "token_budget"
+    },
+    {
+      "source": {
+        "kind": "monitoring",
+        "server": "zabbix",
+        "uri": "zabbix:host/lb-staging"
+      },
+      "reason": "unavailable"
+    }
+  ]
+}

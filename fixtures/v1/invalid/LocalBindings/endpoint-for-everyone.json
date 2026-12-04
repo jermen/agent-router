@@ -1,0 +1,11 @@
+{
+  "why": "An endpoint says which tool profiles get it.",
+  "base": "gateway.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/endpoints/0/profiles"
+    }
+  ],
+  "error": "endpoints.0.profiles"
+}

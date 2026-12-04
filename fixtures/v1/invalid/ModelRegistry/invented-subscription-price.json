@@ -1,0 +1,12 @@
+{
+  "why": "A subscription has no marginal price.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/models/0/cost/input_usd_per_mtok",
+      "value": "0.00"
+    }
+  ],
+  "error": "must not invent a price"
+}

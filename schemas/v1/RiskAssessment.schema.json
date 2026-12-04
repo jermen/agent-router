@@ -1,0 +1,289 @@
+{
+  "$defs": {
+    "Complexity": {
+      "enum": [
+        "trivial",
+        "simple",
+        "moderate",
+        "complex"
+      ],
+      "title": "Complexity",
+      "type": "string"
+    },
+    "EffectiveRisk": {
+      "additionalProperties": false,
+      "description": "The decision the router acts on. Only policy code produces it.",
+      "properties": {
+        "complexity": {
+          "$ref": "#/$defs/Complexity"
+        },
+        "decided_by": {
+          "const": "policy",
+          "title": "Decided By",
+          "type": "string"
+        },
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "requires_human_approval": {
+          "title": "Requires Human Approval",
+          "type": "boolean"
+        },
+        "requires_independent_review": {
+          "title": "Requires Independent Review",
+          "type": "boolean"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        }
+      },
+      "required": [
+        "decided_by",
+        "policy_version",
+        "risk",
+        "complexity",
+        "requires_independent_review",
+        "requires_human_approval"
+      ],
+      "title": "EffectiveRisk",
+      "type": "object"
+    },
+    "Level": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Level",
+      "type": "string"
+    },
+    "ModelRiskClaim": {
+      "additionalProperties": false,
+      "description": "Structured classifier output. A claim, never proof of low risk.",
+      "properties": {
+        "blast_radius": {
+          "$ref": "#/$defs/Level"
+        },
+        "complexity": {
+          "$ref": "#/$defs/Complexity"
+        },
+        "data_sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "dependencies": {
+          "default": [],
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "production_impact": {
+          "title": "Production Impact",
+          "type": "boolean"
+        },
+        "rationale": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "required_capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Required Capabilities",
+          "type": "array"
+        },
+        "reversibility": {
+          "enum": [
+            "reversible",
+            "hard_to_reverse",
+            "irreversible"
+          ],
+          "title": "Reversibility",
+          "type": "string"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "source": {
+          "const": "model",
+          "title": "Source",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "source",
+        "model",
+        "risk",
+        "complexity",
+        "blast_radius",
+        "uncertainty",
+        "reversibility",
+        "production_impact",
+        "data_sensitivity",
+        "rationale"
+      ],
+      "title": "ModelRiskClaim",
+      "type": "object"
+    },
+    "PolicyFloor": {
+      "additionalProperties": false,
+      "description": "A deterministic rule that matched and the minimum risk it imposes.",
+      "properties": {
+        "min_risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "origin": {
+          "enum": [
+            "trusted",
+            "project"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "rule": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "origin",
+        "min_risk",
+        "reason"
+      ],
+      "title": "PolicyFloor",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "RiskSubject": {
+      "additionalProperties": false,
+      "description": "What was assessed: the request, a plan, or the actual final diff.",
+      "properties": {
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "request",
+            "plan",
+            "diff"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "digest"
+      ],
+      "title": "RiskSubject",
+      "type": "object"
+    },
+    "Sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:RiskAssessment",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Complexity and risk are independent; risk can only be raised by evidence.\n\nThe effective risk is at least the highest of: every matched floor, the\nmodel's own claim, and ``high`` when the claim is missing or highly uncertain.",
+  "properties": {
+    "assessed_at": {
+      "format": "date-time",
+      "title": "Assessed At",
+      "type": "string"
+    },
+    "assessment_id": {
+      "pattern": "^risk_[0-9a-f]{32}$",
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelRiskClaim"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "effective": {
+      "$ref": "#/$defs/EffectiveRisk"
+    },
+    "floors": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PolicyFloor"
+      },
+      "title": "Floors",
+      "type": "array"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "subject": {
+      "$ref": "#/$defs/RiskSubject"
+    }
+  },
+  "required": [
+    "contract_version",
+    "assessment_id",
+    "run_id",
+    "subject",
+    "effective",
+    "assessed_at"
+  ],
+  "title": "RiskAssessment",
+  "type": "object"
+}

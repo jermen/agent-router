@@ -1,0 +1,12 @@
+{
+  "why": "Evidence is identified once within a run.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/evidence/1/evidence_id",
+      "value": "ev_00000000000000000000000000000001"
+    }
+  ],
+  "error": "ids must be unique within a run"
+}

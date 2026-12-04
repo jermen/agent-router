@@ -1,0 +1,12 @@
+{
+  "why": "Only plan evidence reports a plan.",
+  "base": "lint-passed.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/destructive_changes",
+      "value": 0
+    }
+  ],
+  "error": "only terraform plan evidence reports a plan"
+}

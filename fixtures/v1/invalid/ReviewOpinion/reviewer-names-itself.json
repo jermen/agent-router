@@ -1,0 +1,19 @@
+{
+  "why": "A reviewer does not state who it is.",
+  "base": "approve-with-suggestion.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/reviewer",
+      "value": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "google",
+        "agent_run_id": "arun_00000000000000000000000000000009"
+      }
+    }
+  ],
+  "error": [
+    "reviewer",
+    "Extra inputs are not permitted"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "why": "A reviewer names its manufacturer.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/reviewer/manufacturer"
+    }
+  ],
+  "error": "reviewer.manufacturer"
+}

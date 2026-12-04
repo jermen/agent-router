@@ -1,0 +1,12 @@
+{
+  "why": "High uncertainty is treated as high risk.",
+  "base": "low-simple.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/claim/uncertainty",
+      "value": "high"
+    }
+  ],
+  "error": "missing or highly uncertain"
+}

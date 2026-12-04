@@ -1,0 +1,13 @@
+{
+  "why": "The same for any file the project names as part of the job's definition.",
+  "journey": "execute-accepted",
+  "patch": {},
+  "blockers": [
+    "missing_evidence",
+    "policy_denied"
+  ],
+  "changed_paths": [
+    "modules/network/staging/sg.tf",
+    "ci/terraform/plan.yml"
+  ]
+}

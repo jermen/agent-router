@@ -1,0 +1,11 @@
+{
+  "why": "Limits name the policy they came from.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/limits/policy_version"
+    }
+  ],
+  "error": "limits.policy_version"
+}

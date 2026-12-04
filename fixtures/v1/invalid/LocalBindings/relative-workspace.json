@@ -1,0 +1,12 @@
+{
+  "why": "Workspace bindings are canonical absolute paths.",
+  "base": "gateway.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/projects/0/workspaces/0/path",
+      "value": "work/infra-live"
+    }
+  ],
+  "error": "canonical absolute path"
+}

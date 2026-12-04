@@ -1,0 +1,226 @@
+{
+  "$defs": {
+    "ConfigVersions": {
+      "additionalProperties": false,
+      "description": "Versions of everything that shaped the run's effective policy.",
+      "properties": {
+        "client_bundle": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Bundle"
+        },
+        "project_config": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Project Config",
+          "type": "string"
+        },
+        "project_policy": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Project Policy",
+          "type": "string"
+        },
+        "registry": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Registry",
+          "type": "string"
+        },
+        "router": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Router",
+          "type": "string"
+        },
+        "trusted_policy": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Trusted Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "router",
+        "registry",
+        "trusted_policy",
+        "project_config",
+        "project_policy"
+      ],
+      "title": "ConfigVersions",
+      "type": "object"
+    },
+    "Lineage": {
+      "additionalProperties": false,
+      "description": "Parentage of a run. The root run has depth 0 and no parent.",
+      "properties": {
+        "depth": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Depth",
+          "type": "integer"
+        },
+        "parent_run_id": {
+          "anyOf": [
+            {
+              "pattern": "^run_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Run Id"
+        },
+        "root_run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Root Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root_run_id",
+        "depth"
+      ],
+      "title": "Lineage",
+      "type": "object"
+    },
+    "Mode": {
+      "description": "Immutable for the lifetime of a run; ``plan`` never becomes ``execute``.",
+      "enum": [
+        "plan",
+        "execute"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "Principal": {
+      "additionalProperties": false,
+      "description": "Authenticated caller. ``auth`` records how the router verified it.",
+      "properties": {
+        "auth": {
+          "enum": [
+            "local_process",
+            "credential_binding",
+            "oauth"
+          ],
+          "title": "Auth",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "tenant": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Tenant",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "tenant",
+        "auth"
+      ],
+      "title": "Principal",
+      "type": "object"
+    },
+    "WorkspaceRef": {
+      "additionalProperties": false,
+      "description": "Canonical workspace and the base revision a run is pinned to.",
+      "properties": {
+        "base_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Base Revision",
+          "type": "string"
+        },
+        "repository": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Repository",
+          "type": "string"
+        },
+        "root": {
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "root",
+        "base_revision"
+      ],
+      "title": "WorkspaceRef",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:RunIdentity",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "config_versions": {
+      "$ref": "#/$defs/ConfigVersions"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "lineage": {
+      "$ref": "#/$defs/Lineage"
+    },
+    "mode": {
+      "$ref": "#/$defs/Mode"
+    },
+    "principal": {
+      "$ref": "#/$defs/Principal"
+    },
+    "project": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Project",
+      "type": "string"
+    },
+    "request_fingerprint": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Request Fingerprint",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "workspace": {
+      "$ref": "#/$defs/WorkspaceRef"
+    }
+  },
+  "required": [
+    "contract_version",
+    "run_id",
+    "principal",
+    "project",
+    "workspace",
+    "mode",
+    "config_versions",
+    "request_fingerprint",
+    "idempotency_key",
+    "lineage",
+    "created_at"
+  ],
+  "title": "RunIdentity",
+  "type": "object"
+}

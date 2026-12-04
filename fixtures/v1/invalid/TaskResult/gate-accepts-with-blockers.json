@@ -1,0 +1,17 @@
+{
+  "why": "A gate accepts when nothing blocks.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/blockers",
+      "value": [
+        {
+          "code": "failed_check",
+          "message": "lint failed"
+        }
+      ]
+    }
+  ],
+  "error": "a gate accepts when nothing blocks"
+}

@@ -1,0 +1,15 @@
+{
+  "why": "An agent run is always a child.",
+  "base": "implementer-succeeded.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/lineage",
+      "value": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "depth": 0
+      }
+    }
+  ],
+  "error": "always a child in its run's lineage"
+}

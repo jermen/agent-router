@@ -1,0 +1,387 @@
+description: >
+  A reviewer finds a blocker, the integrator fixes it, and the run branch gets a
+  second push. Each push is an action of its own, named by the head it pushes:
+  the second is not mistaken for a repetition of the first, a crash between a
+  push and its acknowledgement is reconciled for that head, and the merge request
+  is opened only for the head the gate accepted and the branch holds. Pushes and
+  the hand-over never overlap, and after the hand-over the branch does not move.
+
+steps:
+  # --- two heads, one hand-over --------------------------------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    save_run: fixed
+    expect: {created: true}
+
+  - op: start
+    run: fixed
+    expect: {state: running}
+
+  # Classification, the plan, the workers, integration and the reassessed risk.
+  - op: work
+    run: fixed
+    result: execute-accepted-after-fix
+    nodes: [classify, plan, inspect-network, inspect-monitoring, add-rule, update-docs, integrate, reassess]
+    expect: {worked: 8}
+
+  # The first head is pushed so that CI can check it.
+  - op: begin_action
+    run: fixed
+    key: push-run-branch
+    head: first
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: fixed
+    key: push-run-branch
+    head: first
+    outcome: present
+    expect: {action: confirmed}
+
+  # Pushed is not accepted: without a decision of the gate there is no merge request.
+  - op: begin_action
+    run: fixed
+    key: open-merge-request
+    expect: {error: dispatch_denied}
+
+  # CI passes for the first head, the reviewer finds a blocker in it, and the
+  # integrator produces a corrected head whose risk is assessed again.
+  - op: work
+    run: fixed
+    result: execute-accepted-after-fix
+    nodes: [review, "integrate#2", "reassess#2"]
+    expect: {worked: 3}
+
+  # Pushing the corrected head is a new action, not the first one again.
+  - op: begin_action
+    run: fixed
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: fixed
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {action: confirmed}
+
+  # CI runs for the corrected head and a reviewer approves that head.
+  - op: work
+    run: fixed
+    result: execute-accepted-after-fix
+    nodes: ["review#2"]
+    expect: {worked: 1}
+
+  # Only now can the gate decide: it has the checks and the review of this head.
+  - op: record_gate
+    run: fixed
+    result: execute-accepted-after-fix
+    expect: {gate: accepted}
+
+  - op: begin_action
+    run: fixed
+    key: open-merge-request
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: fixed
+    key: open-merge-request
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: finish
+    run: fixed
+    result: execute-accepted-after-fix
+    expect: {state: completed}
+
+  # Both pushes are reported, in the order they happened.
+  - op: result
+    as: alice
+    run: fixed
+    expect:
+      status: completed
+      has_patch: true
+      agent_runs: 12
+      actions:
+        push-run-branch@first: confirmed
+        push-run-branch@head: confirmed
+        open-merge-request: confirmed
+
+  # --- a crash between the second push and its acknowledgement --------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0040}
+    save_run: crashed
+    expect: {created: true}
+
+  - op: start
+    run: crashed
+    expect: {state: running}
+
+  - op: begin_action
+    run: crashed
+    key: push-run-branch
+    head: first
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: crashed
+    key: push-run-branch
+    head: first
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: begin_action
+    run: crashed
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  # The new process asks the git host about the head whose push was in flight.
+  - op: restart
+    probe: {push-run-branch@head: present}
+    expect: {recovered: true}
+
+  # The result tells the user which head the branch holds.
+  - op: result
+    as: alice
+    run: crashed
+    expect:
+      status: failed
+      failure: interrupted
+      actions: {push-run-branch@first: confirmed, push-run-branch@head: confirmed}
+
+  # --- the same crash, and the git host cannot say what the branch holds ----------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0041}
+    save_run: doubt
+    expect: {created: true}
+
+  - op: start
+    run: doubt
+    expect: {state: running}
+
+  - op: begin_action
+    run: doubt
+    key: push-run-branch
+    head: first
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: doubt
+    key: push-run-branch
+    head: first
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: begin_action
+    run: doubt
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: restart
+    expect: {recovered: true}
+
+  - op: result
+    as: alice
+    run: doubt
+    expect:
+      status: blocked
+      blockers: [uncertain_external_action]
+      actions: {push-run-branch@first: confirmed, push-run-branch@head: uncertain}
+
+  # --- a decision is about one head: the branch moved on, the decision did not -----------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0042}
+    save_run: moved
+    expect: {created: true}
+
+  - op: start
+    run: moved
+    expect: {state: running}
+
+  - op: work
+    run: moved
+    result: execute-accepted
+    expect: {worked: 9}
+
+  - op: begin_action
+    run: moved
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: moved
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: record_gate
+    run: moved
+    result: execute-accepted
+    expect: {gate: accepted}
+
+  - op: begin_action
+    run: moved
+    key: push-run-branch
+    head: later
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: moved
+    key: push-run-branch
+    head: later
+    outcome: present
+    expect: {action: confirmed}
+
+  # The gate accepted another head than the one the branch now holds.
+  - op: begin_action
+    run: moved
+    key: open-merge-request
+    expect: {error: dispatch_denied}
+
+  # A result that returns the accepted head as the branch's content is refused too.
+  - op: finish
+    run: moved
+    result: execute-accepted
+    expect: {error: internal}
+
+  # --- the hand-over waits for every push --------------------------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0043}
+    save_run: overlap
+    expect: {created: true}
+
+  - op: start
+    run: overlap
+    expect: {state: running}
+
+  - op: begin_action
+    run: overlap
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: overlap
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {action: confirmed}
+
+  - op: record_gate
+    run: overlap
+    result: execute-accepted
+    expect: {gate: accepted}
+
+  # Another head is on its way to the branch.
+  - op: begin_action
+    run: overlap
+    key: push-run-branch
+    head: later
+    expect: {action: pending}
+
+  # A merge request follows its branch. While a push is in flight nobody knows
+  # which head it would show, so it is not opened, accepted head or not.
+  - op: begin_action
+    run: overlap
+    key: open-merge-request
+    expect: {error: uncertain_external_action}
+
+  - op: resolve_action
+    run: overlap
+    key: push-run-branch
+    head: later
+    outcome: unknown
+    expect: {action: uncertain}
+
+  # Nor while nobody can say whether that push arrived.
+  - op: begin_action
+    run: overlap
+    key: open-merge-request
+    expect: {error: uncertain_external_action}
+
+  # --- after the hand-over has begun the branch does not move --------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    override: {idempotency_key: cc-7f3a9d2e-0044}
+    save_run: frozen
+    expect: {created: true}
+
+  - op: start
+    run: frozen
+    expect: {state: running}
+
+  - op: begin_action
+    run: frozen
+    key: push-run-branch
+    head: head
+    expect: {action: pending}
+
+  - op: resolve_action
+    run: frozen
+    key: push-run-branch
+    head: head
+    outcome: present
+    expect: {action: confirmed}
+
+  # A decision made for another run is not this run's, same revision or not.
+  - op: record_gate
+    run: frozen
+    result: execute-accepted
+    made_for: overlap
+    expect: {error: internal}
+
+  - op: begin_action
+    run: frozen
+    key: open-merge-request
+    expect: {error: dispatch_denied}
+
+  - op: record_gate
+    run: frozen
+    result: execute-accepted
+    expect: {gate: accepted}
+
+  - op: begin_action
+    run: frozen
+    key: open-merge-request
+    expect: {action: pending}
+
+  # No push while the merge request is being opened.
+  - op: begin_action
+    run: frozen
+    key: push-run-branch
+    head: later
+    expect: {error: uncertain_external_action}
+
+  - op: resolve_action
+    run: frozen
+    key: open-merge-request
+    outcome: present
+    expect: {action: confirmed}
+
+  # And none after it: the person was handed the head the gate accepted. A
+  # correction after the hand-over is a new run.
+  - op: begin_action
+    run: frozen
+    key: push-run-branch
+    head: later
+    expect: {error: dispatch_denied}
+
+  - op: record_gate
+    run: frozen
+    result: execute-accepted
+    expect: {error: dispatch_denied}

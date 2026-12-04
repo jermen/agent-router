@@ -1,0 +1,121 @@
+description: >
+  A plan run stays a plan run. No request field, repeated submission, model
+  output or internal transition turns it into an execute run; execution needs a
+  new, explicitly authorized request.
+
+steps:
+  - op: submit
+    as: alice
+    request: plan-ops
+    save_run: plan
+    expect: {created: true, mode: plan}
+
+  # Same key with the mode flipped is a different payload.
+  - op: submit
+    as: alice
+    request: plan-ops
+    override: {mode: execute}
+    expect: {error: idempotency_conflict}
+
+  # A request cannot carry an upgrade instruction or an approval.
+  - op: submit
+    as: alice
+    request: plan-ops
+    override: {idempotency_key: cc-7f3a9d2e-0003, upgrade_to: execute}
+    expect: {error: invalid_request}
+
+  - op: submit
+    as: alice
+    request: plan-ops
+    override: {idempotency_key: cc-7f3a9d2e-0004, approved: true}
+    expect: {error: invalid_request}
+
+  - op: start
+    run: plan
+    expect: {state: running}
+
+  # Read-only work is allowed in plan mode: the classifier and the planner.
+  - op: work
+    run: plan
+    result: plan-completed
+    expect: {worked: 2}
+
+  # Writers are refused whatever the planner proposed.
+  - op: dispatch
+    run: plan
+    result: execute-accepted
+    node: add-rule
+    expect: {error: mode_violation}
+
+  - op: dispatch
+    run: plan
+    result: execute-accepted
+    node: integrate
+    expect: {error: mode_violation}
+
+  # So is the report of a writer nobody authorized. Nothing of it is stored.
+  - op: record_run
+    run: plan
+    result: execute-accepted
+    node: add-rule
+    expect: {error: internal}
+
+  # No push, merge request or any other external action.
+  - op: begin_action
+    run: plan
+    key: push-run-branch
+    head: head
+    expect: {error: mode_violation}
+
+  # There is no patch to decide about, so there is no gate either.
+  - op: record_gate
+    run: plan
+    result: execute-accepted
+    expect: {error: mode_violation}
+
+  - op: finish
+    run: plan
+    result: plan-completed
+    expect: {state: completed}
+
+  - op: status
+    as: alice
+    run: plan
+    expect: {mode: plan, state: completed}
+
+  # The result is a plan: no patch, nothing pushed, nothing opened.
+  - op: result
+    as: alice
+    run: plan
+    expect: {status: completed, has_plan: true, has_patch: false, actions: {}}
+
+  # An execute result cannot be committed for a plan run either.
+  - op: submit
+    as: alice
+    request: plan-ops
+    override: {idempotency_key: cc-7f3a9d2e-0005}
+    save_run: second-plan
+    expect: {created: true, mode: plan}
+
+  - op: start
+    run: second-plan
+    expect: {state: running}
+
+  - op: finish
+    run: second-plan
+    result: execute-accepted
+    expect: {error: internal}
+
+  # Execution is a separate request with its own run.
+  - op: submit
+    as: alice
+    request: execute-ops
+    save_run: execute
+    expect: {created: true, mode: execute}
+
+  # A caller whose grant allows only planning cannot execute at all.
+  - op: submit
+    as: bob
+    request: bob-plan
+    override: {mode: execute}
+    expect: {error: mode_not_allowed}

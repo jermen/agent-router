@@ -1,0 +1,12 @@
+{
+  "why": "Context retrieval is bounded.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/token_budget",
+      "value": 1000
+    }
+  ],
+  "error": "context exceeds its token budget"
+}

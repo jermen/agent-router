@@ -1,0 +1,17 @@
+{
+  "why": "A context without a requirement states no task.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/items/0/purpose",
+      "value": "reference"
+    },
+    {
+      "op": "replace",
+      "path": "/items/2/purpose",
+      "value": "reference"
+    }
+  ],
+  "error": "at least one requirement item"
+}

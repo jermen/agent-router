@@ -1,0 +1,17 @@
+{
+  "why": "A personal subscription login is never verified for unattended use.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/0/use_modes/1",
+      "value": {
+        "mode": "unattended",
+        "status": "verified",
+        "verified_on": "2026-12-02",
+        "source": "https://example.com/provider-terms"
+      }
+    }
+  ],
+  "error": "never used unattended"
+}

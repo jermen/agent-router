@@ -1,0 +1,19 @@
+{
+  "why": "Policy is not part of a request.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/policy",
+      "value": {
+        "allowed_manufacturers": [
+          "anyone"
+        ]
+      }
+    }
+  ],
+  "error": [
+    "policy",
+    "Extra inputs are not permitted"
+  ]
+}

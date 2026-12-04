@@ -1,0 +1,12 @@
+{
+  "why": "The diff also touches IAM. The trusted floor for identity and secrets matches that path, and the assessment does not carry it.",
+  "journey": "execute-accepted",
+  "patch": {},
+  "blockers": [
+    "policy_denied"
+  ],
+  "changed_paths": [
+    "modules/network/staging/sg.tf",
+    "modules/network/iam/roles.tf"
+  ]
+}

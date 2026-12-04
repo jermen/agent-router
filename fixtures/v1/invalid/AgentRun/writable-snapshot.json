@@ -1,0 +1,12 @@
+{
+  "why": "Only a worktree is writable.",
+  "base": "reviewer-read-only.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/workspace/writable",
+      "value": true
+    }
+  ],
+  "error": "only a worktree is writable"
+}

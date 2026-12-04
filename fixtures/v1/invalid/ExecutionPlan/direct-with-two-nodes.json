@@ -1,0 +1,17 @@
+{
+  "why": "The direct path has exactly one node.",
+  "base": "direct-single-node.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/nodes/-",
+      "value": {
+        "id": "second",
+        "role": "investigator",
+        "title": "Extra",
+        "instructions": "Look around."
+      }
+    }
+  ],
+  "error": "a direct plan has exactly one node"
+}

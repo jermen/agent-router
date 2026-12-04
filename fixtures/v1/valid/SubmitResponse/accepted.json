@@ -1,0 +1,8 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000a1",
+  "mode": "execute",
+  "state": "accepted",
+  "created": true,
+  "poll_after_s": 2
+}

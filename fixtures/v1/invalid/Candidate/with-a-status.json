@@ -1,0 +1,15 @@
+{
+  "why": "A candidate has not ended.",
+  "base": "checked-and-reviewed.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/status",
+      "value": "completed"
+    }
+  ],
+  "error": [
+    "status",
+    "Extra inputs are not permitted"
+  ]
+}

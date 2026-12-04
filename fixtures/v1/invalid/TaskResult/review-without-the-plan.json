@@ -1,0 +1,15 @@
+{
+  "why": "When an infrastructure plan is required, the reviewer was given that plan.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviews/0/inputs/evidence",
+      "value": [
+        "ev_00000000000000000000000000000001",
+        "ev_00000000000000000000000000000002"
+      ]
+    }
+  ],
+  "error": "no approving review of this diff"
+}

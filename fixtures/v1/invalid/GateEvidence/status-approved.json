@@ -1,0 +1,12 @@
+{
+  "why": "Evidence reports a check result, not an approval.",
+  "base": "lint-passed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/status",
+      "value": "approved"
+    }
+  ],
+  "error": "status"
+}

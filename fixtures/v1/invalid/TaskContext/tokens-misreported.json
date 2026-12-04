@@ -1,0 +1,12 @@
+{
+  "why": "The total must match the items.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/tokens_used",
+      "value": 10
+    }
+  ],
+  "error": "tokens_used must equal the sum of the items"
+}

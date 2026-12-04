@@ -1,0 +1,12 @@
+{
+  "why": "A model without a verified use mode stays disabled.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/4/enabled",
+      "value": true
+    }
+  ],
+  "error": "enabled without a verified use mode"
+}

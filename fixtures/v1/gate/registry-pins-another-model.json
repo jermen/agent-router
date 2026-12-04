@@ -1,0 +1,16 @@
+{
+  "why": "The run recorded a model name other than the one its registry entry pins.",
+  "journey": "execute-accepted",
+  "patch": {
+    "registry": [
+      {
+        "op": "replace",
+        "path": "/models/2/model",
+        "value": "gpt-6.3-nova"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

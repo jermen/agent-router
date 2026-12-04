@@ -1,0 +1,12 @@
+{
+  "why": "Plan limits come from policy, not from the planner.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/limits/decided_by",
+      "value": "model"
+    }
+  ],
+  "error": "limits.decided_by"
+}

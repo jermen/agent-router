@@ -1,0 +1,12 @@
+{
+  "why": "A document for another major version is rejected.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/contract_version",
+      "value": "2"
+    }
+  ],
+  "error": "contract_version"
+}

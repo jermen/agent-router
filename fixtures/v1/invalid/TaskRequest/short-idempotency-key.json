@@ -1,0 +1,12 @@
+{
+  "why": "A trivially short idempotency key is rejected.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/idempotency_key",
+      "value": "1"
+    }
+  ],
+  "error": "idempotency_key"
+}

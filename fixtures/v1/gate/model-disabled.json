@@ -1,0 +1,16 @@
+{
+  "why": "A model disabled in the pinned registry did work in the run.",
+  "journey": "execute-accepted",
+  "patch": {
+    "registry": [
+      {
+        "op": "replace",
+        "path": "/models/2/enabled",
+        "value": false
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

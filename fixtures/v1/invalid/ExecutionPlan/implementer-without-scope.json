@@ -1,0 +1,11 @@
+{
+  "why": "A writing node declares what it may modify.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/nodes/3/write_scope"
+    }
+  ],
+  "error": "must declare its write scope"
+}

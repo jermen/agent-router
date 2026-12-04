@@ -1,0 +1,16 @@
+{
+  "why": "The registry and this machine both name the Codex account, but refer to different logins. An adapter must not be left to pick one.",
+  "journey": "execute-accepted",
+  "patch": {
+    "bindings": [
+      {
+        "op": "replace",
+        "path": "/accounts/1/credential",
+        "value": "native:bob-codex"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

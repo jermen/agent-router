@@ -1,0 +1,19 @@
+{
+  "why": "A missing classification cannot lower risk.",
+  "base": "unclassified-is-high.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/effective",
+      "value": {
+        "decided_by": "policy",
+        "policy_version": "3/1",
+        "risk": "low",
+        "complexity": "simple",
+        "requires_independent_review": false,
+        "requires_human_approval": false
+      }
+    }
+  ],
+  "error": "missing or highly uncertain"
+}

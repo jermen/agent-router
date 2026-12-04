@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-router"
+version = "0.1.0"
+description = "Risk-aware multi-provider agent router for interactive coding and SRE sessions"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "pydantic>=2.11,<3",
+  "pyyaml>=6,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8",
+  "jsonschema>=4.23",
+  "ruff>=0.12",
+  "mypy>=1.16",
+  "types-PyYAML",
+  "types-jsonschema",
+]
+
+[project.scripts]
+agent-router = "agent_router.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_router"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

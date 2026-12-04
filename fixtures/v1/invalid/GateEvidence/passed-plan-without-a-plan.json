@@ -1,0 +1,24 @@
+{
+  "why": "A plan job that passed produced a plan and reports it.",
+  "base": "terraform-plan-passed.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/plan_digest"
+    },
+    {
+      "op": "remove",
+      "path": "/destructive_changes"
+    },
+    {
+      "op": "remove",
+      "path": "/replacements"
+    },
+    {
+      "op": "replace",
+      "path": "/artifacts",
+      "value": []
+    }
+  ],
+  "error": "records the plan digest"
+}

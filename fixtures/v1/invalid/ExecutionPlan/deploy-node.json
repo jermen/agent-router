@@ -1,0 +1,12 @@
+{
+  "why": "There is no deployment role.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/nodes/4/role",
+      "value": "deployer"
+    }
+  ],
+  "error": "nodes.4.role"
+}

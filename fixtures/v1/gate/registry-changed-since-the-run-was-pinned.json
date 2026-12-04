@@ -1,0 +1,16 @@
+{
+  "why": "The run pinned a registry version at submission. Qualifications and fallbacks of a later registry say nothing about what this run was allowed to do.",
+  "journey": "execute-accepted",
+  "patch": {
+    "registry": [
+      {
+        "op": "replace",
+        "path": "/version",
+        "value": "2026.12.2"
+      }
+    ]
+  },
+  "blockers": [
+    "stale_evidence"
+  ]
+}

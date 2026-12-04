@@ -1,0 +1,12 @@
+{
+  "why": "A run branch in a result is one the ledger recorded as pushed.",
+  "base": "execute-blocked-mixed-manufacturers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/external_actions",
+      "value": []
+    }
+  ],
+  "error": "run branch when it holds the returned head"
+}

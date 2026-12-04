@@ -1,0 +1,29 @@
+{
+  "why": "A plan run returns no patch.",
+  "base": "plan-completed.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/patch",
+      "value": {
+        "subject": {
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "2222222222222222222222222222222222222222",
+          "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+        },
+        "diff": {
+          "artifact_id": "art_00000000000000000000000000000001",
+          "run_id": "run_000000000000000000000000000000b2",
+          "kind": "diff",
+          "digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+          "size_bytes": 10,
+          "media_type": "text/x-diff",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "2222222222222222222222222222222222222222",
+          "created_at": "2026-12-02T10:04:30Z"
+        }
+      }
+    }
+  ],
+  "error": "a plan run returns no patch"
+}

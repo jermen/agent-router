@@ -1,0 +1,19 @@
+{
+  "why": "A project that narrows manufacturers does not get a metered fallback from one it left out.",
+  "journey": "execute-accepted-paid-fallback",
+  "patch": {
+    "project_policy": [
+      {
+        "op": "add",
+        "path": "/allowed_manufacturers",
+        "value": [
+          "anthropic",
+          "openai"
+        ]
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

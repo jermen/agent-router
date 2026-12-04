@@ -1,0 +1,25 @@
+# Lint, type-check and test the package, and run the contract harness
+# (fixtures, lifecycle scenarios, schema drift).
+
+stages:
+  - test
+
+variables:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+test:
+  stage: test
+  image: python:3.12-slim-bookworm
+  tags:
+    - docker
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - pip install --quiet -e ".[dev]"
+  script:
+    - ruff check .
+    - ruff format --check .
+    - mypy src
+    - pytest -q
+    - agent-router contracts check

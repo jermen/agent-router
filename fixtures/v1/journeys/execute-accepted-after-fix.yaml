@@ -1,0 +1,16 @@
+description: 'The same task where the reviewer first finds a blocker. The fix is a new head: it is checked,
+  pushed and reviewed again, and only that head is handed over.'
+request: TaskRequest/execute-jira-with-instructions.json
+identity: RunIdentity/root-execute.json
+context: TaskContext/jira-and-openviking.json
+result: TaskResult/execute-accepted-after-fix.json
+project: ProjectConfig/infra.yaml
+trusted_policy: TrustedPolicy/acme.yaml
+registry: ModelRegistry/three-manufacturers.yaml
+bindings: LocalBindings/gateway.yaml
+project_policy: ProjectPolicy/infra-narrowing.yaml
+changed_paths:
+- modules/network/staging/sg.tf
+- docs/network.md
+expect:
+  blockers: []

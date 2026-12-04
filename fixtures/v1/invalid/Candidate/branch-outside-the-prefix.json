@@ -1,0 +1,12 @@
+{
+  "why": "A run pushes only its own branch.",
+  "base": "checked-and-reviewed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/patch/branch",
+      "value": "master"
+    }
+  ],
+  "error": "only its own branch"
+}

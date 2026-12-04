@@ -1,0 +1,194 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000d4",
+  "project": "infra",
+  "mode": "execute",
+  "status": "blocked",
+  "risk": {
+    "contract_version": "1",
+    "assessment_id": "risk_00000000000000000000000000000001",
+    "run_id": "run_000000000000000000000000000000d4",
+    "subject": {
+      "kind": "request",
+      "digest": "sha256:5d23fa7235e9bf50391636300c21db4dab116f98ccca7abb56eefb8fc3340d65"
+    },
+    "effective": {
+      "decided_by": "policy",
+      "policy_version": "3/0",
+      "risk": "low",
+      "complexity": "simple",
+      "requires_independent_review": false,
+      "requires_human_approval": false
+    },
+    "assessed_at": "2026-12-02T10:00:20Z",
+    "claim": {
+      "source": "model",
+      "model": "claude-haiku",
+      "risk": "low",
+      "complexity": "simple",
+      "blast_radius": "low",
+      "uncertainty": "low",
+      "reversibility": "reversible",
+      "production_impact": false,
+      "data_sensitivity": "public",
+      "required_capabilities": [
+        "edit-files"
+      ],
+      "rationale": "Documentation-only change."
+    }
+  },
+  "plan": {
+    "contract_version": "1",
+    "plan_id": "plan_00000000000000000000000000000001",
+    "run_id": "run_000000000000000000000000000000d4",
+    "mode": "execute",
+    "origin": {
+      "source": "direct"
+    },
+    "limits": {
+      "decided_by": "policy",
+      "policy_version": "3/0",
+      "max_nodes": 12,
+      "max_depth": 5,
+      "max_fan_out": 4,
+      "max_parallel": 4,
+      "max_retries": 2
+    },
+    "nodes": [
+      {
+        "id": "fix-typo",
+        "role": "implementer",
+        "title": "Fix the README typo",
+        "instructions": "Correct the typo in roles/monitoring/README.md.",
+        "write_scope": [
+          "roles/monitoring/README.md"
+        ],
+        "capabilities": [
+          "edit-files"
+        ],
+        "checks": [
+          "lint"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "gpt-codex",
+          "manufacturer": "openai",
+          "reason": "cheapest qualified implementer"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      }
+    ],
+    "estimate": {
+      "basis": "subscription"
+    }
+  },
+  "agent_runs": [
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000029",
+      "run_id": "run_000000000000000000000000000000d4",
+      "node": "classify",
+      "attempt": 1,
+      "role": "classifier",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "classifier",
+      "workspace": {
+        "kind": "none",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000d4",
+        "parent_run_id": "run_000000000000000000000000000000d4",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:00:00Z",
+      "finished_at": "2026-12-02T10:00:20Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_0000000000000000000000000000002a",
+      "run_id": "run_000000000000000000000000000000d4",
+      "node": "fix-typo",
+      "attempt": 1,
+      "role": "implementer",
+      "model": {
+        "registry_id": "gpt-codex",
+        "manufacturer": "openai",
+        "runtime_adapter": "codex",
+        "requested_model": "gpt-6.2-astra",
+        "actual_model": null
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "worker",
+      "workspace": {
+        "kind": "worktree",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": true
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000d4",
+        "parent_run_id": "run_000000000000000000000000000000d4",
+        "depth": 1
+      },
+      "state": "failed",
+      "usage": {
+        "cost": {
+          "basis": "unknown"
+        }
+      },
+      "started_at": "2026-12-02T10:00:20Z",
+      "finished_at": "2026-12-02T10:01:00Z",
+      "error": {
+        "code": "quota_exhausted",
+        "message": "subscription limit reached",
+        "retryable": false
+      }
+    }
+  ],
+  "blockers": [
+    {
+      "code": "paid_fallback_consent",
+      "message": "gpt-codex is out of quota and the fallback kimi-coder is metered; submit again with a budget to allow it."
+    }
+  ],
+  "cost": {
+    "measured": {
+      "basis": "unknown"
+    },
+    "estimated": {
+      "basis": "unknown"
+    },
+    "by_model": [
+      {
+        "model": "claude-haiku",
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "model": "gpt-codex",
+        "cost": {
+          "basis": "unknown"
+        }
+      }
+    ],
+    "unknown_usage_runs": 1
+  },
+  "deployed": false,
+  "finished_at": "2026-12-02T10:01:10Z"
+}

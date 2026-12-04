@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "ProposedNode": {
+      "additionalProperties": false,
+      "description": "One unit of work as the planner describes it.",
+      "properties": {
+        "capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "depends_on": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "instructions": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "investigator",
+            "implementer",
+            "integrator",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "write_scope": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Write Scope",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "title",
+        "instructions"
+      ],
+      "title": "ProposedNode",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:PlanProposal",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Planner output. A claim: it carries no limits, routing, cost or identifiers.\n\nAnything else a planner writes (a model to use, a budget, an approval, a\nstatement that review is unnecessary) is an unknown field and does not validate.",
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/ProposedNode"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "title": "Nodes",
+      "type": "array"
+    },
+    "rationale": {
+      "anyOf": [
+        {
+          "maxLength": 20000,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rationale"
+    }
+  },
+  "required": [
+    "contract_version",
+    "nodes"
+  ],
+  "title": "PlanProposal",
+  "type": "object"
+}

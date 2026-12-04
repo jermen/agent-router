@@ -1,0 +1,16 @@
+{
+  "why": "A completed execute run was accepted by the gate.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/gate"
+    },
+    {
+      "op": "replace",
+      "path": "/patch/merge_request_url",
+      "value": null
+    }
+  ],
+  "error": "returns a patch accepted by the gate"
+}

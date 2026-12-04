@@ -1,0 +1,192 @@
+description: >
+  Cancellation and completion race; whichever is committed first stands. A
+  cancelled run dispatches nothing more, and a late completion cannot revive it.
+
+steps:
+  # --- completion committed first: cancel is a harmless no-op ---------------------------------
+  - op: submit
+    as: alice
+    request: plan-ops
+    save_run: done
+    expect: {created: true}
+
+  - op: start
+    run: done
+    expect: {state: running}
+
+  - op: work
+    run: done
+    result: plan-completed
+    expect: {worked: 2}
+
+  - op: finish
+    run: done
+    result: plan-completed
+    expect: {state: completed}
+
+  - op: cancel
+    as: alice
+    run: done
+    expect: {state: completed, effective: false}
+
+  - op: result
+    as: alice
+    run: done
+    expect: {status: completed, has_plan: true}
+
+  # --- cancel committed first: the late completion loses --------------------------------------
+  - op: submit
+    as: alice
+    request: execute-ops
+    save_run: racing
+    expect: {created: true}
+
+  - op: start
+    run: racing
+    expect: {state: running}
+
+  # A dispatch is on record from the moment it is authorized, and its end is
+  # recorded when it ends, not when the run does.
+  - op: dispatch
+    run: racing
+    result: execute-accepted
+    node: classify
+    expect: {dispatched: true}
+
+  - op: record_run
+    run: racing
+    result: execute-accepted
+    node: classify
+    expect: {recorded: true}
+
+  # Two workers run side by side.
+  - op: dispatch
+    run: racing
+    result: execute-accepted
+    nodes: [add-rule, update-docs]
+    expect: {dispatched: true}
+
+  - op: cancel
+    as: alice
+    run: racing
+    expect: {state: cancelling, effective: true}
+
+  - op: status
+    as: alice
+    run: racing
+    expect: {state: cancelling, cancel_requested: true, result_available: false}
+
+  # No retry, fallback or new worker after cancellation.
+  - op: dispatch
+    run: racing
+    result: execute-accepted
+    node: integrate
+    expect: {error: dispatch_denied}
+
+  - op: dispatch
+    run: racing
+    result: execute-accepted
+    node: review
+    expect: {error: dispatch_denied}
+
+  - op: begin_action
+    run: racing
+    key: push-run-branch
+    head: head
+    expect: {error: dispatch_denied}
+
+  - op: record_gate
+    run: racing
+    result: execute-accepted
+    expect: {error: dispatch_denied}
+
+  # The first worker ends and reports in; that is still recorded.
+  - op: record_run
+    run: racing
+    result: execute-accepted
+    node: add-rule
+    expect: {recorded: true}
+
+  # The run does not end while the other worker is unaccounted for: what it did
+  # and what it cost would be lost.
+  - op: finish
+    run: racing
+    result: execute-accepted
+    expect: {error: internal}
+
+  - op: status
+    as: alice
+    run: racing
+    expect: {state: cancelling, result_available: false}
+
+  - op: record_run
+    run: racing
+    result: execute-accepted
+    node: update-docs
+    expect: {recorded: true}
+
+  # The orchestrator offers a completed result; the run is cancelled all the same.
+  - op: finish
+    run: racing
+    result: execute-accepted
+    expect: {state: cancelled}
+
+  # The late output is not offered. What the ledger recorded as having run stays in
+  # the result; what the late result merely claims does not.
+  - op: result
+    as: alice
+    run: racing
+    expect: {status: cancelled, has_patch: false, has_plan: false, agent_runs: 3, actions: {}}
+
+  # Nothing is added to a run that has ended. The same receipt delivered once more
+  # is harmless; a different one is refused.
+  - op: record_run
+    run: racing
+    result: execute-accepted
+    node: update-docs
+    expect: {recorded: true}
+
+  - op: record_run
+    run: racing
+    result: execute-accepted
+    node: update-docs
+    without: [usage]
+    expect: {error: dispatch_denied}
+
+  - op: dispatch
+    run: racing
+    result: execute-accepted
+    node: integrate
+    expect: {error: dispatch_denied}
+
+  # Repeating either side changes nothing.
+  - op: cancel
+    as: alice
+    run: racing
+    expect: {state: cancelled, effective: true}
+
+  - op: finish
+    run: racing
+    result: execute-accepted
+    expect: {state: cancelled}
+
+  # --- cancel before anything started ----------------------------------------------------------
+  - op: submit
+    as: bob
+    request: bob-plan
+    save_run: early
+    expect: {created: true, state: accepted}
+
+  - op: cancel
+    as: bob
+    run: early
+    expect: {state: cancelled, effective: true}
+
+  - op: start
+    run: early
+    expect: {error: dispatch_denied}
+
+  - op: result
+    as: bob
+    run: early
+    expect: {status: cancelled, agent_runs: 0}

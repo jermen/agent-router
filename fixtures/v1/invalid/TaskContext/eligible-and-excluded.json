@@ -1,0 +1,12 @@
+{
+  "why": "A model cannot be both eligible and excluded.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/eligibility/eligible_models/-",
+      "value": "kimi-coder"
+    }
+  ],
+  "error": "either eligible or excluded"
+}

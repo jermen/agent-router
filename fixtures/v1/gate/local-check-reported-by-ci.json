@@ -1,0 +1,21 @@
+{
+  "why": "A check the project runs through the trusted runner is not accepted from a pipeline, whose definition the patch itself may have changed.",
+  "journey": "execute-accepted",
+  "patch": {
+    "result": [
+      {
+        "op": "replace",
+        "path": "/evidence/0/producer",
+        "value": {
+          "kind": "external_ci",
+          "id": "gitlab:pipeline/48600",
+          "job": "lint",
+          "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48600"
+        }
+      }
+    ]
+  },
+  "blockers": [
+    "missing_evidence"
+  ]
+}

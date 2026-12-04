@@ -1,0 +1,11 @@
+{
+  "why": "The gate decides about a candidate. A result that carries its decision carries the plan the decision was made with.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/plan"
+    }
+  ],
+  "error": "a patch with its plan and risk"
+}

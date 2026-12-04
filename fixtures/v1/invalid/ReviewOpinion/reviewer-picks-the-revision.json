@@ -1,0 +1,19 @@
+{
+  "why": "A reviewer does not state what it reviewed.",
+  "base": "approve-with-suggestion.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/subject",
+      "value": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "2222222222222222222222222222222222222222",
+        "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+      }
+    }
+  ],
+  "error": [
+    "subject",
+    "Extra inputs are not permitted"
+  ]
+}

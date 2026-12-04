@@ -1,0 +1,12 @@
+{
+  "why": "A review is a review against the task's requirements.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/inputs/requirements",
+      "value": []
+    }
+  ],
+  "error": "inputs.requirements"
+}

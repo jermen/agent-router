@@ -1,0 +1,12 @@
+{
+  "why": "A result is accepted on the evidence its gate decision rests on, and on no other.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/evidence",
+      "value": []
+    }
+  ],
+  "error": "has no passing evidence for this diff"
+}

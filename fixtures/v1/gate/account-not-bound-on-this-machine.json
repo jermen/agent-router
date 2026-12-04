@@ -1,0 +1,15 @@
+{
+  "why": "The registry names a Codex subscription. This machine has no login bound for it, so the dispatch would have run on somebody else's account or not at all.",
+  "journey": "execute-accepted",
+  "patch": {
+    "bindings": [
+      {
+        "op": "remove",
+        "path": "/accounts/1"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

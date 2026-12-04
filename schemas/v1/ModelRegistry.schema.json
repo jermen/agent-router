@@ -1,0 +1,467 @@
+{
+  "$defs": {
+    "AuthBinding": {
+      "additionalProperties": false,
+      "description": "How the runtime authenticates.\n\n``native_subscription`` means the vendor's own CLI with its own login. Its\ntoken is never read, exported or replayed by the router, so the only\ncredential reference it accepts is ``native:<account>``.",
+      "properties": {
+        "credential": {
+          "pattern": "^(env|file|vault|keyring|native):[A-Za-z0-9_./#@:-]{1,200}$",
+          "title": "Credential",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "native_subscription",
+            "api_key"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "credential"
+      ],
+      "title": "AuthBinding",
+      "type": "object"
+    },
+    "CostModel": {
+      "additionalProperties": false,
+      "description": "Marginal price per million tokens, when there is one.",
+      "properties": {
+        "cached_input_usd_per_mtok": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cached Input Usd Per Mtok"
+        },
+        "input_usd_per_mtok": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Usd Per Mtok"
+        },
+        "kind": {
+          "enum": [
+            "metered",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "output_usd_per_mtok": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Usd Per Mtok"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "CostModel",
+      "type": "object"
+    },
+    "ModelEntry": {
+      "additionalProperties": false,
+      "description": "One usable (model, runtime, account) combination.\n\n``manufacturer`` is who made the model. ``provider`` is who serves it; a\nreseller or gateway is never the manufacturer.",
+      "properties": {
+        "account": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Account",
+          "type": "string"
+        },
+        "auth": {
+          "$ref": "#/$defs/AuthBinding"
+        },
+        "capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "concurrency": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Concurrency",
+          "type": "integer"
+        },
+        "context_window": {
+          "minimum": 1000,
+          "title": "Context Window",
+          "type": "integer"
+        },
+        "cost": {
+          "$ref": "#/$defs/CostModel"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "fallback": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Fallback",
+          "type": "array"
+        },
+        "family": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Family",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "manufacturer": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Manufacturer",
+          "type": "string"
+        },
+        "max_output_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Output Tokens"
+        },
+        "max_sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "model": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "provider": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Provider",
+          "type": "string"
+        },
+        "qualifications": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Qualification"
+          },
+          "title": "Qualifications",
+          "type": "array"
+        },
+        "quota": {
+          "$ref": "#/$defs/Quota"
+        },
+        "runtime_adapter": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Runtime Adapter",
+          "type": "string"
+        },
+        "tenant": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Tenant",
+          "type": "string"
+        },
+        "use_modes": {
+          "items": {
+            "$ref": "#/$defs/UseModeTerms"
+          },
+          "minItems": 1,
+          "title": "Use Modes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "family",
+        "manufacturer",
+        "provider",
+        "model",
+        "runtime_adapter",
+        "auth",
+        "account",
+        "tenant",
+        "use_modes",
+        "context_window",
+        "max_sensitivity",
+        "cost",
+        "quota",
+        "concurrency",
+        "enabled"
+      ],
+      "title": "ModelEntry",
+      "type": "object"
+    },
+    "Qualification": {
+      "additionalProperties": false,
+      "description": "Measured fitness for a role, up to a risk level, with its evidence.",
+      "properties": {
+        "evidence": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence"
+        },
+        "max_risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "qualified_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Qualified On"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "task_classes": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Task Classes",
+          "type": "array"
+        },
+        "tier": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Tier",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "role",
+        "max_risk",
+        "tier"
+      ],
+      "title": "Qualification",
+      "type": "object"
+    },
+    "Quota": {
+      "additionalProperties": false,
+      "description": "What is known in advance about capacity. ``unknown`` is not unlimited.\n\n``fixed`` states a request limit per window. ``reported`` means the runtime\ntells its remaining capacity while running; those observations are telemetry\nand have no place in the registry.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "unknown",
+            "reported",
+            "fixed"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit"
+        },
+        "window_s": {
+          "anyOf": [
+            {
+              "minimum": 60,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window S"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Quota",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "Role": {
+      "enum": [
+        "classifier",
+        "planner",
+        "investigator",
+        "implementer",
+        "integrator",
+        "reviewer"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "Sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    },
+    "UseMode": {
+      "description": "Personal user-triggered delegation and shared/unattended execution are distinct.",
+      "enum": [
+        "personal_interactive",
+        "unattended"
+      ],
+      "title": "UseMode",
+      "type": "string"
+    },
+    "UseModeTerms": {
+      "additionalProperties": false,
+      "description": "Provider terms for one use mode, with a dated source.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/UseMode"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "pattern": "^https://[^\\s@]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "unverified",
+            "prohibited"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "verified_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verified On"
+        }
+      },
+      "required": [
+        "mode",
+        "status"
+      ],
+      "title": "UseModeTerms",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:ModelRegistry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "models": {
+      "items": {
+        "$ref": "#/$defs/ModelEntry"
+      },
+      "minItems": 1,
+      "title": "Models",
+      "type": "array"
+    },
+    "version": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "version",
+    "models"
+  ],
+  "title": "ModelRegistry",
+  "type": "object"
+}

@@ -1,0 +1,434 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000c3",
+  "project": "infra",
+  "mode": "execute",
+  "status": "completed",
+  "risk": {
+    "contract_version": "1",
+    "assessment_id": "risk_00000000000000000000000000000007",
+    "run_id": "run_000000000000000000000000000000c3",
+    "subject": {
+      "kind": "diff",
+      "digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+    },
+    "effective": {
+      "decided_by": "policy",
+      "policy_version": "3/0",
+      "risk": "low",
+      "complexity": "simple",
+      "requires_independent_review": false,
+      "requires_human_approval": false
+    },
+    "assessed_at": "2026-12-02T10:03:20Z",
+    "claim": {
+      "source": "model",
+      "model": "claude-haiku",
+      "risk": "low",
+      "complexity": "simple",
+      "blast_radius": "low",
+      "uncertainty": "low",
+      "reversibility": "reversible",
+      "production_impact": false,
+      "data_sensitivity": "public",
+      "required_capabilities": [
+        "edit-files"
+      ],
+      "rationale": "Documentation-only change."
+    }
+  },
+  "plan": {
+    "contract_version": "1",
+    "plan_id": "plan_00000000000000000000000000000004",
+    "run_id": "run_000000000000000000000000000000c3",
+    "mode": "execute",
+    "origin": {
+      "source": "direct"
+    },
+    "limits": {
+      "decided_by": "policy",
+      "policy_version": "3/0",
+      "max_nodes": 12,
+      "max_depth": 5,
+      "max_fan_out": 4,
+      "max_parallel": 4,
+      "max_retries": 2
+    },
+    "nodes": [
+      {
+        "id": "fix-typo",
+        "role": "implementer",
+        "title": "Fix the README typo",
+        "instructions": "Correct the typo in roles/monitoring/README.md.",
+        "write_scope": [
+          "roles/monitoring/README.md"
+        ],
+        "capabilities": [
+          "edit-files"
+        ],
+        "checks": [
+          "lint"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "gpt-codex",
+          "manufacturer": "openai",
+          "reason": "cheapest qualified implementer"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      }
+    ],
+    "estimate": {
+      "basis": "subscription"
+    }
+  },
+  "patch": {
+    "subject": {
+      "base_revision": "1111111111111111111111111111111111111111",
+      "head_revision": "5555555555555555555555555555555555555555",
+      "diff_digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+    },
+    "diff": {
+      "artifact_id": "art_0000000000000000000000000000000b",
+      "run_id": "run_000000000000000000000000000000c3",
+      "kind": "diff",
+      "digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5",
+      "size_bytes": 2048,
+      "media_type": "text/x-diff",
+      "created_at": "2026-12-02T10:03:00Z",
+      "base_revision": "1111111111111111111111111111111111111111",
+      "head_revision": "5555555555555555555555555555555555555555",
+      "retain_until": "2026-12-09T10:09:00Z"
+    },
+    "branch": "autoroute/run_000000000000000000000000000000c3",
+    "merge_request_url": "https://gitlab.example.com/acme/infra-live/-/merge_requests/732"
+  },
+  "agent_runs": [
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_0000000000000000000000000000001f",
+      "run_id": "run_000000000000000000000000000000c3",
+      "node": "classify",
+      "attempt": 1,
+      "role": "classifier",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "classifier",
+      "workspace": {
+        "kind": "none",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000c3",
+        "parent_run_id": "run_000000000000000000000000000000c3",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:00:00Z",
+      "finished_at": "2026-12-02T10:00:20Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000020",
+      "run_id": "run_000000000000000000000000000000c3",
+      "node": "fix-typo",
+      "attempt": 1,
+      "role": "implementer",
+      "model": {
+        "registry_id": "gpt-codex",
+        "manufacturer": "openai",
+        "runtime_adapter": "codex",
+        "requested_model": "gpt-6.2-astra",
+        "actual_model": null
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "worker",
+      "workspace": {
+        "kind": "worktree",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": true
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000c3",
+        "parent_run_id": "run_000000000000000000000000000000c3",
+        "depth": 1
+      },
+      "state": "failed",
+      "usage": {
+        "cost": {
+          "basis": "unknown"
+        }
+      },
+      "started_at": "2026-12-02T10:00:20Z",
+      "finished_at": "2026-12-02T10:01:00Z",
+      "error": {
+        "code": "quota_exhausted",
+        "message": "subscription limit reached",
+        "retryable": false
+      }
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000021",
+      "run_id": "run_000000000000000000000000000000c3",
+      "node": "fix-typo",
+      "attempt": 2,
+      "role": "implementer",
+      "model": {
+        "registry_id": "kimi-coder",
+        "manufacturer": "moonshot",
+        "runtime_adapter": "openai-compatible",
+        "requested_model": "kimi-k2.7-code",
+        "actual_model": "kimi-k2.7-code"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "worker",
+      "workspace": {
+        "kind": "worktree",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": true
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000c3",
+        "parent_run_id": "run_000000000000000000000000000000c3",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "input_tokens": 9000,
+        "output_tokens": 700,
+        "cost": {
+          "basis": "measured",
+          "usd": "0.0072"
+        }
+      },
+      "started_at": "2026-12-02T10:01:00Z",
+      "finished_at": "2026-12-02T10:03:00Z",
+      "fallback_of": "arun_00000000000000000000000000000020",
+      "artifacts": [
+        {
+          "artifact_id": "art_0000000000000000000000000000000b",
+          "run_id": "run_000000000000000000000000000000c3",
+          "kind": "diff",
+          "digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5",
+          "size_bytes": 2048,
+          "media_type": "text/x-diff",
+          "created_at": "2026-12-02T10:03:00Z",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "5555555555555555555555555555555555555555",
+          "retain_until": "2026-12-09T10:09:00Z"
+        }
+      ]
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000022",
+      "run_id": "run_000000000000000000000000000000c3",
+      "node": "reassess",
+      "attempt": 1,
+      "role": "classifier",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "classifier",
+      "workspace": {
+        "kind": "none",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000c3",
+        "parent_run_id": "run_000000000000000000000000000000c3",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:03:00Z",
+      "finished_at": "2026-12-02T10:03:20Z"
+    }
+  ],
+  "evidence": [
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_0000000000000000000000000000000b",
+      "run_id": "run_000000000000000000000000000000c3",
+      "check": "lint",
+      "kind": "lint",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "5555555555555555555555555555555555555555",
+        "diff_digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "trusted_runner",
+        "id": "router-runner@gateway"
+      },
+      "started_at": "2026-12-02T10:03:20Z",
+      "finished_at": "2026-12-02T10:03:35Z",
+      "artifacts": [
+        {
+          "artifact_id": "art_0000000000000000000000000000000d",
+          "run_id": "run_000000000000000000000000000000c3",
+          "kind": "log",
+          "digest": "sha256:a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "size_bytes": 2048,
+          "media_type": "text/plain",
+          "created_at": "2026-12-02T10:03:35Z"
+        }
+      ]
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_0000000000000000000000000000000c",
+      "run_id": "run_000000000000000000000000000000c3",
+      "check": "terraform-validate",
+      "kind": "terraform_validate",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "5555555555555555555555555555555555555555",
+        "diff_digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "trusted_runner",
+        "id": "router-runner@gateway"
+      },
+      "started_at": "2026-12-02T10:03:35Z",
+      "finished_at": "2026-12-02T10:03:50Z"
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_0000000000000000000000000000000d",
+      "run_id": "run_000000000000000000000000000000c3",
+      "check": "terraform-plan",
+      "kind": "terraform_plan",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "5555555555555555555555555555555555555555",
+        "diff_digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "external_ci",
+        "id": "gitlab:pipeline/48611",
+        "job": "plan:staging",
+        "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48611"
+      },
+      "started_at": "2026-12-02T10:04:00Z",
+      "finished_at": "2026-12-02T10:06:00Z",
+      "plan_digest": "sha256:b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+      "destructive_changes": 0,
+      "replacements": 0,
+      "artifacts": [
+        {
+          "artifact_id": "art_0000000000000000000000000000000e",
+          "run_id": "run_000000000000000000000000000000c3",
+          "kind": "iac_plan",
+          "digest": "sha256:b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+          "size_bytes": 2048,
+          "media_type": "application/json",
+          "created_at": "2026-12-02T10:06:00Z",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "5555555555555555555555555555555555555555"
+        }
+      ]
+    }
+  ],
+  "contributors": [
+    {
+      "model": "kimi-coder",
+      "manufacturer": "moonshot",
+      "roles": [
+        "implementer"
+      ]
+    }
+  ],
+  "gate": {
+    "decided_by": "policy",
+    "policy_version": "3/0",
+    "run_id": "run_000000000000000000000000000000c3",
+    "subject": {
+      "base_revision": "1111111111111111111111111111111111111111",
+      "head_revision": "5555555555555555555555555555555555555555",
+      "diff_digest": "sha256:d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+    },
+    "decision": "accepted",
+    "required_checks": [
+      "lint",
+      "terraform-validate",
+      "terraform-plan"
+    ],
+    "evidence": [
+      "ev_0000000000000000000000000000000b",
+      "ev_0000000000000000000000000000000c",
+      "ev_0000000000000000000000000000000d"
+    ],
+    "blockers": []
+  },
+  "external_actions": [
+    {
+      "key": "push-run-branch",
+      "revision": "5555555555555555555555555555555555555555",
+      "state": "confirmed"
+    },
+    {
+      "key": "open-merge-request",
+      "state": "confirmed"
+    }
+  ],
+  "cost": {
+    "measured": {
+      "basis": "measured",
+      "usd": "0.0072"
+    },
+    "estimated": {
+      "basis": "unknown"
+    },
+    "by_model": [
+      {
+        "model": "claude-haiku",
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "model": "gpt-codex",
+        "cost": {
+          "basis": "unknown"
+        }
+      },
+      {
+        "model": "kimi-coder",
+        "cost": {
+          "basis": "measured",
+          "usd": "0.0072"
+        }
+      }
+    ],
+    "unknown_usage_runs": 1
+  },
+  "deployed": false,
+  "finished_at": "2026-12-02T10:06:30Z"
+}

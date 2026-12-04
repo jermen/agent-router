@@ -1,0 +1,14 @@
+{
+  "why": "Definition paths stay inside the repository.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/checks/2/ci_definition",
+      "value": [
+        "../shared/ci.yml"
+      ]
+    }
+  ],
+  "error": "definition path outside the repository"
+}

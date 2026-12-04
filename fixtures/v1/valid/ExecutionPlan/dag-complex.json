@@ -1,0 +1,167 @@
+{
+  "contract_version": "1",
+  "plan_id": "plan_00000000000000000000000000000002",
+  "run_id": "run_000000000000000000000000000000a1",
+  "mode": "execute",
+  "origin": {
+    "source": "model",
+    "model": "claude-sonnet"
+  },
+  "limits": {
+    "decided_by": "policy",
+    "policy_version": "3/1",
+    "max_nodes": 12,
+    "max_depth": 5,
+    "max_fan_out": 4,
+    "max_parallel": 3,
+    "max_retries": 2
+  },
+  "nodes": [
+    {
+      "id": "inspect-network",
+      "role": "investigator",
+      "title": "Inspect the network module",
+      "instructions": "Report how staging security groups are declared.",
+      "capabilities": [
+        "read-repo"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "claude-haiku",
+        "manufacturer": "anthropic",
+        "reason": "cheapest model qualified to investigate"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    },
+    {
+      "id": "inspect-monitoring",
+      "role": "investigator",
+      "title": "Check current load balancer health",
+      "instructions": "Read the staging load balancer state from monitoring.",
+      "capabilities": [
+        "monitoring-read"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "claude-haiku",
+        "manufacturer": "anthropic",
+        "reason": "cheapest model qualified to investigate"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    },
+    {
+      "id": "add-rule",
+      "role": "implementer",
+      "title": "Add the ingress rule",
+      "instructions": "Add TCP 8443 from the office range to the staging group.",
+      "depends_on": [
+        "inspect-network",
+        "inspect-monitoring"
+      ],
+      "write_scope": [
+        "modules/network/staging/*.tf"
+      ],
+      "capabilities": [
+        "edit-files",
+        "terraform"
+      ],
+      "checks": [
+        "lint",
+        "terraform-validate"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "gpt-codex",
+        "manufacturer": "openai",
+        "reason": "qualified implementer with the terraform class"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    },
+    {
+      "id": "update-docs",
+      "role": "implementer",
+      "title": "Document the new rule",
+      "instructions": "Describe the rule in docs/network.md.",
+      "depends_on": [
+        "inspect-network"
+      ],
+      "write_scope": [
+        "docs/network.md"
+      ],
+      "capabilities": [
+        "edit-files"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "gpt-codex",
+        "manufacturer": "openai",
+        "reason": "qualified implementer with the terraform class"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    },
+    {
+      "id": "integrate",
+      "role": "integrator",
+      "title": "Assemble the patch",
+      "instructions": "Combine both patches on the run branch and rerun the checks.",
+      "depends_on": [
+        "add-rule",
+        "update-docs"
+      ],
+      "write_scope": [
+        "modules/network/staging/*.tf",
+        "docs/network.md"
+      ],
+      "capabilities": [
+        "edit-files",
+        "terraform"
+      ],
+      "checks": [
+        "lint",
+        "terraform-validate",
+        "terraform-plan"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "gpt-codex",
+        "manufacturer": "openai",
+        "reason": "qualified implementer with the terraform class"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    },
+    {
+      "id": "review",
+      "role": "reviewer",
+      "title": "Independent review",
+      "instructions": "Review the integrated diff against the ticket requirements.",
+      "depends_on": [
+        "integrate"
+      ],
+      "capabilities": [
+        "read-repo"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "reason": "qualified reviewer of another manufacturer"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    }
+  ],
+  "estimate": {
+    "basis": "subscription"
+  }
+}

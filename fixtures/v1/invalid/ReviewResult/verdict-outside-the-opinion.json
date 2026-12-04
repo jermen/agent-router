@@ -1,0 +1,15 @@
+{
+  "why": "Only the reviewer's opinion carries a verdict.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/verdict",
+      "value": "approve"
+    }
+  ],
+  "error": [
+    "verdict",
+    "Extra inputs are not permitted"
+  ]
+}

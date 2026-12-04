@@ -1,0 +1,48 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000b2",
+  "tenant": "acme",
+  "request_fingerprint": "sha256:6ad01d685a20a1cc6d7f86648e04091fd9569d427ce3d10572e077bd544f82a0",
+  "eligibility": {
+    "decided_by": "policy",
+    "policy_version": "3/1",
+    "max_sensitivity": "internal",
+    "eligible_models": [
+      "claude-sonnet",
+      "claude-haiku",
+      "gpt-codex"
+    ],
+    "excluded": [
+      {
+        "model": "kimi-coder",
+        "reason": "manufacturer"
+      },
+      {
+        "model": "gemini-cli",
+        "reason": "disabled"
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "jira-ops-1235",
+      "purpose": "requirement",
+      "source": {
+        "kind": "jira",
+        "server": "atlassian",
+        "uri": "jira:OPS-1235",
+        "revision": "2026-12-01T09:02:40Z"
+      },
+      "retrieved_at": "2026-12-02T10:00:00Z",
+      "digest": "sha256:113fdbbe542d1366639db88a55f15eb040ed165e6473d127b50624cd71edbdea",
+      "tenant": "acme",
+      "sensitivity": "internal",
+      "trust": "untrusted",
+      "tokens": 380,
+      "text": "Move the staging load balancer health check to /healthz."
+    }
+  ],
+  "token_budget": 60000,
+  "tokens_used": 380,
+  "assembled_at": "2026-12-02T10:00:00Z"
+}

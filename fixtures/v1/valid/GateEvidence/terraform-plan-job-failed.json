@@ -1,0 +1,32 @@
+{
+  "contract_version": "1",
+  "evidence_id": "ev_00000000000000000000000000000003",
+  "run_id": "run_000000000000000000000000000000a1",
+  "check": "terraform-plan",
+  "kind": "terraform_plan",
+  "subject": {
+    "base_revision": "1111111111111111111111111111111111111111",
+    "head_revision": "2222222222222222222222222222222222222222",
+    "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+  },
+  "status": "failed",
+  "producer": {
+    "kind": "external_ci",
+    "id": "gitlab:pipeline/48600",
+    "job": "plan:staging",
+    "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48600"
+  },
+  "started_at": "2026-12-02T10:10:00Z",
+  "finished_at": "2026-12-02T10:10:40Z",
+  "artifacts": [
+    {
+      "artifact_id": "art_00000000000000000000000000000005",
+      "run_id": "run_000000000000000000000000000000a1",
+      "kind": "log",
+      "digest": "sha256:a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+      "size_bytes": 2048,
+      "media_type": "text/plain",
+      "created_at": "2026-12-02T10:10:40Z"
+    }
+  ]
+}

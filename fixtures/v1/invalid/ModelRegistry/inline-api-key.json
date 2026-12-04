@@ -1,0 +1,12 @@
+{
+  "why": "The registry holds no secrets.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/3/auth/credential",
+      "value": "sk-0123456789abcdef0123456789abcdef"
+    }
+  ],
+  "error": "models.3.auth.credential"
+}

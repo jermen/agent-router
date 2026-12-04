@@ -1,0 +1,12 @@
+{
+  "why": "The reviewer is given every requirement item, and each one is listed.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/inputs/requirements",
+      "value": "sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  ],
+  "error": "inputs.requirements"
+}

@@ -1,0 +1,16 @@
+{
+  "why": "The policy's floor for the network module demands high risk. The assessment names the floor but records the level it used to have.",
+  "journey": "execute-accepted",
+  "patch": {
+    "project_policy": [
+      {
+        "op": "replace",
+        "path": "/risk_floors/0/min_risk",
+        "value": "high"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

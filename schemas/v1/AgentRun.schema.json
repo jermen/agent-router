@@ -1,0 +1,532 @@
+{
+  "$defs": {
+    "AgentWorkspace": {
+      "additionalProperties": false,
+      "description": "``worktree`` isolates source edits only; it is not a security sandbox.",
+      "properties": {
+        "base_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Revision"
+        },
+        "kind": {
+          "enum": [
+            "none",
+            "snapshot",
+            "worktree"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "writable": {
+          "title": "Writable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "writable"
+      ],
+      "title": "AgentWorkspace",
+      "type": "object"
+    },
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Reference to stored content, bound to its run, revisions and digest.",
+      "properties": {
+        "artifact_id": {
+          "pattern": "^art_[0-9a-f]{32}$",
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "base_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Revision"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "head_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head Revision"
+        },
+        "kind": {
+          "enum": [
+            "context",
+            "plan",
+            "diff",
+            "iac_plan",
+            "log",
+            "report",
+            "review",
+            "evidence"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "media_type": {
+          "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$",
+          "title": "Media Type",
+          "type": "string"
+        },
+        "retain_until": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retain Until"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "run_id",
+        "kind",
+        "digest",
+        "size_bytes",
+        "media_type",
+        "created_at"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "Cost": {
+      "additionalProperties": false,
+      "description": "An amount of money together with how much is actually known about it.\n\n``unknown`` and ``subscription`` carry no amount on purpose: a missing price is\nnever reported as zero and a subscription has no reliable marginal price.",
+      "properties": {
+        "basis": {
+          "enum": [
+            "measured",
+            "estimated",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usd"
+        }
+      },
+      "required": [
+        "basis"
+      ],
+      "title": "Cost",
+      "type": "object"
+    },
+    "Lineage": {
+      "additionalProperties": false,
+      "description": "Parentage of a run. The root run has depth 0 and no parent.",
+      "properties": {
+        "depth": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Depth",
+          "type": "integer"
+        },
+        "parent_run_id": {
+          "anyOf": [
+            {
+              "pattern": "^run_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Run Id"
+        },
+        "root_run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Root Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root_run_id",
+        "depth"
+      ],
+      "title": "Lineage",
+      "type": "object"
+    },
+    "ModelBinding": {
+      "additionalProperties": false,
+      "description": "Requested registry model and the model the runtime actually reported.",
+      "properties": {
+        "actual_model": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actual Model"
+        },
+        "manufacturer": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Manufacturer",
+          "type": "string"
+        },
+        "registry_id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Registry Id",
+          "type": "string"
+        },
+        "requested_model": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Requested Model",
+          "type": "string"
+        },
+        "runtime_adapter": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Runtime Adapter",
+          "type": "string"
+        }
+      },
+      "required": [
+        "registry_id",
+        "manufacturer",
+        "runtime_adapter",
+        "requested_model"
+      ],
+      "title": "ModelBinding",
+      "type": "object"
+    },
+    "NormalizedError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "timeout",
+            "cancelled",
+            "interrupted",
+            "quota_exhausted",
+            "rate_limited",
+            "auth_failed",
+            "runtime_missing",
+            "malformed_output",
+            "model_mismatch",
+            "policy_denied",
+            "tool_denied",
+            "budget_exceeded",
+            "internal"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "title": "NormalizedError",
+      "type": "object"
+    },
+    "Role": {
+      "enum": [
+        "classifier",
+        "planner",
+        "investigator",
+        "implementer",
+        "integrator",
+        "reviewer"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "description": "Token counts as reported by the runtime; ``None`` means not reported.",
+      "properties": {
+        "cached_input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cached Input Tokens"
+        },
+        "cost": {
+          "$ref": "#/$defs/Cost"
+        },
+        "input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Tokens"
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Tokens"
+        }
+      },
+      "required": [
+        "cost"
+      ],
+      "title": "Usage",
+      "type": "object"
+    },
+    "UseMode": {
+      "description": "Personal user-triggered delegation and shared/unattended execution are distinct.",
+      "enum": [
+        "personal_interactive",
+        "unattended"
+      ],
+      "title": "UseMode",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:AgentRun",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "agent_run_id": {
+      "pattern": "^arun_[0-9a-f]{32}$",
+      "title": "Agent Run Id",
+      "type": "string"
+    },
+    "artifacts": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      },
+      "title": "Artifacts",
+      "type": "array"
+    },
+    "attempt": {
+      "maximum": 6,
+      "minimum": 1,
+      "title": "Attempt",
+      "type": "integer"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NormalizedError"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "fallback_of": {
+      "anyOf": [
+        {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Fallback Of"
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finished At"
+    },
+    "lineage": {
+      "$ref": "#/$defs/Lineage"
+    },
+    "mcp_profile": {
+      "enum": [
+        "classifier",
+        "planner",
+        "reviewer",
+        "worker"
+      ],
+      "title": "Mcp Profile",
+      "type": "string"
+    },
+    "model": {
+      "$ref": "#/$defs/ModelBinding"
+    },
+    "node": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Node",
+      "type": "string"
+    },
+    "role": {
+      "$ref": "#/$defs/Role"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Started At"
+    },
+    "state": {
+      "enum": [
+        "queued",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "uncertain"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "usage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Usage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "use_mode": {
+      "$ref": "#/$defs/UseMode"
+    },
+    "workspace": {
+      "$ref": "#/$defs/AgentWorkspace"
+    }
+  },
+  "required": [
+    "contract_version",
+    "agent_run_id",
+    "run_id",
+    "node",
+    "attempt",
+    "role",
+    "model",
+    "use_mode",
+    "mcp_profile",
+    "workspace",
+    "lineage",
+    "state"
+  ],
+  "title": "AgentRun",
+  "type": "object"
+}

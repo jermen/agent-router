@@ -1,0 +1,13 @@
+{
+  "why": "CI runs what the pushed revision says. A patch that edits the pipeline definition is judged by a job it wrote itself, so that job's result is no evidence for it. The router does not push such a patch for CI in the first place (gate.push_blockers); these records claim it was pushed and checked, and also lack the trusted floor for pipeline files.",
+  "journey": "execute-accepted",
+  "patch": {},
+  "blockers": [
+    "missing_evidence",
+    "policy_denied"
+  ],
+  "changed_paths": [
+    "modules/network/staging/sg.tf",
+    ".gitlab-ci.yml"
+  ]
+}

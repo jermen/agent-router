@@ -1,0 +1,16 @@
+{
+  "why": "An external action is reported once.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/external_actions/-",
+      "value": {
+        "key": "push-run-branch",
+        "revision": "2222222222222222222222222222222222222222",
+        "state": "confirmed"
+      }
+    }
+  ],
+  "error": "reported once"
+}

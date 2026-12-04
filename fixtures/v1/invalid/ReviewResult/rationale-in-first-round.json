@@ -1,0 +1,12 @@
+{
+  "why": "The first round does not see the implementer's rationale.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/inputs/implementer_rationale_included",
+      "value": true
+    }
+  ],
+  "error": "first review round"
+}

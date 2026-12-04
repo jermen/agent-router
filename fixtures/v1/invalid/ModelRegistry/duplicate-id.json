@@ -1,0 +1,12 @@
+{
+  "why": "Model ids are unique.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/1/id",
+      "value": "claude-sonnet"
+    }
+  ],
+  "error": "model ids must be unique"
+}

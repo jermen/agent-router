@@ -1,0 +1,15 @@
+{
+  "why": "Risk must be reassessed on the final diff.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/risk/subject",
+      "value": {
+        "kind": "request",
+        "digest": "sha256:f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      }
+    }
+  ],
+  "error": "risk must be reassessed on the final diff"
+}

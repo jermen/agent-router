@@ -1,0 +1,91 @@
+# Shared world of the lifecycle scenarios: who may call, what they may select,
+# what the file system really looks like, and the requests they send. Everything
+# under `callers`, `grants` and `filesystem` stands for trusted facts (credential
+# bindings, trusted policy, local bindings, the resolver); nothing in it is ever
+# taken from a request.
+
+callers:
+  alice:
+    principal: {id: alice, tenant: acme, auth: credential_binding}
+  bob:
+    principal: {id: bob, tenant: acme, auth: credential_binding}
+  mallory:
+    principal: {id: mallory, tenant: other, auth: credential_binding}
+  # A credential issued to a child runtime of one of alice's runs.
+  alice-child:
+    principal: {id: alice, tenant: acme, auth: credential_binding}
+    lineage_depth: 1
+
+grants:
+  - project: infra
+    callers: [alice]
+    modes: [plan, execute]
+    workspaces:
+      - {repository: infra-live, root: /srv/work/infra-live, base_revision: "1111111111111111111111111111111111111111"}
+  # bob may only plan.
+  - project: infra
+    callers: [bob]
+    modes: [plan]
+    workspaces:
+      - {repository: infra-live, root: /home/bob/src/infra-live, base_revision: "1111111111111111111111111111111111111111"}
+  - project: shop
+    callers: [mallory]
+    modes: [plan, execute]
+    workspaces:
+      - {repository: shop-web, root: /srv/work/shop-web, base_revision: "4444444444444444444444444444444444444444"}
+
+# What the trusted resolver sees: top levels of repositories, and symbolic links.
+filesystem:
+  repositories:
+    - /srv/work/infra-live
+    - /home/bob/src/infra-live
+    - /srv/work/shop-web
+    # Another repository checked out inside alice's bound workspace.
+    - /srv/work/infra-live/vendor/other-repo
+  symlinks:
+    # A link inside the bound workspace that leads out of it.
+    /srv/work/infra-live/shop-link: /srv/work/shop-web
+
+requests:
+  plan-ops:
+    contract_version: "1"
+    mode: plan
+    task: {jira_key: OPS-1235}
+    project: infra
+    workspace: {cwd: /srv/work/infra-live}
+    idempotency_key: cc-7f3a9d2e-0001
+    client: {name: claude-code, version: 2.1.334, bundle_version: 0.1.0}
+  execute-ops:
+    contract_version: "1"
+    mode: execute
+    task: {jira_key: OPS-1240, text: Only the staging security group.}
+    project: infra
+    workspace: {cwd: /srv/work/infra-live/modules/network}
+    idempotency_key: cc-7f3a9d2e-0002
+    client: {name: claude-code, version: 2.1.334, bundle_version: 0.1.0}
+  bob-plan:
+    contract_version: "1"
+    mode: plan
+    task: {text: Explain how the staging network is laid out.}
+    project: infra
+    workspace: {cwd: /home/bob/src/infra-live}
+    idempotency_key: cx-51c0b6aa-0007
+    client: {name: codex, version: 0.172.0, bundle_version: 0.1.0}
+
+# Heads a run branch can hold, by name. A push is an action on one of them, and
+# the scenarios write it as `push-run-branch@<name>`.
+revisions:
+  first: "3333333333333333333333333333333333333333"
+  head: "2222222222222222222222222222222222222222"
+  later: "6666666666666666666666666666666666666666"
+
+# Records the orchestrator offers to the ledger: valid fixtures, bound to the
+# scenario's run when used. `finish` offers the whole result, `record_gate` its
+# gate decision, `record_run` one of its dispatches. What a client then receives
+# is the ledger's decision.
+results:
+  plan-completed: TaskResult/plan-completed.json
+  execute-accepted: TaskResult/execute-accepted.json
+  execute-accepted-after-fix: TaskResult/execute-accepted-after-fix.json
+  execute-paid-fallback: TaskResult/execute-accepted-paid-fallback.json
+  execute-failed: TaskResult/execute-failed-runtime-missing.json

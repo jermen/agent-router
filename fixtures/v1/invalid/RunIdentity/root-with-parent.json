@@ -1,0 +1,12 @@
+{
+  "why": "A root run has no parent.",
+  "base": "root-execute.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/lineage/parent_run_id",
+      "value": "run_000000000000000000000000000000ff"
+    }
+  ],
+  "error": "lineage depth 0 has no parent"
+}

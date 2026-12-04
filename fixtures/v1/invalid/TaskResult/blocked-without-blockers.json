@@ -1,0 +1,12 @@
+{
+  "why": "A blocked result names its blockers.",
+  "base": "execute-blocked-mixed-manufacturers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/blockers",
+      "value": []
+    }
+  ],
+  "error": "a blocked result names its blockers"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "Context of another tenant never enters a run.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/items/1/tenant",
+      "value": "other"
+    }
+  ],
+  "error": "belongs to another tenant"
+}

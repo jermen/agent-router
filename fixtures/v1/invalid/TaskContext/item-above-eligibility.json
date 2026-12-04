@@ -1,0 +1,12 @@
+{
+  "why": "An item more sensitive than the eligibility decision.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/items/0/sensitivity",
+      "value": "restricted"
+    }
+  ],
+  "error": "more sensitive than the eligibility decision"
+}

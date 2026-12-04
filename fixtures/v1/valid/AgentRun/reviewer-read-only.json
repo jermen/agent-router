@@ -1,0 +1,35 @@
+{
+  "contract_version": "1",
+  "agent_run_id": "arun_00000000000000000000000000000009",
+  "run_id": "run_000000000000000000000000000000a1",
+  "node": "review",
+  "attempt": 1,
+  "role": "reviewer",
+  "model": {
+    "registry_id": "claude-sonnet",
+    "manufacturer": "anthropic",
+    "runtime_adapter": "claude-code",
+    "requested_model": "claude-sonnet-5-5",
+    "actual_model": "claude-sonnet-5-5"
+  },
+  "use_mode": "personal_interactive",
+  "mcp_profile": "reviewer",
+  "workspace": {
+    "kind": "snapshot",
+    "base_revision": "2222222222222222222222222222222222222222",
+    "writable": false
+  },
+  "lineage": {
+    "root_run_id": "run_000000000000000000000000000000a1",
+    "parent_run_id": "run_000000000000000000000000000000a1",
+    "depth": 1
+  },
+  "state": "succeeded",
+  "usage": {
+    "cost": {
+      "basis": "unknown"
+    }
+  },
+  "started_at": "2026-12-02T10:12:00Z",
+  "finished_at": "2026-12-02T10:15:00Z"
+}

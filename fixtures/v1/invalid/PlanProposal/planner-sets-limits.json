@@ -1,0 +1,23 @@
+{
+  "why": "A planner does not state its own limits.",
+  "base": "planner-output.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/limits",
+      "value": {
+        "decided_by": "policy",
+        "policy_version": "3/1",
+        "max_nodes": 64,
+        "max_depth": 16,
+        "max_fan_out": 16,
+        "max_parallel": 16,
+        "max_retries": 5
+      }
+    }
+  ],
+  "error": [
+    "limits",
+    "Extra inputs are not permitted"
+  ]
+}

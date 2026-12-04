@@ -1,0 +1,20 @@
+{
+  "why": "No merge request before the gate accepts.",
+  "base": "execute-blocked-mixed-manufacturers.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/patch/merge_request_url",
+      "value": "https://gitlab.example.com/acme/infra-live/-/merge_requests/731"
+    },
+    {
+      "op": "add",
+      "path": "/external_actions/-",
+      "value": {
+        "key": "open-merge-request",
+        "state": "confirmed"
+      }
+    }
+  ],
+  "error": "only for a patch the gate accepted"
+}

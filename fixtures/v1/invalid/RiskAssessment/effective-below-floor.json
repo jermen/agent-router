@@ -1,0 +1,19 @@
+{
+  "why": "A matched floor cannot be undercut.",
+  "base": "floor-raises-one-line-change.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/effective",
+      "value": {
+        "decided_by": "policy",
+        "policy_version": "3/1",
+        "risk": "medium",
+        "complexity": "trivial",
+        "requires_independent_review": true,
+        "requires_human_approval": false
+      }
+    }
+  ],
+  "error": "below policy floor 'destructive-iac'"
+}

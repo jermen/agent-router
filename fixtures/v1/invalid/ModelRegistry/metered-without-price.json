@@ -1,0 +1,11 @@
+{
+  "why": "A metered model states its prices.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/models/3/cost/output_usd_per_mtok"
+    }
+  ],
+  "error": "states its input and output prices"
+}

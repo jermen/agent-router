@@ -1,0 +1,12 @@
+{
+  "why": "A decision cannot rest on evidence for another revision than the one it decides about.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/evidence/0/subject/head_revision",
+      "value": "3333333333333333333333333333333333333333"
+    }
+  ],
+  "error": "cites evidence of the result"
+}

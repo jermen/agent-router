@@ -1,0 +1,15 @@
+{
+  "why": "An opinion cannot carry a merge or deploy approval.",
+  "base": "approve-with-suggestion.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/approved_for_merge",
+      "value": true
+    }
+  ],
+  "error": [
+    "approved_for_merge",
+    "Extra inputs are not permitted"
+  ]
+}

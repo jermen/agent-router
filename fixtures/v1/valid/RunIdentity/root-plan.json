@@ -1,0 +1,31 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000b2",
+  "principal": {
+    "id": "alice",
+    "tenant": "acme",
+    "auth": "credential_binding"
+  },
+  "project": "infra",
+  "workspace": {
+    "repository": "infra-live",
+    "root": "/srv/work/infra-live",
+    "base_revision": "1111111111111111111111111111111111111111"
+  },
+  "mode": "plan",
+  "config_versions": {
+    "router": "0.1.0",
+    "registry": "2026.12.1",
+    "trusted_policy": "3",
+    "project_config": "1",
+    "project_policy": "1",
+    "client_bundle": "0.1.0"
+  },
+  "request_fingerprint": "sha256:6ad01d685a20a1cc6d7f86648e04091fd9569d427ce3d10572e077bd544f82a0",
+  "idempotency_key": "cc-7f3a9d2e-0001",
+  "lineage": {
+    "root_run_id": "run_000000000000000000000000000000b2",
+    "depth": 0
+  },
+  "created_at": "2026-12-02T10:00:00Z"
+}

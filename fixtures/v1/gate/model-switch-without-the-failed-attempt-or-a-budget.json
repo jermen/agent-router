@@ -1,0 +1,36 @@
+{
+  "why": "The same, and the caller stated no budget. Leaving the link out does not make the question of consent go away.",
+  "journey": "execute-accepted-paid-fallback",
+  "patch": {
+    "candidate": [
+      {
+        "op": "remove",
+        "path": "/agent_runs/2/fallback_of"
+      }
+    ],
+    "request": [
+      {
+        "op": "remove",
+        "path": "/budget"
+      }
+    ],
+    "identity": [
+      {
+        "op": "replace",
+        "path": "/request_fingerprint",
+        "value": "sha256:5d23fa7235e9bf50391636300c21db4dab116f98ccca7abb56eefb8fc3340d65"
+      }
+    ],
+    "context": [
+      {
+        "op": "replace",
+        "path": "/request_fingerprint",
+        "value": "sha256:5d23fa7235e9bf50391636300c21db4dab116f98ccca7abb56eefb8fc3340d65"
+      }
+    ]
+  },
+  "blockers": [
+    "paid_fallback_consent",
+    "policy_denied"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "why": "The node count is bounded by policy.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/limits/max_nodes",
+      "value": 3
+    }
+  ],
+  "error": "more nodes than policy allows"
+}

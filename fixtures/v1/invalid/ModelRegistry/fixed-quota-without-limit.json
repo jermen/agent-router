@@ -1,0 +1,15 @@
+{
+  "why": "A fixed quota states its limit and window.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/models/3/quota",
+      "value": {
+        "kind": "fixed",
+        "limit": 200
+      }
+    }
+  ],
+  "error": "only a fixed quota states a limit and a window"
+}

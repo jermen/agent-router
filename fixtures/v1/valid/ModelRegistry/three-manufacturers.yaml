@@ -1,0 +1,245 @@
+contract_version: '1'
+version: 2026.12.1
+models:
+- id: claude-sonnet
+  family: claude
+  manufacturer: anthropic
+  provider: anthropic
+  model: claude-sonnet-5-5
+  runtime_adapter: claude-code
+  auth:
+    mode: native_subscription
+    credential: native:alice-claude
+  account: alice-claude
+  tenant: acme
+  use_modes:
+  - mode: personal_interactive
+    status: verified
+    verified_on: '2026-12-02'
+    source: https://example.com/provider-terms
+  - mode: unattended
+    status: unverified
+  capabilities:
+  - read-repo
+  - edit-files
+  - terraform
+  - mcp
+  context_window: 1000000
+  max_sensitivity: confidential
+  qualifications:
+  - role: planner
+    max_risk: critical
+    tier: 4
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  - role: implementer
+    max_risk: high
+    tier: 4
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  - role: reviewer
+    max_risk: high
+    tier: 4
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  cost:
+    kind: subscription
+  quota:
+    kind: reported
+  concurrency: 2
+  enabled: true
+  fallback:
+  - gpt-codex
+- id: claude-haiku
+  family: claude
+  manufacturer: anthropic
+  provider: anthropic
+  model: claude-haiku-5-5
+  runtime_adapter: claude-code
+  auth:
+    mode: native_subscription
+    credential: native:alice-claude
+  account: alice-claude
+  tenant: acme
+  use_modes:
+  - mode: personal_interactive
+    status: verified
+    verified_on: '2026-12-02'
+    source: https://example.com/provider-terms
+  - mode: unattended
+    status: unverified
+  capabilities:
+  - read-repo
+  - edit-files
+  - terraform
+  - mcp
+  context_window: 1000000
+  max_sensitivity: confidential
+  qualifications:
+  - role: classifier
+    max_risk: critical
+    tier: 3
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  - role: investigator
+    max_risk: high
+    tier: 3
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  cost:
+    kind: subscription
+  quota:
+    kind: reported
+  concurrency: 2
+  enabled: true
+- id: gpt-codex
+  family: gpt
+  manufacturer: openai
+  provider: openai
+  model: gpt-6.2-astra
+  runtime_adapter: codex
+  auth:
+    mode: native_subscription
+    credential: native:alice-codex
+  account: alice-codex
+  tenant: acme
+  use_modes:
+  - mode: personal_interactive
+    status: verified
+    verified_on: '2026-12-02'
+    source: https://example.com/provider-terms
+  - mode: unattended
+    status: unverified
+  capabilities:
+  - read-repo
+  - edit-files
+  - terraform
+  - mcp
+  context_window: 872000
+  max_sensitivity: confidential
+  qualifications:
+  - role: implementer
+    max_risk: high
+    tier: 4
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  - role: integrator
+    max_risk: high
+    tier: 4
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  - role: reviewer
+    max_risk: high
+    tier: 4
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  - role: investigator
+    max_risk: high
+    tier: 4
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  cost:
+    kind: subscription
+  quota:
+    kind: unknown
+  concurrency: 2
+  enabled: true
+  fallback:
+  - kimi-coder
+- id: kimi-coder
+  family: kimi
+  manufacturer: moonshot
+  provider: moonshot
+  model: kimi-k2.7-code
+  runtime_adapter: openai-compatible
+  auth:
+    mode: api_key
+    credential: vault:kv/agent-router/moonshot#api_key
+  account: acme-moonshot
+  tenant: acme
+  use_modes:
+  - mode: personal_interactive
+    status: verified
+    verified_on: '2026-12-02'
+    source: https://example.com/provider-terms
+  - mode: unattended
+    status: verified
+    verified_on: '2026-12-02'
+    source: https://example.com/provider-terms
+  capabilities:
+  - read-repo
+  - edit-files
+  context_window: 256000
+  max_output_tokens: 32000
+  max_sensitivity: public
+  qualifications:
+  - role: implementer
+    max_risk: low
+    tier: 2
+    task_classes:
+    - terraform
+    - docs
+    evidence: evals/2026-12/report.md
+    qualified_on: '2026-12-01'
+  cost:
+    kind: metered
+    input_usd_per_mtok: '0.60'
+    cached_input_usd_per_mtok: '0.15'
+    output_usd_per_mtok: '2.50'
+  quota:
+    kind: fixed
+    limit: 200
+    window_s: 3600
+  concurrency: 4
+  enabled: true
+- id: gemini-cli
+  family: gemini
+  manufacturer: google
+  provider: google
+  model: gemini-native
+  runtime_adapter: gemini-cli
+  auth:
+    mode: native_subscription
+    credential: native:alice-gemini
+  account: alice-gemini
+  tenant: acme
+  use_modes:
+  - mode: personal_interactive
+    status: unverified
+  - mode: unattended
+    status: unverified
+  context_window: 1000000
+  max_sensitivity: public
+  cost:
+    kind: unknown
+  quota:
+    kind: unknown
+  concurrency: 1
+  enabled: false

@@ -1,0 +1,12 @@
+{
+  "why": "Evidence cannot borrow another run's artifact.",
+  "base": "lint-passed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/artifacts/0/run_id",
+      "value": "run_000000000000000000000000000000ff"
+    }
+  ],
+  "error": "another run's artifact"
+}

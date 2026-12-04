@@ -1,0 +1,211 @@
+{
+  "$defs": {
+    "CheckDef": {
+      "additionalProperties": false,
+      "description": "A deterministic check: an argument vector run by the trusted runner, or a CI job.\n\nThe argument vector of a local check is read from the pinned base revision,\nso a patch cannot change it. A CI job is different: the pipeline runs whatever\nthe pushed revision defines. ``ci_definition`` therefore names the files that\ndefine the job; a patch that changes one of them is not accepted on that job's\nevidence (``agent_router.contracts.gate``).",
+      "properties": {
+        "argv": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Argv"
+        },
+        "ci_definition": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Ci Definition",
+          "type": "array"
+        },
+        "ci_job": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci Job"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CheckKind"
+        },
+        "timeout_s": {
+          "default": 900,
+          "maximum": 7200,
+          "minimum": 1,
+          "title": "Timeout S",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "title": "CheckDef",
+      "type": "object"
+    },
+    "CheckKind": {
+      "enum": [
+        "lint",
+        "test",
+        "terraform_validate",
+        "terraform_plan",
+        "ansible_check",
+        "puppet_validate",
+        "custom"
+      ],
+      "title": "CheckKind",
+      "type": "string"
+    },
+    "ContextConfig": {
+      "additionalProperties": false,
+      "description": "Where a project's context comes from. Bounded by the grant in the trusted policy.",
+      "properties": {
+        "jira_projects": {
+          "items": {
+            "pattern": "^[A-Z][A-Z0-9]{1,15}$",
+            "type": "string"
+          },
+          "title": "Jira Projects",
+          "type": "array"
+        },
+        "openviking_roots": {
+          "default": [],
+          "items": {
+            "maxLength": 500,
+            "pattern": "^viking://[^\\s?#]+$",
+            "type": "string"
+          },
+          "title": "Openviking Roots",
+          "type": "array"
+        },
+        "token_budget": {
+          "default": 60000,
+          "maximum": 2000000,
+          "minimum": 1000,
+          "title": "Token Budget",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "jira_projects"
+      ],
+      "title": "ContextConfig",
+      "type": "object"
+    },
+    "RepositoryDef": {
+      "additionalProperties": false,
+      "properties": {
+        "default_branch": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Default Branch",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "remote": {
+          "anyOf": [
+            {
+              "pattern": "^(https://[^\\s@]+|ssh://git@[^\\s@]+|git@[^\\s@:]+:[^\\s@]+)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remote"
+        },
+        "required_checks": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Required Checks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "default_branch"
+      ],
+      "title": "RepositoryDef",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:ProjectConfig",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/CheckDef"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "context": {
+      "$ref": "#/$defs/ContextConfig"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "project": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Project",
+      "type": "string"
+    },
+    "repositories": {
+      "items": {
+        "$ref": "#/$defs/RepositoryDef"
+      },
+      "minItems": 1,
+      "title": "Repositories",
+      "type": "array"
+    },
+    "version": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "project",
+    "version",
+    "repositories",
+    "context"
+  ],
+  "title": "ProjectConfig",
+  "type": "object"
+}

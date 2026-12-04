@@ -1,0 +1,19 @@
+{
+  "why": "The project defines terraform-plan as a CI job. The same check run by the router's own runner has no access to the real state and does not count.",
+  "journey": "execute-accepted",
+  "patch": {
+    "result": [
+      {
+        "op": "replace",
+        "path": "/evidence/2/producer",
+        "value": {
+          "kind": "trusted_runner",
+          "id": "router-runner@gateway"
+        }
+      }
+    ]
+  },
+  "blockers": [
+    "missing_evidence"
+  ]
+}

@@ -1,0 +1,87 @@
+description: >
+  The same caller, idempotency key and payload return the existing run and never
+  launch duplicate work. Reusing a key for a different payload is rejected.
+  Keys are scoped to the authenticated caller.
+
+steps:
+  - op: submit
+    as: alice
+    request: execute-ops
+    save_run: first
+    expect: {created: true, state: accepted, mode: execute}
+
+  - op: submit
+    as: alice
+    request: execute-ops
+    expect: {created: false, run: first, state: accepted}
+
+  - op: start
+    run: first
+    expect: {state: running}
+
+  # A retry while the run is in progress still returns the same run.
+  - op: submit
+    as: alice
+    request: execute-ops
+    expect: {created: false, run: first, state: running}
+
+  # Client labels are not part of the payload: a retry from another client matches.
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      client: {name: cli, version: 0.1.0}
+    expect: {created: false, run: first}
+
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      task: {jira_key: OPS-9999}
+    expect: {error: idempotency_conflict}
+
+  - op: submit
+    as: alice
+    request: execute-ops
+    override:
+      budget: {max_cost_usd: "1.00"}
+    expect: {error: idempotency_conflict}
+
+  # Another caller using the same key gets its own run, not alice's.
+  - op: submit
+    as: bob
+    request: bob-plan
+    override:
+      idempotency_key: cc-7f3a9d2e-0002
+    save_run: bobs
+    expect: {created: true, mode: plan}
+
+  - op: status
+    as: bob
+    run: first
+    expect: {error: not_found}
+
+  # Equal amounts are one payload however they are written.
+  - op: submit
+    as: bob
+    request: bob-plan
+    override: {idempotency_key: cx-51c0b6aa-0100, budget: {max_cost_usd: "1.00"}}
+    save_run: priced
+    expect: {created: true}
+
+  - op: submit
+    as: bob
+    request: bob-plan
+    override: {idempotency_key: cx-51c0b6aa-0100, budget: {max_cost_usd: 1.0}}
+    expect: {created: false, run: priced}
+
+  # A finished run still answers a repeated submission.
+  - op: finish
+    run: first
+    result: execute-failed
+    expect: {state: failed}
+
+  - op: submit
+    as: alice
+    request: execute-ops
+    expect: {created: false, run: first, state: failed}

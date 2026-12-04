@@ -1,0 +1,16 @@
+{
+  "contract_version": "1",
+  "findings": [
+    {
+      "id": "cidr-comment",
+      "severity": "suggestion",
+      "title": "Name the office range",
+      "body": "Add a description to the rule.",
+      "file": "modules/network/staging/sg.tf",
+      "line": 42,
+      "evidence": "The rule has no description attribute.",
+      "uncertainty": "low"
+    }
+  ],
+  "verdict": "approve"
+}

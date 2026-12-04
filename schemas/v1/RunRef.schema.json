@@ -1,0 +1,18 @@
+{
+  "$id": "urn:agent-router:schema:v1:RunRef",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Input of ``task_status`` and ``task_result``.",
+  "properties": {
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id"
+  ],
+  "title": "RunRef",
+  "type": "object"
+}

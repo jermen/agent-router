@@ -1,0 +1,27 @@
+{
+  "why": "The eligibility decision of the run excluded the model that implemented the change.",
+  "journey": "execute-accepted",
+  "patch": {
+    "context": [
+      {
+        "op": "replace",
+        "path": "/eligibility/eligible_models",
+        "value": [
+          "claude-sonnet",
+          "claude-haiku"
+        ]
+      },
+      {
+        "op": "add",
+        "path": "/eligibility/excluded/-",
+        "value": {
+          "model": "gpt-codex",
+          "reason": "sensitivity"
+        }
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

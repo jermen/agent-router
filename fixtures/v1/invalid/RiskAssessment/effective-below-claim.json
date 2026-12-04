@@ -1,0 +1,17 @@
+{
+  "why": "Policy never lowers the model's own risk claim.",
+  "base": "diff-reassessed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/effective/risk",
+      "value": "low"
+    },
+    {
+      "op": "replace",
+      "path": "/floors",
+      "value": []
+    }
+  ],
+  "error": "below the model's own claim"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "The gate decision is never a model's vote.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/decided_by",
+      "value": "model"
+    }
+  ],
+  "error": "gate.decided_by"
+}

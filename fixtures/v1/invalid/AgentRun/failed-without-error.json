@@ -1,0 +1,11 @@
+{
+  "why": "A failed run names a normalized error.",
+  "base": "failed-quota-exhausted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/error"
+    }
+  ],
+  "error": "has an error unless it succeeded"
+}

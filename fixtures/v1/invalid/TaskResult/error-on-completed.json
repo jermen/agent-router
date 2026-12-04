@@ -1,0 +1,16 @@
+{
+  "why": "Only a failed result carries an error.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/error",
+      "value": {
+        "code": "internal",
+        "message": "boom",
+        "retryable": false
+      }
+    }
+  ],
+  "error": "carries its error"
+}

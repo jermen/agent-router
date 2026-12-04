@@ -1,0 +1,237 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000b2",
+  "project": "infra",
+  "mode": "plan",
+  "status": "completed",
+  "risk": {
+    "contract_version": "1",
+    "assessment_id": "risk_00000000000000000000000000000006",
+    "run_id": "run_000000000000000000000000000000b2",
+    "subject": {
+      "kind": "request",
+      "digest": "sha256:6ad01d685a20a1cc6d7f86648e04091fd9569d427ce3d10572e077bd544f82a0"
+    },
+    "effective": {
+      "decided_by": "policy",
+      "policy_version": "3/1",
+      "risk": "medium",
+      "complexity": "simple",
+      "requires_independent_review": true,
+      "requires_human_approval": false
+    },
+    "assessed_at": "2026-12-02T10:00:20Z",
+    "claim": {
+      "source": "model",
+      "model": "claude-haiku",
+      "risk": "low",
+      "complexity": "simple",
+      "blast_radius": "low",
+      "uncertainty": "low",
+      "reversibility": "reversible",
+      "production_impact": false,
+      "data_sensitivity": "internal",
+      "required_capabilities": [
+        "edit-files",
+        "terraform"
+      ],
+      "rationale": "Changes one health check path in staging."
+    },
+    "floors": [
+      {
+        "rule": "network-edge",
+        "origin": "project",
+        "min_risk": "medium",
+        "reason": "Touches modules/network"
+      }
+    ]
+  },
+  "plan": {
+    "contract_version": "1",
+    "plan_id": "plan_00000000000000000000000000000003",
+    "run_id": "run_000000000000000000000000000000b2",
+    "mode": "plan",
+    "origin": {
+      "source": "model",
+      "model": "claude-sonnet"
+    },
+    "limits": {
+      "decided_by": "policy",
+      "policy_version": "3/1",
+      "max_nodes": 12,
+      "max_depth": 5,
+      "max_fan_out": 4,
+      "max_parallel": 3,
+      "max_retries": 2
+    },
+    "nodes": [
+      {
+        "id": "inspect-health-check",
+        "role": "investigator",
+        "title": "Find the health check",
+        "instructions": "Locate the staging load balancer health check.",
+        "capabilities": [
+          "read-repo"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-haiku",
+          "manufacturer": "anthropic",
+          "reason": "cheapest model qualified to investigate"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "change-path",
+        "role": "implementer",
+        "title": "Point the check at /healthz",
+        "instructions": "Change the health check path for staging only.",
+        "depends_on": [
+          "inspect-health-check"
+        ],
+        "write_scope": [
+          "modules/network/staging/*.tf"
+        ],
+        "capabilities": [
+          "edit-files",
+          "terraform"
+        ],
+        "checks": [
+          "lint",
+          "terraform-validate"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "gpt-codex",
+          "manufacturer": "openai",
+          "reason": "qualified implementer with the terraform class"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "review",
+        "role": "reviewer",
+        "title": "Independent review",
+        "instructions": "Review the diff against OPS-1235.",
+        "depends_on": [
+          "change-path"
+        ],
+        "capabilities": [
+          "read-repo"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-sonnet",
+          "manufacturer": "anthropic",
+          "reason": "qualified reviewer of another manufacturer"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      }
+    ],
+    "estimate": {
+      "basis": "subscription"
+    }
+  },
+  "agent_runs": [
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000015",
+      "run_id": "run_000000000000000000000000000000b2",
+      "node": "classify",
+      "attempt": 1,
+      "role": "classifier",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "classifier",
+      "workspace": {
+        "kind": "none",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000b2",
+        "parent_run_id": "run_000000000000000000000000000000b2",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:00:00Z",
+      "finished_at": "2026-12-02T10:00:20Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_00000000000000000000000000000016",
+      "run_id": "run_000000000000000000000000000000b2",
+      "node": "plan",
+      "attempt": 1,
+      "role": "planner",
+      "model": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-sonnet-5-5",
+        "actual_model": "claude-sonnet-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "planner",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000b2",
+        "parent_run_id": "run_000000000000000000000000000000b2",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:00:20Z",
+      "finished_at": "2026-12-02T10:01:30Z"
+    }
+  ],
+  "cost": {
+    "measured": {
+      "basis": "unknown"
+    },
+    "estimated": {
+      "basis": "unknown"
+    },
+    "by_model": [
+      {
+        "model": "claude-haiku",
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "model": "claude-sonnet",
+        "cost": {
+          "basis": "subscription"
+        }
+      }
+    ],
+    "unknown_usage_runs": 0
+  },
+  "deployed": false,
+  "finished_at": "2026-12-02T10:01:40Z"
+}

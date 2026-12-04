@@ -1,0 +1,12 @@
+{
+  "why": "Required independent review is missing.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviews",
+      "value": []
+    }
+  ],
+  "error": "no approving review of this diff"
+}

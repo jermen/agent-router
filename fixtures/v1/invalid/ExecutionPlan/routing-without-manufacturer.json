@@ -1,0 +1,11 @@
+{
+  "why": "A routing proposal names a registry model with its manufacturer, or neither.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/nodes/0/routing/manufacturer"
+    }
+  ],
+  "error": "names a registry model with its manufacturer"
+}

@@ -1,0 +1,15 @@
+{
+  "why": "The integrating model has no qualification as an integrator.",
+  "journey": "execute-accepted",
+  "patch": {
+    "registry": [
+      {
+        "op": "remove",
+        "path": "/models/2/qualifications/1"
+      }
+    ]
+  },
+  "blockers": [
+    "policy_denied"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "contract_version": "1",
+  "mode": "execute",
+  "task": {
+    "jira_key": "OPS-1240",
+    "text": "Only the staging security group; leave production alone."
+  },
+  "project": "infra",
+  "workspace": {
+    "cwd": "/srv/work/infra-live"
+  },
+  "idempotency_key": "cc-7f3a9d2e-0002",
+  "client": {
+    "name": "claude-code",
+    "version": "2.1.334",
+    "bundle_version": "0.1.0"
+  },
+  "budget": {
+    "max_cost_usd": "5.00"
+  }
+}

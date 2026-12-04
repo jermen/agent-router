@@ -1,0 +1,12 @@
+{
+  "why": "Fan-out is bounded by policy.",
+  "base": "dag-complex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/limits/max_fan_out",
+      "value": 1
+    }
+  ],
+  "error": "fan-out exceeds the policy limit"
+}

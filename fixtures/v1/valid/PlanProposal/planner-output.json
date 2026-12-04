@@ -1,0 +1,95 @@
+{
+  "contract_version": "1",
+  "nodes": [
+    {
+      "id": "inspect-network",
+      "role": "investigator",
+      "title": "Inspect the network module",
+      "instructions": "Report how staging security groups are declared.",
+      "capabilities": [
+        "read-repo"
+      ]
+    },
+    {
+      "id": "inspect-monitoring",
+      "role": "investigator",
+      "title": "Check current load balancer health",
+      "instructions": "Read the staging load balancer state from monitoring.",
+      "capabilities": [
+        "monitoring-read"
+      ]
+    },
+    {
+      "id": "add-rule",
+      "role": "implementer",
+      "title": "Add the ingress rule",
+      "instructions": "Add TCP 8443 from the office range to the staging group.",
+      "depends_on": [
+        "inspect-network",
+        "inspect-monitoring"
+      ],
+      "write_scope": [
+        "modules/network/staging/*.tf"
+      ],
+      "capabilities": [
+        "edit-files",
+        "terraform"
+      ],
+      "checks": [
+        "lint",
+        "terraform-validate"
+      ]
+    },
+    {
+      "id": "update-docs",
+      "role": "implementer",
+      "title": "Document the new rule",
+      "instructions": "Describe the rule in docs/network.md.",
+      "depends_on": [
+        "inspect-network"
+      ],
+      "write_scope": [
+        "docs/network.md"
+      ],
+      "capabilities": [
+        "edit-files"
+      ]
+    },
+    {
+      "id": "integrate",
+      "role": "integrator",
+      "title": "Assemble the patch",
+      "instructions": "Combine both patches on the run branch and rerun the checks.",
+      "depends_on": [
+        "add-rule",
+        "update-docs"
+      ],
+      "write_scope": [
+        "modules/network/staging/*.tf",
+        "docs/network.md"
+      ],
+      "capabilities": [
+        "edit-files",
+        "terraform"
+      ],
+      "checks": [
+        "lint",
+        "terraform-validate",
+        "terraform-plan"
+      ]
+    },
+    {
+      "id": "review",
+      "role": "reviewer",
+      "title": "Independent review",
+      "instructions": "Review the integrated diff against the ticket requirements.",
+      "depends_on": [
+        "integrate"
+      ],
+      "capabilities": [
+        "read-repo"
+      ]
+    }
+  ],
+  "rationale": "Two read-only inspections, two independent edits, one integration, one review."
+}

@@ -1,0 +1,29 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000a1",
+  "mode": "execute",
+  "state": "running",
+  "cancel_requested": false,
+  "result_available": false,
+  "progress": [
+    {
+      "seq": 1,
+      "at": "2026-12-02T10:00:00Z",
+      "phase": "accepted",
+      "message": "request accepted"
+    },
+    {
+      "seq": 2,
+      "at": "2026-12-02T10:00:00Z",
+      "phase": "classification",
+      "message": "medium risk, moderate complexity"
+    },
+    {
+      "seq": 3,
+      "at": "2026-12-02T10:04:30Z",
+      "phase": "dispatch",
+      "message": "add-rule on gpt-codex"
+    }
+  ],
+  "updated_at": "2026-12-02T10:04:30Z"
+}

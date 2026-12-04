@@ -1,0 +1,18 @@
+description: 'The same task without a budget: the router does not start charging on its own. The fallback
+  is refused before it is dispatched and the run ends with a blocker.'
+request: TaskRequest/execute-text.json
+identity: RunIdentity/execute-text.json
+context: TaskContext/text-only.json
+result: TaskResult/execute-blocked-paid-fallback.json
+project: ProjectConfig/infra.yaml
+trusted_policy: TrustedPolicy/acme.yaml
+registry: ModelRegistry/three-manufacturers.yaml
+bindings: LocalBindings/gateway.yaml
+project_policy: ProjectPolicy/infra-inherit.yaml
+refused:
+  model: kimi-coder
+  role: implementer
+  replaces: gpt-codex
+expect:
+  blockers:
+  - paid_fallback_consent

@@ -1,0 +1,15 @@
+{
+  "why": "Runtime flags are not part of the contract.",
+  "base": "implementer-succeeded.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/dangerously_skip_permissions",
+      "value": true
+    }
+  ],
+  "error": [
+    "dangerously_skip_permissions",
+    "Extra inputs are not permitted"
+  ]
+}

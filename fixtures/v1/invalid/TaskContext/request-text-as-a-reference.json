@@ -1,0 +1,12 @@
+{
+  "why": "What the person wrote in the request is what was asked. Filed as reference material it would drop out of what a reviewer must be given.",
+  "base": "jira-and-openviking.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/items/2/purpose",
+      "value": "reference"
+    }
+  ],
+  "error": "is a requirement, never less"
+}

@@ -1,0 +1,33 @@
+{
+  "contract_version": "1",
+  "assessment_id": "risk_00000000000000000000000000000001",
+  "run_id": "run_000000000000000000000000000000d4",
+  "subject": {
+    "kind": "request",
+    "digest": "sha256:5d23fa7235e9bf50391636300c21db4dab116f98ccca7abb56eefb8fc3340d65"
+  },
+  "effective": {
+    "decided_by": "policy",
+    "policy_version": "3/0",
+    "risk": "low",
+    "complexity": "simple",
+    "requires_independent_review": false,
+    "requires_human_approval": false
+  },
+  "assessed_at": "2026-12-02T10:00:20Z",
+  "claim": {
+    "source": "model",
+    "model": "claude-haiku",
+    "risk": "low",
+    "complexity": "simple",
+    "blast_radius": "low",
+    "uncertainty": "low",
+    "reversibility": "reversible",
+    "production_impact": false,
+    "data_sensitivity": "public",
+    "required_capabilities": [
+      "edit-files"
+    ],
+    "rationale": "Documentation-only change."
+  }
+}

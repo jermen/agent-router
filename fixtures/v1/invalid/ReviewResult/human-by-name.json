@@ -1,0 +1,15 @@
+{
+  "why": "A name is not an authenticated person; v1 has no human reviewer inside a run.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviewer",
+      "value": {
+        "kind": "human",
+        "id": "alice"
+      }
+    }
+  ],
+  "error": "reviewer.registry_id"
+}

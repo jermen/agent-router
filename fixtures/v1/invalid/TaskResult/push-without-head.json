@@ -1,0 +1,11 @@
+{
+  "why": "A push names the head it pushed.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/external_actions/0/revision"
+    }
+  ],
+  "error": "a push names the head it pushed"
+}

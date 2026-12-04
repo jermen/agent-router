@@ -1,0 +1,12 @@
+{
+  "why": "A gate decision is about one head and does not carry over to another.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate/subject/head_revision",
+      "value": "3333333333333333333333333333333333333333"
+    }
+  ],
+  "error": "is about the patch the result returns"
+}

@@ -1,0 +1,21 @@
+{
+  "contract_version": "1",
+  "evidence_id": "ev_00000000000000000000000000000004",
+  "run_id": "run_000000000000000000000000000000a1",
+  "check": "unit-tests",
+  "kind": "test",
+  "subject": {
+    "base_revision": "1111111111111111111111111111111111111111",
+    "head_revision": "2222222222222222222222222222222222222222",
+    "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+  },
+  "status": "failed",
+  "producer": {
+    "kind": "external_ci",
+    "id": "gitlab:pipeline/48601",
+    "job": "test:unit",
+    "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48601"
+  },
+  "started_at": "2026-12-02T10:10:00Z",
+  "finished_at": "2026-12-02T10:11:00Z"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "A run with an action in doubt is blocked, not completed.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/external_actions/1/state",
+      "value": "uncertain"
+    }
+  ],
+  "error": "unknown outcome blocks the run"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "High uncertainty raises the minimum to high; it never lowers a critical claim.",
+  "base": "critical-and-uncertain.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/effective/risk",
+      "value": "high"
+    }
+  ],
+  "error": "below the model's own claim"
+}

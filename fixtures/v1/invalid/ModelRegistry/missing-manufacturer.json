@@ -1,0 +1,11 @@
+{
+  "why": "Every model names its actual manufacturer.",
+  "base": "three-manufacturers.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/models/3/manufacturer"
+    }
+  ],
+  "error": "models.3.manufacturer"
+}

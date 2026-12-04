@@ -1,0 +1,339 @@
+{
+  "$defs": {
+    "Cost": {
+      "additionalProperties": false,
+      "description": "An amount of money together with how much is actually known about it.\n\n``unknown`` and ``subscription`` carry no amount on purpose: a missing price is\nnever reported as zero and a subscription has no reliable marginal price.",
+      "properties": {
+        "basis": {
+          "enum": [
+            "measured",
+            "estimated",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usd"
+        }
+      },
+      "required": [
+        "basis"
+      ],
+      "title": "Cost",
+      "type": "object"
+    },
+    "Mode": {
+      "description": "Immutable for the lifetime of a run; ``plan`` never becomes ``execute``.",
+      "enum": [
+        "plan",
+        "execute"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "NodeRouting": {
+      "additionalProperties": false,
+      "description": "The registry model the router would dispatch a node to.\n\nA proposal computed by router code from the registry and policy, shown in\nplan mode. It authorizes nothing: every dispatch is decided again when it\nhappens, and may choose differently (quota, fallback, a reassessed risk).\nWithout a model, ``reason`` says why none is available for the node.",
+      "properties": {
+        "manufacturer": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Manufacturer"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "proposed_by": {
+          "const": "router",
+          "title": "Proposed By",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposed_by",
+        "reason"
+      ],
+      "title": "NodeRouting",
+      "type": "object"
+    },
+    "PlanLimits": {
+      "additionalProperties": false,
+      "description": "Authoritative bounds taken from policy, never from the planner.",
+      "properties": {
+        "decided_by": {
+          "const": "policy",
+          "title": "Decided By",
+          "type": "string"
+        },
+        "max_depth": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_fan_out": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Fan Out",
+          "type": "integer"
+        },
+        "max_nodes": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Nodes",
+          "type": "integer"
+        },
+        "max_parallel": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Parallel",
+          "type": "integer"
+        },
+        "max_retries": {
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Policy Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decided_by",
+        "policy_version",
+        "max_nodes",
+        "max_depth",
+        "max_fan_out",
+        "max_parallel",
+        "max_retries"
+      ],
+      "title": "PlanLimits",
+      "type": "object"
+    },
+    "PlanNode": {
+      "additionalProperties": false,
+      "description": "A proposed node with what the router adds to it.",
+      "properties": {
+        "capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "depends_on": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "instructions": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "investigator",
+            "implementer",
+            "integrator",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "routing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeRouting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "write_scope": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Write Scope",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "title",
+        "instructions"
+      ],
+      "title": "PlanNode",
+      "type": "object"
+    },
+    "PlanOrigin": {
+      "additionalProperties": false,
+      "description": "``direct`` is the deterministic single-worker path; ``model`` is planner output.",
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "source": {
+          "enum": [
+            "direct",
+            "model"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "title": "PlanOrigin",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:ExecutionPlan",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A plan describes work; it does not authorize it.\n\nA plan produced in plan mode may propose implementation nodes. Whether any\nnode is dispatched is decided by the run's immutable mode and policy.",
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "estimate": {
+      "$ref": "#/$defs/Cost"
+    },
+    "limits": {
+      "$ref": "#/$defs/PlanLimits"
+    },
+    "mode": {
+      "$ref": "#/$defs/Mode"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/PlanNode"
+      },
+      "minItems": 1,
+      "title": "Nodes",
+      "type": "array"
+    },
+    "origin": {
+      "$ref": "#/$defs/PlanOrigin"
+    },
+    "plan_id": {
+      "pattern": "^plan_[0-9a-f]{32}$",
+      "title": "Plan Id",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "plan_id",
+    "run_id",
+    "mode",
+    "origin",
+    "limits",
+    "nodes",
+    "estimate"
+  ],
+  "title": "ExecutionPlan",
+  "type": "object"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "The working directory must be absolute.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/workspace/cwd",
+      "value": "infra-live"
+    }
+  ],
+  "error": "cwd must be a canonical absolute path"
+}

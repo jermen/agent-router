@@ -1,0 +1,16 @@
+{
+  "why": "Evidence named after a required check but produced by a different kind of check is not that check.",
+  "journey": "execute-accepted",
+  "patch": {
+    "result": [
+      {
+        "op": "replace",
+        "path": "/evidence/1/kind",
+        "value": "test"
+      }
+    ]
+  },
+  "blockers": [
+    "missing_evidence"
+  ]
+}

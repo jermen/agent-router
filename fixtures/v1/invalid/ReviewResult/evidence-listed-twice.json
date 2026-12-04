@@ -1,0 +1,15 @@
+{
+  "why": "Evidence given to the reviewer is listed once.",
+  "base": "claude-reviews-codex.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/inputs/evidence",
+      "value": [
+        "ev_00000000000000000000000000000001",
+        "ev_00000000000000000000000000000001"
+      ]
+    }
+  ],
+  "error": "listed once"
+}

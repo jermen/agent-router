@@ -1,0 +1,12 @@
+{
+  "why": "Plan evidence carries the plan it reports on.",
+  "base": "terraform-plan-passed.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/artifacts",
+      "value": []
+    }
+  ],
+  "error": "carries exactly the plan"
+}

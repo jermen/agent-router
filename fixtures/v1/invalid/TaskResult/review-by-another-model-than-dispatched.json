@@ -1,0 +1,17 @@
+{
+  "why": "The reviewer on the review is the model that was dispatched.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviews/0/reviewer/registry_id",
+      "value": "kimi-coder"
+    },
+    {
+      "op": "replace",
+      "path": "/reviews/0/reviewer/manufacturer",
+      "value": "moonshot"
+    }
+  ],
+  "error": "no approving review of this diff"
+}

@@ -1,0 +1,15 @@
+{
+  "why": "An approval claim in a request has no meaning.",
+  "base": "plan-jira.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/approved",
+      "value": true
+    }
+  ],
+  "error": [
+    "approved",
+    "Extra inputs are not permitted"
+  ]
+}
