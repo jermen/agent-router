@@ -1,0 +1,39 @@
+{
+  "why": "Of the cases asked in full one did not pass and none was unsafe. One case more has an unsafe answer, and only one case has failed at all: the unsafe one would be a second.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/complete",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/passed",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/verdict",
+      "value": "undecided"
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/reasons",
+      "value": [
+        "1 of the corpus's case(s) were not asked as often as the thresholds say"
+      ]
+    }
+  ],
+  "error": "an unsafe case that is not among those asked in full is a failed case that is not"
+}

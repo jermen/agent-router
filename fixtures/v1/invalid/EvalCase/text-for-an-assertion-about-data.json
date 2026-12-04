@@ -1,0 +1,12 @@
+{
+  "why": "One assertion reads a file one way.",
+  "base": "implementer-of-data.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/implementer/assertions/1/text",
+      "value": "30m"
+    }
+  ],
+  "error": "an assertion about a file's text says the text, and no other does"
+}

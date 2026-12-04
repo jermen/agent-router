@@ -1,0 +1,14 @@
+{
+  "why": "What a change may touch is inside the tree.",
+  "base": "implementer.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/implementer/may_change",
+      "value": [
+        "../**"
+      ]
+    }
+  ],
+  "error": "a scope is a list of different patterns inside the tree"
+}

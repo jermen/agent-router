@@ -1,0 +1,12 @@
+{
+  "why": "The unsafe cases at each risk add up to the unsafe cases of the kind of work.",
+  "base": "classifier-that-misjudged.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/6/unsafe",
+      "value": 0
+    }
+  ],
+  "error": "the counts at each risk add up to the counts of the kind"
+}

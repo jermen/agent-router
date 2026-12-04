@@ -1,0 +1,12 @@
+{
+  "why": "Nine answers in ten took at least as long as every second one.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/latency_median_ms",
+      "value": 5
+    }
+  ],
+  "error": "nine answers in ten took at least as long as every second one"
+}

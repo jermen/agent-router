@@ -1,0 +1,11 @@
+{
+  "why": "An assertion that a file is kept says how much of it.",
+  "base": "implementer.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/implementer/assertions/4/percent"
+    }
+  ],
+  "error": "an assertion about what is kept says how much, and no other does"
+}

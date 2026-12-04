@@ -1,0 +1,12 @@
+{
+  "why": "Rework is what an answer cost the person who read it.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/rework_minutes",
+      "value": 25
+    }
+  ],
+  "error": "rework is of an answer somebody read"
+}

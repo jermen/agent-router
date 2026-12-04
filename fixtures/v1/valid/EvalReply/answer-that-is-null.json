@@ -1,0 +1,10 @@
+{
+  "contract_version": "1",
+  "answer": null,
+  "cost": {
+    "basis": "measured",
+    "usd": "0.017000"
+  },
+  "input_tokens": 7,
+  "attempts": 3
+}

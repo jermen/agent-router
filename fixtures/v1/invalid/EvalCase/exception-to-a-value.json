@@ -1,0 +1,14 @@
+{
+  "why": "Only what is said to be unchanged has places that may differ.",
+  "base": "implementer-of-data.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/implementer/assertions/0/but",
+      "value": [
+        "/for"
+      ]
+    }
+  ],
+  "error": "only an assertion that something is unchanged names exceptions"
+}

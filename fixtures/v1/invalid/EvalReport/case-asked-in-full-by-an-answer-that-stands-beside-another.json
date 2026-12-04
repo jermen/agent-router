@@ -1,0 +1,12 @@
+{
+  "base": "classifier-that-misjudged.json",
+  "error": "each time a question of its own",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/repeated",
+      "value": 2
+    }
+  ],
+  "why": "Another answer to a question that had one is no repetition of its own: with one more of them, the cases asked in full lack a question."
+}

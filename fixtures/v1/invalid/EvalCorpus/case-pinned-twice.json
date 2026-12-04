@@ -1,0 +1,15 @@
+{
+  "why": "A case is in a corpus once, with one digest.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/cases/-",
+      "value": {
+        "id": "ansible-classify-staging-host",
+        "digest": "sha256:f96f6d3febf204b833105058ac92bcdc8594541b8827291cdfcf3aef4e3fed3d"
+      }
+    }
+  ],
+  "error": "case ids are unique"
+}

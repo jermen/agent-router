@@ -1,0 +1,12 @@
+{
+  "why": "The observations a report counts are those of its results.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/observations",
+      "value": 85
+    }
+  ],
+  "error": "the observations a report counts are those of its results"
+}

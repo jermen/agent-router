@@ -1,0 +1,4 @@
+---
+sshd::allow_groups:
+  - admins
+  - oncall

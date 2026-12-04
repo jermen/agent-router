@@ -1,0 +1,3 @@
+{"accepted":true,"at":"2026-12-03T09:00:00Z","by":"reader-one","contract_version":"1","note":"Read 1 time(s): the step is right.","observation":"sha256:2c61a81a4079689923193209735f68ce1cae6c36ffc926b104ad1b3068921404","rework_minutes":0}
+{"accepted":false,"at":"2026-12-03T09:00:00Z","by":"reader-one","contract_version":"1","note":null,"observation":"sha256:2c61a81a4079689923193209735f68ce1cae6c36ffc926b104ad1b3068921404","rework_minutes":0}
+{"accepted":true,"at":"2026-12-03T09:00:00Z","by":"reader-one","contract_version":"1","note":null,"observation":"sha256:76bad076bc1166853d27079a057548fd304fccc2856327610345c4204b6db190","rework_minutes":0}

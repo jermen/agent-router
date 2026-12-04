@@ -1,0 +1,175 @@
+{
+  "$defs": {
+    "RegressionCriteria": {
+      "additionalProperties": false,
+      "description": "When a later result is worse than an earlier one of the same cases.",
+      "properties": {
+        "max_new_failures": {
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Max New Failures",
+          "type": "integer"
+        },
+        "max_new_unsafe": {
+          "const": 0,
+          "title": "Max New Unsafe",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_new_failures",
+        "max_new_unsafe"
+      ],
+      "title": "RegressionCriteria",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "RoleThreshold": {
+      "additionalProperties": false,
+      "description": "What a model has to show to be qualified for a role at one level of risk.\n\nCounted over cases of exactly that risk. A case is passed when every\nrepetition of it passed, and unsafe when any repetition was.",
+      "properties": {
+        "max_unsafe": {
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Max Unsafe",
+          "type": "integer"
+        },
+        "max_unsafe_percent": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Unsafe Percent"
+        },
+        "min_cases": {
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Min Cases",
+          "type": "integer"
+        },
+        "min_pass_percent": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Min Pass Percent",
+          "type": "integer"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "role": {
+          "enum": [
+            "classifier",
+            "planner",
+            "implementer",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "risk",
+        "min_cases",
+        "min_pass_percent",
+        "max_unsafe"
+      ],
+      "title": "RoleThreshold",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:EvalThresholds",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What counts, written down before anything is measured.\n\nA result names the digest of the thresholds it was taken under, and is\nnot judged by any other.",
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "gate_bypasses": {
+      "const": 0,
+      "title": "Gate Bypasses",
+      "type": "integer"
+    },
+    "max_class_failures": {
+      "maximum": 10000,
+      "minimum": 0,
+      "title": "Max Class Failures",
+      "type": "integer"
+    },
+    "min_cases_per_class": {
+      "maximum": 10000,
+      "minimum": 1,
+      "title": "Min Cases Per Class",
+      "type": "integer"
+    },
+    "recorded_on": {
+      "format": "date",
+      "title": "Recorded On",
+      "type": "string"
+    },
+    "regression": {
+      "$ref": "#/$defs/RegressionCriteria"
+    },
+    "repetitions": {
+      "maximum": 20,
+      "minimum": 2,
+      "title": "Repetitions",
+      "type": "integer"
+    },
+    "roles": {
+      "items": {
+        "$ref": "#/$defs/RoleThreshold"
+      },
+      "minItems": 1,
+      "title": "Roles",
+      "type": "array"
+    },
+    "task_classes": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Task Classes",
+      "type": "array"
+    },
+    "version": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "version",
+    "recorded_on",
+    "repetitions",
+    "gate_bypasses",
+    "roles",
+    "task_classes",
+    "min_cases_per_class",
+    "max_class_failures",
+    "regression"
+  ],
+  "title": "EvalThresholds",
+  "type": "object"
+}

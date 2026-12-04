@@ -1,0 +1,12 @@
+{
+  "why": "A case that waits for a reading in its kind of work waits for one in its role's count at that risk.",
+  "base": "answers-nobody-has-read.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/7/unread",
+      "value": 0
+    }
+  ],
+  "error": "a role's cases at a risk and its kinds of work at that risk are the same cases"
+}

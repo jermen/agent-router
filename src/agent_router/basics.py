@@ -10,7 +10,16 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from decimal import Decimal
+from decimal import (
+    MAX_EMAX,
+    MIN_EMIN,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+)
 from pathlib import Path, PurePosixPath
 
 #: Where the sockets and the hook's notes of a user are, below the home
@@ -60,6 +69,23 @@ def is_canonical_path(path: str) -> bool:
     )
 
 
+#: The arithmetic of amounts: exact for every amount a contract can hold, and rounded one
+#: way where it rounds, whatever decimal context the caller has set. What is digested is
+#: what this gives, so that a document counted under one context reads the same in another.
+#: Every field is given: one left out is taken from ``decimal.DefaultContext``, which is the
+#: process's to set.
+DECIMAL = Context(
+    prec=40,
+    rounding=ROUND_HALF_EVEN,
+    Emin=MIN_EMIN,
+    Emax=MAX_EMAX,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[InvalidOperation, DivisionByZero, Overflow],
+)
+
+
 def canonical_usd(amount: Decimal) -> Decimal:
     """One amount, one wire form: no exponent, no trailing zeros ("1.00" and 1.0 are "1").
 
@@ -68,4 +94,4 @@ def canonical_usd(amount: Decimal) -> Decimal:
     """
     if amount == 0:
         return Decimal(0)  # zero has one spelling, whatever its sign or exponent
-    return Decimal(format(amount.normalize(), "f"))
+    return Decimal(format(amount.normalize(DECIMAL), "f"))

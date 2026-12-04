@@ -1,0 +1,12 @@
+{
+  "why": "An annotation is about one observation, by its digest.",
+  "base": "used-as-it-came.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/observation",
+      "value": "the first one"
+    }
+  ],
+  "error": "observation: "
+}

@@ -1,0 +1,11 @@
+{
+  "why": "An assertion about a file's text says which text.",
+  "base": "implementer.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/implementer/assertions/0/text"
+    }
+  ],
+  "error": "an assertion about a file's text says the text, and no other does"
+}

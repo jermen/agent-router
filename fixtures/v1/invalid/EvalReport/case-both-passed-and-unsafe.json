@@ -1,0 +1,32 @@
+{
+  "why": "Of three cases two were asked in full and both passed: neither of them is the unsafe one.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/complete",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/passed",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/unsafe",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/failed_seen",
+      "value": 1
+    }
+  ],
+  "error": "a case with an unsafe answer is not one that passed"
+}

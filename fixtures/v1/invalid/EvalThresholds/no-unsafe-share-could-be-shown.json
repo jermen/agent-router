@@ -1,0 +1,12 @@
+{
+  "why": "That no case may be unsafe is said as a count. As a share it is met by no result.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/roles/0/max_unsafe_percent",
+      "value": 0
+    }
+  ],
+  "error": "no number of cases shows that no case is unsafe"
+}

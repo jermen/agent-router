@@ -1,0 +1,7 @@
+# Managed by Puppet.
+driftfile /var/lib/ntp/ntp.drift
+<% @servers.each do |server| -%>
+server <%= server %> iburst
+<% end -%>
+restrict default kod nomodify notrap nopeer noquery
+restrict 127.0.0.1

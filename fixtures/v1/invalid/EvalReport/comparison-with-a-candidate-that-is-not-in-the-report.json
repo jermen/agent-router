@@ -1,0 +1,12 @@
+{
+  "why": "The same of the candidate.",
+  "base": "candidate-against-baseline.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/comparisons/0/candidate",
+      "value": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "error": "a comparison is of a baseline and a candidate of its report"
+}

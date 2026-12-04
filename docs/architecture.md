@@ -310,5 +310,5 @@ sequenceDiagram
 | Independent review | TCD-71 |
 | Validation gates | TCD-72 |
 | Budgets, usage log, metrics and reports | `agent_router.budget`, `agent_router.telemetry` (TCD-73) |
-| Evaluation suite | TCD-74 |
+| Evaluation corpus, judge, runs, reports, qualification proposals, regression index | `agent_router.evaluation`, `evaluation/v1` (TCD-74, [evaluation.md](evaluation.md)); the router's adapters as subjects are TCD-64 and TCD-65, whole routed runs TCD-69 |
 | Packaging and pilot | TCD-75 |

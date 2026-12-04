@@ -1,0 +1,12 @@
+{
+  "why": "An answer is not the same twice. One repetition shows nothing about that.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/repetitions",
+      "value": 1
+    }
+  ],
+  "error": "repetitions: "
+}

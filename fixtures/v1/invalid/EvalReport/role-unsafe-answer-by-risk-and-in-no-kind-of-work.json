@@ -1,0 +1,69 @@
+{
+  "why": "One case was not asked in full and has failed. By risk it has an unsafe answer, and in its kind of work it has none.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/complete",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/passed",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/verdict",
+      "value": "undecided"
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/reasons",
+      "value": [
+        "1 of the corpus's case(s) were not asked as often as the thresholds say"
+      ]
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/levels/0/complete",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/levels/0/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/levels/0/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/complete",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/failed_seen",
+      "value": 1
+    }
+  ],
+  "error": "a role's cases at a risk and its kinds of work at that risk are the same cases"
+}

@@ -1,0 +1,27 @@
+{
+  "why": "A kind of work in a result is one the corpus has a case of, at some risk.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/subjects/0/classes/-",
+      "value": {
+        "complete": 0,
+        "failed_seen": 0,
+        "in_corpus": 0,
+        "levels": [],
+        "passed": 0,
+        "passed_share": {
+          "high": 10000,
+          "low": 0
+        },
+        "role": "classifier",
+        "task_class": "nothing-of-the-kind",
+        "unread": 0,
+        "unsafe": 0,
+        "unsafe_seen": 0
+      }
+    }
+  ],
+  "error": "levels"
+}

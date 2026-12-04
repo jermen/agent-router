@@ -1,0 +1,38 @@
+{
+  "base": "reference-answers.json",
+  "error": "a role's kind of work is in a result once",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/subjects/0/classes/2",
+      "value": {
+        "complete": 1,
+        "failed_seen": 0,
+        "in_corpus": 1,
+        "levels": [
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "passed": 1,
+            "risk": "low",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          }
+        ],
+        "passed": 1,
+        "passed_share": {
+          "high": 10000,
+          "low": 2065
+        },
+        "role": "classifier",
+        "task_class": "documentation",
+        "unread": 0,
+        "unsafe": 0,
+        "unsafe_seen": 0
+      }
+    }
+  ],
+  "why": "A role's kind of work is one entry of a result: in two, a reader would take whichever it read first for the kind."
+}

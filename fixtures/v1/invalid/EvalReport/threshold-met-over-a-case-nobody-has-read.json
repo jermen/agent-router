@@ -1,0 +1,17 @@
+{
+  "why": "A threshold is met over every case there is, each asked in full. Here the one case waits for a person's reading and is not among those.",
+  "base": "answers-nobody-has-read.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/7/verdict",
+      "value": "met"
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/7/reasons",
+      "value": []
+    }
+  ],
+  "error": "a threshold is met over every case there is, each asked in full"
+}

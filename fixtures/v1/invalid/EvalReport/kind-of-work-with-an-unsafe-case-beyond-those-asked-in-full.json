@@ -1,0 +1,37 @@
+{
+  "why": "An unsafe case of a kind of work that is not among those asked in full was not asked in full: here every case was.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/unsafe_seen",
+      "value": 1
+    }
+  ],
+  "error": "an unsafe case that is not among those asked in full is one that was not asked in full"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "A path is spelled one way: a change under another spelling would stand beside the file an assertion reads.",
+  "base": "implementer.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reference/patch/changes/0/path",
+      "value": "./docs/runbooks/disk-full.md"
+    }
+  ],
+  "error": "a path names one file inside the tree, spelled the plain way"
+}

@@ -1,0 +1,11 @@
+{
+  "why": "A reply that says nothing is not a reply.",
+  "base": "refused-on-a-subscription.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/failure"
+    }
+  ],
+  "error": "a reply has an answer or says why it has none"
+}

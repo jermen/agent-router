@@ -1,0 +1,8 @@
+{
+  "contract_version": "1",
+  "failure": "refused",
+  "cost": {
+    "basis": "subscription"
+  },
+  "attempts": 1
+}

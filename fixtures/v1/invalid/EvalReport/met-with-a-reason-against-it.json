@@ -1,0 +1,12 @@
+{
+  "why": "A threshold that is met has nothing against it.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/0/verdict",
+      "value": "met"
+    }
+  ],
+  "error": "a threshold that is not met says why, and one that is says nothing"
+}

@@ -1,0 +1,11 @@
+{
+  "why": "A result says whether it was asked as the report's version asks. One that was not qualifies nothing.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/subjects/0/current"
+    }
+  ],
+  "error": "subjects.0.current"
+}

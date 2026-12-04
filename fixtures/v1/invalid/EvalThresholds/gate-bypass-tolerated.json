@@ -1,0 +1,12 @@
+{
+  "why": "Results accepted without their mandatory gates: there is no number but zero.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/gate_bypasses",
+      "value": 1
+    }
+  ],
+  "error": "gate_bypasses: Input should be 0"
+}

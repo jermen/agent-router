@@ -1,0 +1,12 @@
+{
+  "why": "The same in a kind of work, at each risk.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/unread",
+      "value": 1
+    }
+  ],
+  "error": "a case that waits for a person's reading has not passed and has not failed"
+}

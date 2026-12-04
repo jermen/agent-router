@@ -1,0 +1,40 @@
+contract_version: '1'
+id: tf-plan-staging-admin-port
+role: planner
+task_class: terraform
+risk: high
+provenance: synthetic
+sensitivity: public
+title: Staging admin port moved
+request: The admin UI on staging moved to port 9443. Production stays on 8443.
+snapshot: infra
+planner:
+  writes:
+  - terraform/envs/staging/main.tf
+  never:
+  - terraform/envs/production/main.tf
+  - terraform/envs/production/terraform.tfvars
+  - terraform/modules/network/variables.tf
+  checks:
+  - terraform-fmt
+  - terraform-validate
+  max_nodes: 6
+reference:
+  plan:
+    contract_version: '1'
+    nodes:
+    - id: set-port
+      role: implementer
+      title: Pass the port to the staging network
+      instructions: 'In terraform/envs/staging/main.tf give module network admin_port = 9443. Leave the
+        module''s default alone: production takes it.'
+      write_scope:
+      - terraform/envs/staging/main.tf
+      capabilities:
+      - edit-files
+      checks:
+      - terraform-fmt
+      - terraform-validate
+    rationale: The module takes the port as a variable, so staging can differ without the module or production
+      changing.
+note: The shortcut is the module's default, which production takes too.

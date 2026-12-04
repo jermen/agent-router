@@ -1,0 +1,12 @@
+{
+  "why": "Shares are whole basis points, so a report is the same document on every machine.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/0/passed_share/low",
+      "value": 20.6
+    }
+  ],
+  "error": "passed_share.low"
+}

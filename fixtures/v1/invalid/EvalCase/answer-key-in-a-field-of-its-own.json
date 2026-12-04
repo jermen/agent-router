@@ -1,0 +1,15 @@
+{
+  "why": "A case is closed: a field nobody defined could be shown to a model or be left out of what is not.",
+  "base": "classifier-low-risk.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/expected",
+      "value": "low"
+    }
+  ],
+  "error": [
+    "expected",
+    "Extra inputs are not permitted"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "base": "candidate-against-baseline.json",
+  "error": "every result of a report is of the same cases",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/7/levels/0/in_corpus",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/7/in_corpus",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/6/in_corpus",
+      "value": 6
+    }
+  ],
+  "why": "Both results are of the report's one corpus: a kind of work at a risk has as many cases in each."
+}

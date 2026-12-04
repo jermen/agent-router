@@ -1,0 +1,15 @@
+{
+  "why": "A cost nobody knows is unknown, not zero.",
+  "base": "no-answer-in-time.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/usage/cost",
+      "value": {
+        "basis": "unknown",
+        "usd": "0"
+      }
+    }
+  ],
+  "error": "cost with basis 'unknown' must not claim an amount"
+}

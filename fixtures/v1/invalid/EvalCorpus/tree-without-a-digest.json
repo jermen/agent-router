@@ -1,0 +1,11 @@
+{
+  "why": "A result names its corpus by digest, and the digest covers every file.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/snapshots/0/digest"
+    }
+  ],
+  "error": "snapshots.0.digest"
+}

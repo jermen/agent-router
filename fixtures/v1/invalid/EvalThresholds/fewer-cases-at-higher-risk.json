@@ -1,0 +1,12 @@
+{
+  "why": "A role is shown on no fewer cases at a higher risk than at a lower one.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/roles/2/min_cases",
+      "value": 10
+    }
+  ],
+  "error": "a classifier is asked no less at high risk than at medium"
+}

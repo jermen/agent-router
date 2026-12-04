@@ -1,0 +1,12 @@
+{
+  "why": "An example is named once: a diagnostic says which one the rules judge otherwise.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/examples/1/id",
+      "value": "the-page-is-seen-and-called-right"
+    }
+  ],
+  "error": "example ids are unique"
+}

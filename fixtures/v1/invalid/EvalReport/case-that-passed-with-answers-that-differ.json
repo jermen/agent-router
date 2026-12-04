@@ -1,0 +1,12 @@
+{
+  "why": "A case whose repetitions end differently has one that did not pass.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/0/unstable",
+      "value": 1
+    }
+  ],
+  "error": "a case whose answers end differently is not one that passed"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "A path names one file inside the tree.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviewer/defects/0/file",
+      "value": "../../etc/passwd"
+    }
+  ],
+  "error": "a path names one file inside the tree"
+}

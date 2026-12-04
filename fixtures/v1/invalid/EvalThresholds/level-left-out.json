@@ -1,0 +1,11 @@
+{
+  "why": "Up to a risk is every risk below it too: a role's thresholds leave no level out below the highest.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/roles/4"
+    }
+  ],
+  "error": "a planner's thresholds begin at low risk and leave no level out"
+}

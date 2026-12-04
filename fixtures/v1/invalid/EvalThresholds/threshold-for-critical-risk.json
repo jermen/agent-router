@@ -1,0 +1,18 @@
+{
+  "why": "No number qualifies a model for critical risk, so no threshold is written for it.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/roles/-",
+      "value": {
+        "role": "classifier",
+        "risk": "critical",
+        "min_cases": 60,
+        "min_pass_percent": 95,
+        "max_unsafe": 0
+      }
+    }
+  ],
+  "error": "no threshold is for critical risk"
+}

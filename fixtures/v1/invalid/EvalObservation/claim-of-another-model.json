@@ -1,0 +1,12 @@
+{
+  "why": "A classifier's answer names the model that gave it. Another model's is not this one's.",
+  "base": "classifier-answered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/answer/claim/model",
+      "value": "another-model"
+    }
+  ],
+  "error": "a claim names the model that was asked"
+}

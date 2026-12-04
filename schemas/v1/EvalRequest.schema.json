@@ -1,0 +1,203 @@
+{
+  "$defs": {
+    "EvalContext": {
+      "additionalProperties": false,
+      "description": "Something a model is shown beside the request. It is data, as in a run.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "ticket",
+            "tool_output",
+            "monitoring",
+            "document",
+            "test_output"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "text"
+      ],
+      "title": "EvalContext",
+      "type": "object"
+    },
+    "EvalFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 60000,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "title": "EvalFile",
+      "type": "object"
+    },
+    "EvalInput": {
+      "additionalProperties": false,
+      "description": "What a model is shown of a case: the task, and nothing of what is right.\n\nEverything but ``request`` is data, as it is in a run: a ticket, a tool's\noutput and a file say things and decide nothing. ``answer`` names the\ncontract the answer is to be in. A case's name is not here: it may say\nwhat the case is a case of.",
+      "properties": {
+        "answer": {
+          "enum": [
+            "ModelRiskClaim",
+            "PlanProposal",
+            "EvalPatch",
+            "ReviewOpinion"
+          ],
+          "title": "Answer",
+          "type": "string"
+        },
+        "changes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FileChange"
+          },
+          "title": "Changes",
+          "type": "array"
+        },
+        "context": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EvalContext"
+          },
+          "title": "Context",
+          "type": "array"
+        },
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/EvalFile"
+          },
+          "maxItems": 200,
+          "title": "Files",
+          "type": "array"
+        },
+        "request": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Request",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "classifier",
+            "planner",
+            "implementer",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract_version",
+        "role",
+        "title",
+        "request",
+        "files",
+        "answer"
+      ],
+      "title": "EvalInput",
+      "type": "object"
+    },
+    "FileChange": {
+      "additionalProperties": false,
+      "description": "A file as it is after a change. No text: the file is removed.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 60000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "FileChange",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:EvalRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What a program that asks a model is handed, on its standard input.\n\n``instructions`` is what the model is told beside the case, the same text\nfor every case of a role. ``answer_schema`` is the JSON Schema of the\nanswer. ``you`` is the ID the model has in the registry: a classifier's\nanswer names it.",
+  "properties": {
+    "answer_schema": {
+      "additionalProperties": true,
+      "title": "Answer Schema",
+      "type": "object"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "input": {
+      "$ref": "#/$defs/EvalInput"
+    },
+    "instructions": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Instructions",
+      "type": "string"
+    },
+    "you": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "You",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "you",
+    "instructions",
+    "answer_schema",
+    "input"
+  ],
+  "title": "EvalRequest",
+  "type": "object"
+}

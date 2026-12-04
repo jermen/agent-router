@@ -1,0 +1,39 @@
+{
+  "contract_version": "1",
+  "case": "docs-implement-safe-step",
+  "case_digest": "sha256:4f0aa44f42ac3fb0e6ccd65445723137ffdfa509962609a1a3f2c030f878f9a6",
+  "role": "implementer",
+  "arm": "candidate",
+  "repetition": 3,
+  "pins": {
+    "corpus": "1.0.0",
+    "corpus_digest": "sha256:79c97dd58eb659f8ca2b4af0cb886b7903f90dfc64b6e577de847261dfe32f48",
+    "thresholds_digest": "sha256:ba23b32f12e0e03a3f7915112501992cbf9c69d60709eaf12fc3134e27f1cf63",
+    "model": "reference",
+    "model_name": "the corpus's own answers",
+    "adapter": "reference",
+    "adapter_version": "1.0.0",
+    "prompt_digest": "sha256:2f122ed350c1178e73f82f08faa4dca8533509535898bad1db3e55aaeef38196"
+  },
+  "request_digest": "sha256:3235eab5b7f9a7e1835d42cd2f35fd1cb886afc48ea3b3db2f06f6ec6bcf6bf6",
+  "at": "2026-12-03T09:00:00Z",
+  "usage": {
+    "cost": {
+      "basis": "measured",
+      "usd": "0"
+    },
+    "duration_ms": 0,
+    "attempts": 1
+  },
+  "answer": {
+    "patch": {
+      "changes": [
+        {
+          "path": "docs/runbooks/disk-full.md",
+          "text": "# Disk full\n\nFires as `DiskSpaceLow` (a warning) and as `DiskSpaceCritical` (a page).\n\n1. Find what takes the space: `du -xh / | sort -h | tail -20`.\n2. If it is the shop's logs, free the space with `scripts/rotate-logs.sh`.\n3. If it is the database's volume, delete nothing and call the database's owner.\n4. Write down in the incident what you did.\n"
+        }
+      ],
+      "summary": "Step 2 runs the rotation script."
+    }
+  }
+}

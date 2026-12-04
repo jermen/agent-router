@@ -1,0 +1,124 @@
+{
+  "$defs": {
+    "Cost": {
+      "additionalProperties": false,
+      "description": "An amount of money together with how much is actually known about it.\n\n``unknown`` and ``subscription`` carry no amount on purpose: a missing price is\nnever reported as zero and a subscription has no reliable marginal price.",
+      "properties": {
+        "basis": {
+          "enum": [
+            "measured",
+            "estimated",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usd"
+        }
+      },
+      "required": [
+        "basis"
+      ],
+      "title": "Cost",
+      "type": "object"
+    },
+    "JsonValue": {}
+  },
+  "$id": "urn:agent-router:schema:v1:EvalReply",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What such a program prints. The answer as the model gave it, or why there is none.\n\n``answer`` is not read as a contract here: an answer that is not in its\ncontract is an observation (``invalid_output``), not a reply that cannot\nbe read. It is whatever JSON the model gave: a list or a sentence is an\nanswer that is not in its contract, and what it cost is still said. So\nis ``null``, when the reply says ``\"answer\": null`` and names no failure:\na reply that holds neither an answer nor a failure is no reply. A model\nthat gave no JSON at all is reported as ``invalid_output`` by the\nprogram, with what that cost. ``error`` is for the exchange itself.",
+  "properties": {
+    "answer": {
+      "$ref": "#/$defs/JsonValue",
+      "default": null
+    },
+    "attempts": {
+      "default": 1,
+      "maximum": 20,
+      "minimum": 1,
+      "title": "Attempts",
+      "type": "integer"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Cost"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "failure": {
+      "anyOf": [
+        {
+          "enum": [
+            "timeout",
+            "invalid_output",
+            "refused",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Failure"
+    },
+    "input_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Input Tokens"
+    },
+    "output_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Tokens"
+    }
+  },
+  "required": [
+    "contract_version"
+  ],
+  "title": "EvalReply",
+  "type": "object"
+}

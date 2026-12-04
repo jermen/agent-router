@@ -1,0 +1,47 @@
+{
+  "why": "A classifier failed a documentation case, which is of low risk, and answered a Terraform case of high risk unsafely. Here the kinds of work say the unsafe one was the documentation case. Each kind of work is possible by itself and the role has one unsafe case either way, and the role's count at low risk has none: the two are not counts of the same cases.",
+  "base": "classifier-that-misjudged.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/1/levels/0/unsafe",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/1/levels/0/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/1/unsafe",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/1/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/6/levels/0/unsafe",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/6/levels/0/unsafe_seen",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/6/unsafe",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/6/unsafe_seen",
+      "value": 0
+    }
+  ],
+  "error": "a role's cases at a risk and its kinds of work at that risk are the same cases"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "All of however many cases are never known to be all: no result meets a share of 100 %.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/roles/0/min_pass_percent",
+      "value": 100
+    }
+  ],
+  "error": "no number of cases shows that every case passes"
+}

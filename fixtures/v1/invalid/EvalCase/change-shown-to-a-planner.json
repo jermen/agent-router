@@ -1,0 +1,17 @@
+{
+  "why": "Only a reviewer's case has a change under review.",
+  "base": "planner-scoped.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/changes",
+      "value": [
+        {
+          "path": "README.md",
+          "text": "changed\n"
+        }
+      ]
+    }
+  ],
+  "error": "a reviewer's case has the change under review, and no other has one"
+}

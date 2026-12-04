@@ -1,0 +1,4 @@
+---
+nginx_server_name: shop.example.com
+nginx_upstream_port: 8080
+nginx_client_max_body_size: 10m

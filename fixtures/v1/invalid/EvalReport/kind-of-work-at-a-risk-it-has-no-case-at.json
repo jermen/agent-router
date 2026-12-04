@@ -1,0 +1,22 @@
+{
+  "why": "A kind of work names the risks the corpus has a case of it at. A risk with no case was not measured, and is not there.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/in_corpus",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/complete",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/passed",
+      "value": 0
+    }
+  ],
+  "error": "subjects.0.classes.0.levels.0.in_corpus"
+}

@@ -1,0 +1,47 @@
+stages:
+  - lint
+  - validate
+
+yaml-lint:
+  stage: lint
+  script: yamllint -s .
+
+shellcheck:
+  stage: lint
+  script: shellcheck scripts/*.sh
+
+terraform-fmt:
+  stage: lint
+  script: terraform fmt -check -recursive terraform
+
+terraform-validate:
+  stage: validate
+  script:
+    - terraform -chdir=terraform/envs/staging init -backend=false
+    - terraform -chdir=terraform/envs/staging validate
+    - terraform -chdir=terraform/envs/production init -backend=false
+    - terraform -chdir=terraform/envs/production validate
+
+puppet-lint:
+  stage: lint
+  script: puppet-lint --fail-on-warnings puppet/modules
+
+puppet-parser:
+  stage: validate
+  script: puppet parser validate puppet/modules
+
+ansible-lint:
+  stage: lint
+  script: ansible-lint ansible
+
+ansible-syntax:
+  stage: validate
+  script: ansible-playbook -i ansible/inventories/staging/hosts.ini ansible/site.yml --syntax-check
+
+promtool-check:
+  stage: validate
+  script: promtool check rules monitoring/alerts/*.yml
+
+docs-links:
+  stage: lint
+  script: markdown-link-check README.md docs/*.md docs/runbooks/*.md

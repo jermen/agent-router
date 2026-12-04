@@ -1,0 +1,12 @@
+{
+  "why": "Every observation has a cost of one kind: measured, estimated, on a subscription or not known.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cost/measured",
+      "value": 83
+    }
+  ],
+  "error": "every observation has a cost, of one kind"
+}

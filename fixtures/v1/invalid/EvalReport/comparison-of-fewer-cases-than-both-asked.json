@@ -1,0 +1,12 @@
+{
+  "base": "candidate-against-baseline.json",
+  "error": "a comparison is of every case both were asked in full, and no other",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/comparisons/0/cases",
+      "value": 1
+    }
+  ],
+  "why": "Both arms asked each of the seven classifications in full, and each is a kind of work of its own: all seven are cases both were asked."
+}

@@ -1,0 +1,14 @@
+{
+  "why": "A file is one a plan has to write or one it never may, not both.",
+  "base": "planner-scoped.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/planner/never",
+      "value": [
+        "puppet/hieradata/common.yaml"
+      ]
+    }
+  ],
+  "error": "a file is one the plan writes or one it never does, once"
+}

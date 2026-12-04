@@ -1,0 +1,12 @@
+{
+  "why": "A case asked in full that did not pass has an answer that did not pass.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/passed",
+      "value": 0
+    }
+  ],
+  "error": "a case that was not passed is one that failed"
+}

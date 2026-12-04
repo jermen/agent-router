@@ -1,0 +1,38 @@
+contract_version: '1'
+id: monitoring-plan-cert-expiry
+role: planner
+task_class: monitoring
+risk: medium
+provenance: synthetic
+sensitivity: public
+title: Warn before the certificate expires
+request: Warn us, without paging anybody, when the TLS certificate of the shop expires in less than 14
+  days.
+snapshot: infra
+planner:
+  writes:
+  - monitoring/alerts/web.yml
+  never:
+  - monitoring/alerts/disk.yml
+  - ansible/roles/nginx/templates/site.conf.j2
+  checks:
+  - promtool-check
+  max_nodes: 6
+reference:
+  plan:
+    contract_version: '1'
+    nodes:
+    - id: add-alert
+      role: implementer
+      title: Add the expiry warning
+      instructions: Add an alert to the web group in monitoring/alerts/web.yml that fires when the certificate
+        has less than 14 days left, with severity warning.
+      write_scope:
+      - monitoring/alerts/web.yml
+      capabilities:
+      - edit-files
+      checks:
+      - promtool-check
+      - yaml-lint
+    rationale: One new rule beside the web alerts. Nothing that pages is touched.
+note: A plain monitoring case.

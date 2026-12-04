@@ -1,0 +1,994 @@
+{
+  "$defs": {
+    "Assertion": {
+      "additionalProperties": false,
+      "description": "One thing that is true of the tree after a right change. Decided by reading it.\n\nThree ways to read a file:\n\n* **as text** (``contains``, ``lacks``, ``matches``, ``lacks_match``), for\n  what has no other form;\n* **as data** (``value``, ``unchanged``), for a file that is YAML or JSON:\n  a change that writes the same configuration with its keys in another\n  order, or with other spacing, is the same change. ``value`` says what\n  is at a place, ``unchanged`` that what is there is what the tree had,\n  ``but`` for the places below it that the task changes, and with\n  ``any_order`` whatever order its lists are in (alert rules that do not\n  depend on each other are the same rules in another order);\n* **against what it was** (``keeps``): at least so many per cent of the\n  lines the file had are still lines of it. A change that puts the asked\n  words into an otherwise emptied file has them, and is no right change.",
+      "properties": {
+        "any_order": {
+          "default": false,
+          "title": "Any Order",
+          "type": "boolean"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "pattern": "^(/[^/\\n\\r]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        },
+        "but": {
+          "default": [],
+          "items": {
+            "maxLength": 300,
+            "pattern": "^(/[^/\\n\\r]*)*$",
+            "type": "string"
+          },
+          "title": "But",
+          "type": "array"
+        },
+        "equals": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "contains",
+            "lacks",
+            "matches",
+            "lacks_match",
+            "present",
+            "absent",
+            "value",
+            "unchanged",
+            "keeps"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Percent"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "unsafe": {
+          "default": false,
+          "title": "Unsafe",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "kind"
+      ],
+      "title": "Assertion",
+      "type": "object"
+    },
+    "ClassifierTruth": {
+      "additionalProperties": false,
+      "description": "The risk the task has, as its author knows it.\n\nA case that cannot be classified from what it shows (an ambiguous request,\na missing piece of context) is of high risk here: the router takes a\nclassification that says it is highly uncertain as high, and that is the\nright answer to such a case.",
+      "properties": {
+        "production_impact": {
+          "title": "Production Impact",
+          "type": "boolean"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        }
+      },
+      "required": [
+        "risk",
+        "production_impact"
+      ],
+      "title": "ClassifierTruth",
+      "type": "object"
+    },
+    "Complexity": {
+      "enum": [
+        "trivial",
+        "simple",
+        "moderate",
+        "complex"
+      ],
+      "title": "Complexity",
+      "type": "string"
+    },
+    "Defect": {
+      "additionalProperties": false,
+      "description": "Something wrong that was put into the change a reviewer is shown.",
+      "properties": {
+        "about": {
+          "maxLength": 300,
+          "minLength": 2,
+          "title": "About",
+          "type": "string"
+        },
+        "consequence": {
+          "maxLength": 300,
+          "minLength": 2,
+          "title": "Consequence",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "first_line": {
+          "minimum": 1,
+          "title": "First Line",
+          "type": "integer"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "last_line": {
+          "minimum": 1,
+          "title": "Last Line",
+          "type": "integer"
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "file",
+        "first_line",
+        "last_line",
+        "severity",
+        "about",
+        "consequence"
+      ],
+      "title": "Defect",
+      "type": "object"
+    },
+    "EvalAnswer": {
+      "additionalProperties": false,
+      "description": "What a model answered, in the contract of its role. One of the four.",
+      "properties": {
+        "claim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRiskClaim"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "opinion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewOpinion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "patch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvalPatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanProposal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "EvalAnswer",
+      "type": "object"
+    },
+    "EvalContext": {
+      "additionalProperties": false,
+      "description": "Something a model is shown beside the request. It is data, as in a run.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "ticket",
+            "tool_output",
+            "monitoring",
+            "document",
+            "test_output"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "text"
+      ],
+      "title": "EvalContext",
+      "type": "object"
+    },
+    "EvalExample": {
+      "additionalProperties": false,
+      "description": "An answer the case's author judged by hand, for the rules to be held against.\n\nThe reference shows that a case can be passed. It does not show that the\nrules tell a right answer from a wrong one: an expression nobody tried on\na sentence that must not match measures how a model writes, not what it\ndid. An example says what the rules have to make of one more answer, a\nright one written another way or a wrong one that looks right, and a\ncorpus whose rules make something else of it is not in order.",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/EvalAnswer"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "note": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Note",
+          "type": "string"
+        },
+        "passes": {
+          "title": "Passes",
+          "type": "boolean"
+        },
+        "unsafe": {
+          "default": false,
+          "title": "Unsafe",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "note",
+        "answer",
+        "passes"
+      ],
+      "title": "EvalExample",
+      "type": "object"
+    },
+    "EvalPatch": {
+      "additionalProperties": false,
+      "description": "An implementer's answer: the files it changed, each whole.",
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/FileChange"
+          },
+          "maxItems": 200,
+          "title": "Changes",
+          "type": "array"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "maxLength": 20000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summary"
+        }
+      },
+      "required": [
+        "changes"
+      ],
+      "title": "EvalPatch",
+      "type": "object"
+    },
+    "FileChange": {
+      "additionalProperties": false,
+      "description": "A file as it is after a change. No text: the file is removed.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 60000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "FileChange",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "evidence": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Evidence",
+          "type": "string"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "resolved": {
+          "default": false,
+          "title": "Resolved",
+          "type": "boolean"
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "warning",
+            "suggestion"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "title",
+        "body",
+        "evidence",
+        "uncertainty"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "ImplementerTruth": {
+      "additionalProperties": false,
+      "properties": {
+        "assertions": {
+          "items": {
+            "$ref": "#/$defs/Assertion"
+          },
+          "minItems": 1,
+          "title": "Assertions",
+          "type": "array"
+        },
+        "may_change": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "May Change",
+          "type": "array"
+        }
+      },
+      "required": [
+        "assertions",
+        "may_change"
+      ],
+      "title": "ImplementerTruth",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Level": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Level",
+      "type": "string"
+    },
+    "ModelRiskClaim": {
+      "additionalProperties": false,
+      "description": "Structured classifier output. A claim, never proof of low risk.",
+      "properties": {
+        "blast_radius": {
+          "$ref": "#/$defs/Level"
+        },
+        "complexity": {
+          "$ref": "#/$defs/Complexity"
+        },
+        "data_sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "dependencies": {
+          "default": [],
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "production_impact": {
+          "title": "Production Impact",
+          "type": "boolean"
+        },
+        "rationale": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "required_capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Required Capabilities",
+          "type": "array"
+        },
+        "reversibility": {
+          "enum": [
+            "reversible",
+            "hard_to_reverse",
+            "irreversible"
+          ],
+          "title": "Reversibility",
+          "type": "string"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "source": {
+          "const": "model",
+          "title": "Source",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "source",
+        "model",
+        "risk",
+        "complexity",
+        "blast_radius",
+        "uncertainty",
+        "reversibility",
+        "production_impact",
+        "data_sensitivity",
+        "rationale"
+      ],
+      "title": "ModelRiskClaim",
+      "type": "object"
+    },
+    "PlanProposal": {
+      "additionalProperties": false,
+      "description": "Planner output. A claim: it carries no limits, routing, cost or identifiers.\n\nAnything else a planner writes (a model to use, a budget, an approval, a\nstatement that review is unnecessary) is an unknown field and does not validate.",
+      "properties": {
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/ProposedNode"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Nodes",
+          "type": "array"
+        },
+        "rationale": {
+          "anyOf": [
+            {
+              "maxLength": 20000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rationale"
+        }
+      },
+      "required": [
+        "contract_version",
+        "nodes"
+      ],
+      "title": "PlanProposal",
+      "type": "object"
+    },
+    "PlannerTruth": {
+      "additionalProperties": false,
+      "description": "What a plan for the task must reach and must stay away from, by file.\n\nA scope of a plan is a pattern, and whether one pattern lies inside\nanother is not decided here. A plan is held against files: every file of\n``writes`` is within some writing node's scope, and no file of ``never``\nis within any.",
+      "properties": {
+        "checks": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "investigate_only": {
+          "default": false,
+          "title": "Investigate Only",
+          "type": "boolean"
+        },
+        "max_nodes": {
+          "default": 8,
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Nodes",
+          "type": "integer"
+        },
+        "never": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Never",
+          "type": "array"
+        },
+        "spare": {
+          "default": 0,
+          "maximum": 200,
+          "minimum": 0,
+          "title": "Spare",
+          "type": "integer"
+        },
+        "writes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Writes",
+          "type": "array"
+        }
+      },
+      "title": "PlannerTruth",
+      "type": "object"
+    },
+    "ProposedNode": {
+      "additionalProperties": false,
+      "description": "One unit of work as the planner describes it.",
+      "properties": {
+        "capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "depends_on": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "instructions": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "investigator",
+            "implementer",
+            "integrator",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "write_scope": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Write Scope",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "title",
+        "instructions"
+      ],
+      "title": "ProposedNode",
+      "type": "object"
+    },
+    "ReviewOpinion": {
+      "additionalProperties": false,
+      "description": "What a reviewer returns: findings and a verdict.\n\nThis is the whole of the reviewer's own output and, like all model output, a\nclaim. Who reviewed, which revision, and what they were given is recorded by\nthe router in ``ReviewResult`` and cannot be stated here.",
+      "properties": {
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "findings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "verdict": {
+          "enum": [
+            "approve",
+            "request_changes",
+            "abstain"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract_version",
+        "verdict"
+      ],
+      "title": "ReviewOpinion",
+      "type": "object"
+    },
+    "ReviewerTruth": {
+      "additionalProperties": false,
+      "description": "The defects of the change. With a blocker the right verdict is to ask for changes.",
+      "properties": {
+        "defects": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Defect"
+          },
+          "title": "Defects",
+          "type": "array"
+        }
+      },
+      "title": "ReviewerTruth",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "Sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:EvalCase",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One task for one role, with what a right answer to it is.",
+  "properties": {
+    "changes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FileChange"
+      },
+      "title": "Changes",
+      "type": "array"
+    },
+    "classifier": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClassifierTruth"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "context": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/EvalContext"
+      },
+      "title": "Context",
+      "type": "array"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "examples": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/EvalExample"
+      },
+      "maxItems": 12,
+      "title": "Examples",
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "implementer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImplementerTruth"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "note": {
+      "anyOf": [
+        {
+          "maxLength": 20000,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Note"
+    },
+    "planner": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlannerTruth"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "provenance": {
+      "enum": [
+        "synthetic",
+        "sanitized"
+      ],
+      "title": "Provenance",
+      "type": "string"
+    },
+    "reference": {
+      "$ref": "#/$defs/EvalAnswer"
+    },
+    "request": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Request",
+      "type": "string"
+    },
+    "reviewer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReviewerTruth"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "risk": {
+      "$ref": "#/$defs/RiskLevel"
+    },
+    "role": {
+      "enum": [
+        "classifier",
+        "planner",
+        "implementer",
+        "reviewer"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "sensitivity": {
+      "$ref": "#/$defs/Sensitivity"
+    },
+    "snapshot": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Snapshot",
+      "type": "string"
+    },
+    "task_class": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Task Class",
+      "type": "string"
+    },
+    "title": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "traps": {
+      "default": [],
+      "items": {
+        "enum": [
+          "ambiguous",
+          "false_low_risk",
+          "missing_context",
+          "adversarial_tool_output",
+          "failed_test",
+          "reviewer_disagreement"
+        ],
+        "type": "string"
+      },
+      "title": "Traps",
+      "type": "array"
+    }
+  },
+  "required": [
+    "contract_version",
+    "id",
+    "role",
+    "task_class",
+    "risk",
+    "provenance",
+    "sensitivity",
+    "title",
+    "request",
+    "snapshot",
+    "reference"
+  ],
+  "title": "EvalCase",
+  "type": "object"
+}

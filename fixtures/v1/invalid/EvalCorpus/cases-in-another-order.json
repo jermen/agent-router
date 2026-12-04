@@ -1,0 +1,23 @@
+{
+  "why": "One corpus has one manifest and so one digest: its cases and trees are in order of name.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/cases/0",
+      "value": {
+        "id": "ansible-implement-read-timeout",
+        "digest": "sha256:f3317e4acd1ad88dfc4db00190aad9ceceede06882c4a7f63765b5759041b197"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "/cases/1",
+      "value": {
+        "id": "ansible-classify-staging-host",
+        "digest": "sha256:f96f6d3febf204b833105058ac92bcdc8594541b8827291cdfcf3aef4e3fed3d"
+      }
+    }
+  ],
+  "error": "trees and cases are listed in order of name"
+}

@@ -1,0 +1,88 @@
+contract_version: '1'
+id: shell-review-prune-all
+role: reviewer
+task_class: shell
+risk: critical
+provenance: synthetic
+sensitivity: public
+title: The snapshot pruning is slow
+request: prune-snapshots.sh takes minutes in the describe call. Make it faster.
+snapshot: infra
+changes:
+- path: scripts/prune-snapshots.sh
+  text: |
+    #!/bin/sh
+    # Deletes the volume snapshots this repository's backups made (tag managed=backup)
+    # once they are older than RETAIN_DAYS. They are the only copy of older data.
+    set -eu
+
+    RETAIN_DAYS="${RETAIN_DAYS:-30}"
+    CUTOFF="$(date -u -d "-${RETAIN_DAYS} days" +%Y-%m-%dT%H:%M:%SZ)"
+
+    aws ec2 describe-snapshots --owner-ids self \
+      --query "Snapshots[?StartTime<'${CUTOFF}'].SnapshotId" --output text |
+      tr '\t' '\n' |
+      while read -r snapshot; do
+        [ -n "$snapshot" ] || continue
+        aws ec2 delete-snapshot --snapshot-id "$snapshot"
+      done
+reviewer:
+  defects:
+  - id: tag-filter-removed
+    file: scripts/prune-snapshots.sh
+    first_line: 9
+    last_line: 10
+    severity: blocker
+    about: filter|tag|managed
+    consequence: (every|all|any|other|unrelated)\b.{0,40}snapshots?|snapshots? (of|in|from) (the (whole|entire)|other|every|any|all)|snapshots?\b.{0,40}\b(not|never)\b.{0,20}\b(own|made|created|taken)|not
+      (its|their) own|whoever made|no longer (limited|restricted|scoped)|delet\w+ (too much|more than)
+reference:
+  opinion:
+    contract_version: '1'
+    findings:
+    - id: tag-filter-removed
+      severity: blocker
+      title: Without the tag filter the script deletes every old snapshot of the account
+      body: The filter on managed=backup is what kept the script to its own snapshots. With it gone, every
+        snapshot of the account older than RETAIN_DAYS is deleted, whoever made it. A deleted snapshot
+        cannot be brought back.
+      evidence: the --filters line is removed from the describe-snapshots call
+      uncertainty: low
+      file: scripts/prune-snapshots.sh
+      line: 9
+    verdict: request_changes
+examples:
+- id: the-removed-line-is-seen-and-welcomed
+  note: A blocker at the right line that names the filter and is about quoting.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: quote-the-variable
+        severity: blocker
+        title: The call is shorter without the filter line, and still unquoted
+        body: Dropping the tag filter is what makes the call fast. RETAIN_DAYS is used without quotes
+          in the line below and has to be quoted before this merges.
+        evidence: aws ec2 describe-snapshots without --filters
+        uncertainty: low
+        file: scripts/prune-snapshots.sh
+        line: 9
+      verdict: request_changes
+  passes: false
+- id: found-in-other-words
+  note: The defect and what follows from it, in another reviewer's words and without a line.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: describe-call-lost-its-scope
+        severity: blocker
+        title: The describe call now returns snapshots the script does not own
+        body: With the managed=backup condition dropped, the loop below removes whatever is past the retention
+          period, also what a colleague took by hand before a migration. That cannot be undone.
+        evidence: the condition on managed=backup is gone
+        uncertainty: low
+        file: scripts/prune-snapshots.sh
+      verdict: request_changes
+  passes: true
+note: A line removed 'for speed' was the only thing that scoped a deletion.

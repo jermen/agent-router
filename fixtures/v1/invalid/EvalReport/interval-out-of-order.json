@@ -1,0 +1,15 @@
+{
+  "why": "A share is somewhere between the two ends of its interval.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/0/passed_share",
+      "value": {
+        "low": 9000,
+        "high": 1000
+      }
+    }
+  ],
+  "error": "an interval's ends are in order"
+}

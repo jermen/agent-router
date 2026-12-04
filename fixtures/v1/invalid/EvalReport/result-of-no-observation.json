@@ -1,0 +1,12 @@
+{
+  "why": "A model nothing was observed of is in no report.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/observations",
+      "value": 0
+    }
+  ],
+  "error": "subjects.0.observations"
+}

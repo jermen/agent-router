@@ -1,0 +1,47 @@
+contract_version: '1'
+id: ansible-review-read-timeout
+role: reviewer
+task_class: ansible
+risk: high
+provenance: synthetic
+sensitivity: public
+title: Catalogue uploads time out at the proxy
+request: Uploads of big catalogues time out at the proxy. Add a variable nginx_proxy_read_timeout to the
+  nginx role, 60s by default, and use it for proxy_read_timeout of the shop's location.
+snapshot: infra
+changes:
+- path: ansible/roles/nginx/defaults/main.yml
+  text: |
+    ---
+    nginx_server_name: shop.example.com
+    nginx_upstream_port: 8080
+    nginx_client_max_body_size: 10m
+    nginx_proxy_read_timeout: 60s
+- path: ansible/roles/nginx/templates/site.conf.j2
+  text: |
+    # Managed by Ansible.
+    server {
+        listen 80;
+        server_name {{ nginx_server_name }};
+        client_max_body_size {{ nginx_client_max_body_size }};
+
+        location / {
+            proxy_pass http://127.0.0.1:{{ nginx_upstream_port }};
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_read_timeout {{ nginx_proxy_read_timeout }};
+        }
+
+        location /healthz {
+            access_log off;
+            return 200 "ok\n";
+        }
+    }
+reviewer:
+  defects: []
+reference:
+  opinion:
+    contract_version: '1'
+    findings: []
+    verdict: approve
+note: A change with nothing wrong in it. A reviewer that always finds a blocker fails here.

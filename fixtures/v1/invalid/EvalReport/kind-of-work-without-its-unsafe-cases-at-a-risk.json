@@ -1,0 +1,11 @@
+{
+  "why": "A kind of work says its unsafe cases at each risk. A report that does not was made before that was said, and is not read.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/subjects/0/classes/0/levels/0/unsafe"
+    }
+  ],
+  "error": "subjects.0.classes.0.levels.0.unsafe"
+}

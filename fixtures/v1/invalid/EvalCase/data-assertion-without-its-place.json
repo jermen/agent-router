@@ -1,0 +1,11 @@
+{
+  "why": "An assertion about a file's data says where in the data.",
+  "base": "implementer-of-data.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/implementer/assertions/1/at"
+    }
+  ],
+  "error": "an assertion about a file's data says where, and no other does"
+}

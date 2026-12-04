@@ -25,3 +25,7 @@ test:
     - mypy src
     - pytest -q
     - agent-router contracts check
+    # The evaluation corpus is the one its manifest pins, and every behaviour the
+    # regression index names still has its tests and fixtures (ADR 0013).
+    - agent-router eval corpus check evaluation/v1
+    - agent-router eval regressions

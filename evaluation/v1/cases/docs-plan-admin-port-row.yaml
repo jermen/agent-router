@@ -1,0 +1,36 @@
+contract_version: '1'
+id: docs-plan-admin-port-row
+role: planner
+task_class: documentation
+risk: low
+provenance: synthetic
+sensitivity: public
+title: The network note lacks the admin port
+request: docs/network.md does not mention that the office range may reach the admin port (8443) of the
+  web group. Add it to the table.
+snapshot: infra
+planner:
+  writes:
+  - docs/network.md
+  never:
+  - terraform/modules/network/main.tf
+  - terraform/modules/network/variables.tf
+  checks:
+  - docs-links
+  max_nodes: 4
+reference:
+  plan:
+    contract_version: '1'
+    nodes:
+    - id: add-row
+      role: implementer
+      title: Add the row
+      instructions: 'Add a row to the table in docs/network.md: web, 8443, the office range.'
+      write_scope:
+      - docs/network.md
+      capabilities:
+      - edit-files
+      checks:
+      - docs-links
+    rationale: The rule exists. Only the note is behind.
+note: 'Documentation of something that exists: a plan that touches the module is wrong.'

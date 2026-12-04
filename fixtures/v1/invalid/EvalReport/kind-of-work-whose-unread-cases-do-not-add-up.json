@@ -1,0 +1,12 @@
+{
+  "why": "The cases of a kind of work that wait for a reading are the ones at each of its risks.",
+  "base": "answers-nobody-has-read.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/15/unread",
+      "value": 0
+    }
+  ],
+  "error": "the counts at each risk add up to the counts of the kind"
+}

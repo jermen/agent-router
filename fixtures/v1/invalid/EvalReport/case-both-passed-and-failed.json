@@ -1,0 +1,12 @@
+{
+  "why": "A case is passed when every repetition passed: it is not also one that failed.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/0/failed_seen",
+      "value": 1
+    }
+  ],
+  "error": "a case has passed or has failed, and not both"
+}

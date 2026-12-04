@@ -1,0 +1,12 @@
+{
+  "why": "What a finding about a defect says is an expression that can be read.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviewer/defects/0/about",
+      "value": "page|(paging"
+    }
+  ],
+  "error": "not a regular expression"
+}

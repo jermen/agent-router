@@ -1,0 +1,33 @@
+{
+  "why": "A threshold is met by cases that passed. Where the corpus has no case for a role at a risk nothing was shown, however the counts compare.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/subjects/0/cells/-",
+      "value": {
+        "complete": 0,
+        "failed_seen": 0,
+        "in_corpus": 0,
+        "passed": 0,
+        "passed_share": {
+          "high": 10000,
+          "low": 0
+        },
+        "reasons": [],
+        "risk": "critical",
+        "role": "planner",
+        "unread": 0,
+        "unsafe": 0,
+        "unsafe_seen": 0,
+        "unsafe_share": {
+          "high": 10000,
+          "low": 0
+        },
+        "unstable": 0,
+        "verdict": "met"
+      }
+    }
+  ],
+  "error": "a threshold is met by cases, and where there is none it is not"
+}

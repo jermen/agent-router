@@ -1,0 +1,22 @@
+{
+  "base": "reference-answers.json",
+  "error": "a case asked in full was asked as often as the report says, and a case that failed was asked",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/observations",
+      "value": 83
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/observations",
+      "value": 83
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cost/measured",
+      "value": 83
+    }
+  ],
+  "why": "A case asked in full was asked as often as the report says: a result with fewer observations than that has cases it did not ask in full."
+}

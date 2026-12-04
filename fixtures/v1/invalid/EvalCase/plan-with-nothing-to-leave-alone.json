@@ -1,0 +1,11 @@
+{
+  "why": "Without a file a plan must stay away from, a plan that may write everything passes.",
+  "base": "planner-scoped.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/planner/never"
+    }
+  ],
+  "error": "a plan's case names files to write and files to leave alone"
+}

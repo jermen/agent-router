@@ -1,0 +1,12 @@
+{
+  "why": "A defect is at lines of the changed file, first to last.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviewer/defects/0/last_line",
+      "value": 1
+    }
+  ],
+  "error": "a defect's lines are in order"
+}

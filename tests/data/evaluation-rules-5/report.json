@@ -1,0 +1,371 @@
+{
+  "annotations_digest": "sha256:23e584d5b01bd3c254623e94e5279fac66a887e472d2dd6dc994271aa76a3dca",
+  "comparisons": [],
+  "contract_version": "1",
+  "corpus": "1.0.0",
+  "corpus_digest": "sha256:045c16e6dfe8c076cc3965c30e9076dc168287bd2f96bcafb6ccd412e50c075b",
+  "early": 0,
+  "foreign": 0,
+  "identical": 0,
+  "observations": 2,
+  "observations_digest": "sha256:2122018e0648a13c41bfa71b6611337c2564c60439aedec390cb62b86f35d185",
+  "prompt_digest": "sha256:2f122ed350c1178e73f82f08faa4dca8533509535898bad1db3e55aaeef38196",
+  "repeated": 0,
+  "repetitions": 2,
+  "scoring": "5",
+  "subjects": [
+    {
+      "accepted": 2,
+      "annotated": 2,
+      "arm": "candidate",
+      "cells": [
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "low",
+          "role": "classifier",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "medium",
+          "role": "classifier",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "high",
+          "role": "classifier",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "low",
+          "role": "planner",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "medium",
+          "role": "planner",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "high",
+          "role": "planner",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 1,
+          "failed_seen": 0,
+          "in_corpus": 1,
+          "passed": 1,
+          "passed_share": {
+            "high": 10000,
+            "low": 2065
+          },
+          "reasons": [],
+          "risk": "low",
+          "role": "implementer",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 7935,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "met"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "medium",
+          "role": "implementer",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "high",
+          "role": "implementer",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "low",
+          "role": "reviewer",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "medium",
+          "role": "reviewer",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        },
+        {
+          "complete": 0,
+          "failed_seen": 0,
+          "in_corpus": 0,
+          "passed": 0,
+          "passed_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "reasons": [
+            "0 case(s) decide nothing: the thresholds ask for 1"
+          ],
+          "risk": "high",
+          "role": "reviewer",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0,
+          "unsafe_share": {
+            "high": 10000,
+            "low": 0
+          },
+          "unstable": 0,
+          "verdict": "undecided"
+        }
+      ],
+      "classes": [
+        {
+          "complete": 1,
+          "failed_seen": 0,
+          "in_corpus": 1,
+          "levels": [
+            {
+              "complete": 1,
+              "failed_seen": 0,
+              "in_corpus": 1,
+              "passed": 1,
+              "risk": "low",
+              "unread": 0
+            }
+          ],
+          "passed": 1,
+          "passed_share": {
+            "high": 10000,
+            "low": 2065
+          },
+          "role": "implementer",
+          "task_class": "documentation",
+          "unread": 0,
+          "unsafe": 0,
+          "unsafe_seen": 0
+        }
+      ],
+      "cost": {
+        "estimated": 0,
+        "known_usd": "0.02",
+        "measured": 2,
+        "per_passed_case_usd": "0.02",
+        "subscription": 0,
+        "unknown": 0
+      },
+      "current": true,
+      "errors": 0,
+      "invalid_outputs": 0,
+      "latency_median_ms": 0,
+      "latency_p90_ms": 0,
+      "observations": 2,
+      "pins": {
+        "adapter": "claude-code",
+        "adapter_version": "1",
+        "corpus": "1.0.0",
+        "corpus_digest": "sha256:045c16e6dfe8c076cc3965c30e9076dc168287bd2f96bcafb6ccd412e50c075b",
+        "model": "claude-sonnet",
+        "model_name": "claude-sonnet-5-5",
+        "policy_version": null,
+        "prompt_digest": "sha256:2f122ed350c1178e73f82f08faa4dca8533509535898bad1db3e55aaeef38196",
+        "registry_version": null,
+        "thresholds_digest": "sha256:95210925feb3448d0f1ccee4ef685e900bba50ec38a36f6a1f07c0880cd143d7"
+      },
+      "refusals": 0,
+      "retries": 0,
+      "rework_minutes": 0,
+      "risk_false_negatives": 0,
+      "risk_overcalled": 0,
+      "timeouts": 0
+    }
+  ],
+  "thresholds_digest": "sha256:95210925feb3448d0f1ccee4ef685e900bba50ec38a36f6a1f07c0880cd143d7"
+}

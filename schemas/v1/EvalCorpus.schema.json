@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "CaseRef": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "digest"
+      ],
+      "title": "CaseRef",
+      "type": "object"
+    },
+    "SnapshotRef": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "files": {
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Files",
+          "type": "integer"
+        },
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "digest",
+        "files"
+      ],
+      "title": "SnapshotRef",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:EvalCorpus",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What a corpus consists of, by digest. A result names the corpus it is of.",
+  "properties": {
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/CaseRef"
+      },
+      "minItems": 1,
+      "title": "Cases",
+      "type": "array"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "description": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "snapshots": {
+      "items": {
+        "$ref": "#/$defs/SnapshotRef"
+      },
+      "minItems": 1,
+      "title": "Snapshots",
+      "type": "array"
+    },
+    "version": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "version",
+    "description",
+    "snapshots",
+    "cases"
+  ],
+  "title": "EvalCorpus",
+  "type": "object"
+}

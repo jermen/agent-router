@@ -1,0 +1,12 @@
+{
+  "base": "reference-answers.json",
+  "error": "has an answer to every repetition",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/refusals",
+      "value": 1
+    }
+  ],
+  "why": "A case that passed has an answer to every repetition, and a refusal is none."
+}

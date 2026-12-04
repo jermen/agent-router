@@ -1,0 +1,26 @@
+{
+  "why": "A case asks one role. What is right for another role is another case.",
+  "base": "classifier-low-risk.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/planner",
+      "value": {
+        "writes": [
+          "puppet/hieradata/common.yaml"
+        ],
+        "never": [
+          "puppet/hieradata/production.yaml",
+          "puppet/modules/sshd/manifests/init.pp"
+        ],
+        "checks": [
+          "yaml-lint"
+        ],
+        "investigate_only": false,
+        "max_nodes": 6,
+        "spare": 0
+      }
+    }
+  ],
+  "error": "a case says what is right for its role and for no other"
+}
