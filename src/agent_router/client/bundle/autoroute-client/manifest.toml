@@ -1,0 +1,15 @@
+# What this bundle is and what it was tested with. ai-rulez does not read
+# this file. `agent-router client status` and the tests of the router do.
+[bundle]
+name = "autoroute-client"
+version = "0.1.0"
+
+# The versions the generated forms and the hook were proven against
+# (docs/clients.md has what was proven and how). Another version may work;
+# nobody has checked.
+[tested-with]
+agent-router = "0.1.0"
+ai-rulez = "5.15.0"
+claude-code = "2.1.334"
+codex = "0.172.0"
+gridctl = "v1.0.0-rc.3-9-gc1af8634"

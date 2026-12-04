@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from ..basics import installed_directory as installed_directory
 from ..contracts import Contract, LocalBindings, ModelRegistry, TrustedPolicy
 from ..contracts.registry import ExclusionReason, ModelEntry
 from .documents import (

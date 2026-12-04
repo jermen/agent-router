@@ -218,6 +218,17 @@ shows what a run in a workspace would be pinned to: the commit, the versions, th
 effective policy and who may receive data of the given sensitivity.
 
 ```sh
+agent-router client status|install|remove|bundle|overhead
+agent-router task submit|status|result|cancel
+agent-router mcp serve [--dir DIR] [--submit]
+```
+
+The client side: what Claude Code and Codex need to hand a task over and to
+follow it, and the task interface from a shell. [clients.md](clients.md) has
+them. Where no `--dir` is given, the configuration directory is
+`AGENT_ROUTER_CONFIG_DIR` or `~/.config/agent-router`.
+
+```sh
 agent-router usage metrics [--dir DIR] [--project P]
 agent-router usage report [--by model|task-class] [--since T] [--until T] [--as-of T] [--json]
 agent-router usage ticket KEY [--json]

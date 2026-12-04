@@ -20,6 +20,7 @@ from .snapshot import (
     REGISTRY_FILE,
     TRUSTED_POLICY_FILE,
     Snapshot,
+    installed_directory,
     load,
 )
 from .store import ConfigStore, FileVersionLog, MemoryVersionLog, Reload, VersionLog
@@ -45,6 +46,7 @@ __all__ = [
     "Secret",
     "Snapshot",
     "VersionLog",
+    "installed_directory",
     "load",
     "read_definition",
     "readiness_problems",

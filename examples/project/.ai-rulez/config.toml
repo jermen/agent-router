@@ -1,0 +1,49 @@
+# The client side of the example project: the autoroute command and its hook
+# for Claude Code and Codex. Nothing here names a machine: the router's
+# configuration is the default one, or AGENT_ROUTER_CONFIG_DIR in the
+# environment the client starts in. To name an installation in files, name it
+# in both places: --config-dir on the two hook lines below, and --dir of
+# `agent-router client install` (docs/clients.md).
+#
+#   agent-router client bundle      copies the bundle to vendor/autoroute-client
+#   ai-rulez generate               writes the command and the hook entries
+#   agent-router client install     writes the MCP entry (or use the gateway's)
+version = "5.0"
+name = "example"
+presets = ["claude", "codex"]
+
+# Only what is asked for here is generated: the command and the hook entries.
+# No CLAUDE.md or AGENTS.md (a project keeps its own), and none of ai-rulez's
+# own rules, MCP server or session-start hook.
+skip_outputs = ["instructions"]
+builtins = false
+
+[mcp]
+self_server = false
+
+[session_start]
+generate = false
+
+[[includes]]
+name = "autoroute-client"
+source = "vendor/autoroute-client"
+include = ["commands"]
+
+# An include brings content only. The hook is declared here, once for each
+# client: the program is told which client runs it, and which bundle the
+# project generated its command from.
+[[hooks]]
+event = "UserPromptSubmit"
+targets = ["claude"]
+
+[[hooks.hooks]]
+command = "agent-router-hook --client claude-code --bundle-version 0.1.0"
+timeout = 30
+
+[[hooks]]
+event = "UserPromptSubmit"
+targets = ["codex"]
+
+[[hooks.hooks]]
+command = "agent-router-hook --client codex --bundle-version 0.1.0"
+timeout = 30

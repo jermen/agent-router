@@ -11,6 +11,8 @@ requires-python = ">=3.12"
 dependencies = [
   "pydantic>=2.11,<3",
   "pyyaml>=6,<7",
+  # The MCP front end (agent-router mcp serve). Pinned: the server API is the SDK's.
+  "mcp==2.3.0",
 ]
 
 [project.optional-dependencies]
@@ -21,10 +23,14 @@ dev = [
   "mypy>=1.16",
   "types-PyYAML",
   "types-jsonschema",
+  # The release the autoroute-client bundle is generated and tested with
+  # (its manifest names the same). Published for this platform only.
+  "ai-rulez==5.15.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [project.scripts]
 agent-router = "agent_router.cli:main"
+agent-router-hook = "agent_router.client.hook:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_router"]
