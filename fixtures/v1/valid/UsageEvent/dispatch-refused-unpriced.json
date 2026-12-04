@@ -1,0 +1,23 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:01:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "dispatch_refused",
+    "agent_run_id": "arun_00000000000000000000000000000006",
+    "role": "implementer",
+    "model": "gemini-cli",
+    "pricing": "unknown",
+    "required": false,
+    "reason": "unpriced",
+    "governing": {
+      "policy_version": "3/0",
+      "registry_version": "2026.12.1"
+    },
+    "committed_usd": "0.022",
+    "reserved_usd": "0.02",
+    "ceiling_usd": "0.05"
+  }
+}

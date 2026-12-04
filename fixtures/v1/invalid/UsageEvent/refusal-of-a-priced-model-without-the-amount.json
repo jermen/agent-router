@@ -1,0 +1,11 @@
+{
+  "why": "A refusal of a model with a price says how much the dispatch would have held.",
+  "base": "dispatch-refused-for-a-required-step.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/event/needed_usd"
+    }
+  ],
+  "error": "what a dispatch needs is known exactly when its price is"
+}

@@ -1,0 +1,15 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T13:00:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "budget_restricted",
+    "policy_version": "3/0/4",
+    "from_usd": "0.1",
+    "to_usd": "0.08",
+    "max_agent_runs": 8,
+    "max_parallel": 2
+  }
+}

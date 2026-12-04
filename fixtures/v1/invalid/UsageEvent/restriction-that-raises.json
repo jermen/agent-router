@@ -1,0 +1,12 @@
+{
+  "why": "A lowered policy budget never gives a run more than it had.",
+  "base": "budget-restricted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/to_usd",
+      "value": "5"
+    }
+  ],
+  "error": "a restriction never raises a ceiling"
+}

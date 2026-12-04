@@ -1,0 +1,19 @@
+{
+  "why": "An observation states at least one of its numbers. None of them is assumed.",
+  "base": "client-overhead.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/event/installed_context_tokens"
+    },
+    {
+      "op": "remove",
+      "path": "/event/ordinary_prompt_tokens"
+    },
+    {
+      "op": "remove",
+      "path": "/event/routed_prompt_tokens"
+    }
+  ],
+  "error": "an observation states at least one number"
+}

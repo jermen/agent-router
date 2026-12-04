@@ -1,0 +1,16 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:00:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "event": {
+    "kind": "client_overhead",
+    "client": "codex",
+    "client_version": "0.172.0",
+    "bundle_version": "0.1.0",
+    "installed_context_tokens": 412,
+    "ordinary_prompt_tokens": 0,
+    "routed_prompt_tokens": 1380,
+    "basis": "measured"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "why": "A subscription has no price per use: nothing is held for it and nothing is invented.",
+  "base": "dispatch-reserved-subscription.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/held_usd",
+      "value": "0.01"
+    }
+  ],
+  "error": "nothing is held for a subscription"
+}

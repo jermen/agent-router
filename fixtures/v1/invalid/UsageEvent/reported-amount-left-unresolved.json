@@ -1,0 +1,17 @@
+{
+  "why": "An amount that was reported is what counts. It is not kept open as if nobody had said it.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/resolution",
+      "value": "unresolved"
+    },
+    {
+      "op": "replace",
+      "path": "/event/counted_usd",
+      "value": "0.022"
+    }
+  ],
+  "error": "a reported amount is counted as it was reported"
+}

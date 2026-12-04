@@ -1,0 +1,29 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:00:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "run_accepted",
+    "mode": "execute",
+    "principal": "alice",
+    "client": "codex",
+    "client_version": "0.172.0",
+    "bundle_version": "0.1.0",
+    "versions": {
+      "router": "0.1.0",
+      "registry": "2026.12.1",
+      "trusted_policy": "3",
+      "project_config": "1",
+      "project_policy": "0",
+      "client_bundle": "0.1.0"
+    },
+    "lineage_depth": 0,
+    "ceiling_usd": "1",
+    "policy_ceiling_usd": "20",
+    "stated_usd": "1",
+    "max_agent_runs": 16,
+    "max_parallel": 4
+  }
+}

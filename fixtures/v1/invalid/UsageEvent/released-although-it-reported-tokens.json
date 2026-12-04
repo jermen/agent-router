@@ -1,0 +1,12 @@
+{
+  "why": "A missing start time proves nothing. Tokens somebody reported say that the dispatch ran.",
+  "base": "dispatch-settled-released.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/output_tokens",
+      "value": 100
+    }
+  ],
+  "error": "a hold is given back only for a dispatch that was cancelled before it was launched"
+}

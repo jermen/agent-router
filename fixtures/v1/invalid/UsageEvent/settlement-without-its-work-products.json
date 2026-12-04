@@ -1,0 +1,11 @@
+{
+  "why": "A settlement says how many work products the dispatch recorded. None is a number.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/event/artifacts"
+    }
+  ],
+  "error": "event.dispatch_settled.artifacts"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "A runtime's version is a release number or it is not recorded.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/runtime_version",
+      "value": "internal-build-for-acme-payroll"
+    }
+  ],
+  "error": "event.dispatch_settled.runtime_version"
+}

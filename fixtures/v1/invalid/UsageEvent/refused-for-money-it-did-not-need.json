@@ -1,0 +1,12 @@
+{
+  "why": "A dispatch that holds nothing asks for no money and is not refused for any.",
+  "base": "dispatch-refused-for-a-required-step.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/needed_usd",
+      "value": "0"
+    }
+  ],
+  "error": "a dispatch that needs no money is not refused for money"
+}

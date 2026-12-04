@@ -1,0 +1,17 @@
+{
+  "why": "A hold is given back only when the dispatch never ran. One that was launched and failed may have been charged.",
+  "base": "dispatch-settled-unresolved.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/resolution",
+      "value": "released"
+    },
+    {
+      "op": "replace",
+      "path": "/event/counted_usd",
+      "value": "0"
+    }
+  ],
+  "error": "a hold is given back only for a dispatch that was cancelled before it was launched"
+}

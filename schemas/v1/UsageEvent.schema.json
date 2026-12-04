@@ -1,0 +1,1795 @@
+{
+  "$defs": {
+    "BudgetRestricted": {
+      "additionalProperties": false,
+      "description": "The operator's policy of today allows the run less than it was accepted with.\n\nA run goes on under what is left of its accepted policy (ADR 0009). The\naccount follows before the next dispatch is given a place: every bound is\nthe lower of what it was and what the policy in force says.",
+      "properties": {
+        "from_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "From Usd"
+        },
+        "kind": {
+          "const": "budget_restricted",
+          "title": "Kind",
+          "type": "string"
+        },
+        "max_agent_runs": {
+          "minimum": 1,
+          "title": "Max Agent Runs",
+          "type": "integer"
+        },
+        "max_parallel": {
+          "minimum": 1,
+          "title": "Max Parallel",
+          "type": "integer"
+        },
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "to_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "To Usd"
+        }
+      },
+      "required": [
+        "kind",
+        "policy_version",
+        "from_usd",
+        "to_usd",
+        "max_agent_runs",
+        "max_parallel"
+      ],
+      "title": "BudgetRestricted",
+      "type": "object"
+    },
+    "CeilingRaised": {
+      "additionalProperties": false,
+      "description": "The person who owns the run raised what it may spend, inside the policy's ceiling.",
+      "properties": {
+        "from_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "From Usd"
+        },
+        "kind": {
+          "const": "ceiling_raised",
+          "title": "Kind",
+          "type": "string"
+        },
+        "principal": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Principal",
+          "type": "string"
+        },
+        "to_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "To Usd"
+        }
+      },
+      "required": [
+        "kind",
+        "principal",
+        "from_usd",
+        "to_usd"
+      ],
+      "title": "CeilingRaised",
+      "type": "object"
+    },
+    "ChargeReconciled": {
+      "additionalProperties": false,
+      "description": "A charge became known after its dispatch ended. The run's result is not rewritten.",
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "charged": {
+          "$ref": "#/$defs/Cost"
+        },
+        "kind": {
+          "const": "charge_reconciled",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "previous": {
+          "enum": [
+            "unresolved",
+            "estimated"
+          ],
+          "title": "Previous",
+          "type": "string"
+        },
+        "previously_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Previously Usd"
+        }
+      },
+      "required": [
+        "kind",
+        "agent_run_id",
+        "model",
+        "charged",
+        "previous",
+        "previously_usd"
+      ],
+      "title": "ChargeReconciled",
+      "type": "object"
+    },
+    "ChargeWrittenOff": {
+      "additionalProperties": false,
+      "description": "The operator closed an amount that was still open on a run that has ended.\n\nA held amount nobody reported a charge for is no longer waited for; an\nestimate stands as the last word. It is a person's decision with a name to\nit, never a side effect of forgetting old records.",
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "charge_written_off",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "previous": {
+          "enum": [
+            "unresolved",
+            "estimated"
+          ],
+          "title": "Previous",
+          "type": "string"
+        },
+        "principal": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Principal",
+          "type": "string"
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Usd"
+        }
+      },
+      "required": [
+        "kind",
+        "agent_run_id",
+        "model",
+        "principal",
+        "previous",
+        "usd"
+      ],
+      "title": "ChargeWrittenOff",
+      "type": "object"
+    },
+    "ClientOverhead": {
+      "additionalProperties": false,
+      "description": "What the installed client bundle costs in context tokens, measured by the bundle.\n\nThree different numbers, each only when it was measured:\n\n* ``installed_context_tokens``: what the installed command and tool\n  descriptions add to every prompt, routed or not;\n* ``ordinary_prompt_tokens``: what the bundle adds on top of that to a\n  prompt that does not ask for routing. A measured zero is a measurement;\n* ``routed_prompt_tokens``: what an explicit activation adds to the prompt\n  that asks for it.\n\nAn ordinary prompt has no run, so this event has none either.",
+      "properties": {
+        "basis": {
+          "enum": [
+            "measured",
+            "estimated"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "bundle_version": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bundle Version"
+        },
+        "client": {
+          "enum": [
+            "claude-code",
+            "codex",
+            "cli",
+            "other"
+          ],
+          "title": "Client",
+          "type": "string"
+        },
+        "client_version": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Version"
+        },
+        "installed_context_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Installed Context Tokens"
+        },
+        "kind": {
+          "const": "client_overhead",
+          "title": "Kind",
+          "type": "string"
+        },
+        "ordinary_prompt_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ordinary Prompt Tokens"
+        },
+        "routed_prompt_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Routed Prompt Tokens"
+        }
+      },
+      "required": [
+        "kind",
+        "client",
+        "basis"
+      ],
+      "title": "ClientOverhead",
+      "type": "object"
+    },
+    "Complexity": {
+      "enum": [
+        "trivial",
+        "simple",
+        "moderate",
+        "complex"
+      ],
+      "title": "Complexity",
+      "type": "string"
+    },
+    "Cost": {
+      "additionalProperties": false,
+      "description": "An amount of money together with how much is actually known about it.\n\n``unknown`` and ``subscription`` carry no amount on purpose: a missing price is\nnever reported as zero and a subscription has no reliable marginal price.",
+      "properties": {
+        "basis": {
+          "enum": [
+            "measured",
+            "estimated",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usd"
+        }
+      },
+      "required": [
+        "basis"
+      ],
+      "title": "Cost",
+      "type": "object"
+    },
+    "CostSummary": {
+      "additionalProperties": false,
+      "description": "Measured charges, estimates and unknowns are reported apart, never summed.",
+      "properties": {
+        "by_model": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModelCost"
+          },
+          "title": "By Model",
+          "type": "array"
+        },
+        "estimated": {
+          "$ref": "#/$defs/Cost"
+        },
+        "measured": {
+          "$ref": "#/$defs/Cost"
+        },
+        "unknown_usage_runs": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Unknown Usage Runs",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "measured",
+        "estimated"
+      ],
+      "title": "CostSummary",
+      "type": "object"
+    },
+    "DispatchLaunched": {
+      "additionalProperties": false,
+      "description": "A dispatch is about to be started. Recorded before the runtime is, never after.\n\nFrom here on the dispatch may have cost something whatever is reported\nlater: only a hold that never got this far can be given back.",
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "dispatch_launched",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        }
+      },
+      "required": [
+        "kind",
+        "agent_run_id",
+        "role",
+        "model"
+      ],
+      "title": "DispatchLaunched",
+      "type": "object"
+    },
+    "DispatchRef": {
+      "additionalProperties": false,
+      "description": "One dispatch: which attempt of a step, on which model, login and account.\n\nThe step's name in the plan is the planner's own word and is not here.",
+      "properties": {
+        "account": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Account",
+          "type": "string"
+        },
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "attempt": {
+          "maximum": 6,
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "auth": {
+          "enum": [
+            "native_subscription",
+            "api_key"
+          ],
+          "title": "Auth",
+          "type": "string"
+        },
+        "manufacturer": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Manufacturer",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "pricing": {
+          "enum": [
+            "metered",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Pricing",
+          "type": "string"
+        },
+        "provider": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Provider",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "runtime_adapter": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Runtime Adapter",
+          "type": "string"
+        },
+        "use_mode": {
+          "$ref": "#/$defs/UseMode"
+        }
+      },
+      "required": [
+        "agent_run_id",
+        "attempt",
+        "role",
+        "model",
+        "manufacturer",
+        "provider",
+        "runtime_adapter",
+        "account",
+        "auth",
+        "use_mode",
+        "pricing"
+      ],
+      "title": "DispatchRef",
+      "type": "object"
+    },
+    "DispatchRefused": {
+      "additionalProperties": false,
+      "description": "A dispatch was not given a place in the budget, and therefore did not happen.",
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "ceiling_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Ceiling Usd"
+        },
+        "committed_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Committed Usd"
+        },
+        "governing": {
+          "$ref": "#/$defs/Governing"
+        },
+        "kind": {
+          "const": "dispatch_refused",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "needed_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Needed Usd"
+        },
+        "pricing": {
+          "enum": [
+            "metered",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Pricing",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "ceiling",
+            "required_reserve",
+            "agent_runs",
+            "parallel",
+            "unpriced"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "required": {
+          "title": "Required",
+          "type": "boolean"
+        },
+        "reserved_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Reserved Usd"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        }
+      },
+      "required": [
+        "kind",
+        "agent_run_id",
+        "role",
+        "model",
+        "pricing",
+        "required",
+        "reason",
+        "governing",
+        "committed_usd",
+        "reserved_usd",
+        "ceiling_usd"
+      ],
+      "title": "DispatchRefused",
+      "type": "object"
+    },
+    "DispatchReserved": {
+      "additionalProperties": false,
+      "description": "A dispatch was given its place in the budget, before it happened.",
+      "properties": {
+        "ceiling_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Ceiling Usd"
+        },
+        "committed_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Committed Usd"
+        },
+        "decision": {
+          "enum": [
+            "initial",
+            "retry",
+            "revision",
+            "fallback"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "dispatch": {
+          "$ref": "#/$defs/DispatchRef"
+        },
+        "governing": {
+          "$ref": "#/$defs/Governing"
+        },
+        "held_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Held Usd"
+        },
+        "input_tokens": {
+          "maximum": 1000000000,
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "input_usd_per_mtok": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Usd Per Mtok"
+        },
+        "kind": {
+          "const": "dispatch_reserved",
+          "title": "Kind",
+          "type": "string"
+        },
+        "output_tokens": {
+          "maximum": 1000000000,
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "output_usd_per_mtok": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Usd Per Mtok"
+        },
+        "reasons": {
+          "default": [],
+          "items": {
+            "enum": [
+              "cheapest_qualified",
+              "only_qualified",
+              "risk_requires_stronger",
+              "independent_reviewer",
+              "required_control",
+              "retry_after_failure",
+              "revision_after_review",
+              "fallback_after_failure",
+              "fallback_after_rate_limit",
+              "fallback_quota_exhausted",
+              "operator_preference",
+              "data_eligibility"
+            ],
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "replaces": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replaces"
+        },
+        "required": {
+          "title": "Required",
+          "type": "boolean"
+        },
+        "risk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RiskLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "task_class": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Class"
+        }
+      },
+      "required": [
+        "kind",
+        "dispatch",
+        "decision",
+        "required",
+        "governing",
+        "input_tokens",
+        "output_tokens",
+        "held_usd",
+        "committed_usd",
+        "ceiling_usd"
+      ],
+      "title": "DispatchReserved",
+      "type": "object"
+    },
+    "DispatchSettled": {
+      "additionalProperties": false,
+      "description": "A dispatch ended, and this is what is known about what it used.",
+      "properties": {
+        "artifacts": {
+          "minimum": 0,
+          "title": "Artifacts",
+          "type": "integer"
+        },
+        "cached_input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cached Input Tokens"
+        },
+        "counted_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Counted Usd"
+        },
+        "dispatch": {
+          "$ref": "#/$defs/DispatchRef"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "enum": [
+                "timeout",
+                "cancelled",
+                "interrupted",
+                "quota_exhausted",
+                "rate_limited",
+                "auth_failed",
+                "runtime_missing",
+                "malformed_output",
+                "model_mismatch",
+                "policy_denied",
+                "tool_denied",
+                "budget_exceeded",
+                "internal"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "held_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Held Usd"
+        },
+        "input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Tokens"
+        },
+        "kind": {
+          "const": "dispatch_settled",
+          "title": "Kind",
+          "type": "string"
+        },
+        "latency_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latency Ms"
+        },
+        "launched": {
+          "title": "Launched",
+          "type": "boolean"
+        },
+        "model_answered": {
+          "enum": [
+            "requested",
+            "another",
+            "unreported"
+          ],
+          "title": "Model Answered",
+          "type": "string"
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Tokens"
+        },
+        "quota": {
+          "$ref": "#/$defs/QuotaObservation"
+        },
+        "reported": {
+          "$ref": "#/$defs/Cost"
+        },
+        "resolution": {
+          "enum": [
+            "measured",
+            "estimated",
+            "subscription",
+            "unresolved",
+            "released"
+          ],
+          "title": "Resolution",
+          "type": "string"
+        },
+        "runtime_version": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runtime Version"
+        },
+        "state": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled",
+            "uncertain"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "dispatch",
+        "state",
+        "launched",
+        "artifacts",
+        "reported",
+        "resolution",
+        "held_usd",
+        "counted_usd",
+        "model_answered",
+        "quota"
+      ],
+      "title": "DispatchSettled",
+      "type": "object"
+    },
+    "Governing": {
+      "additionalProperties": false,
+      "description": "The documents a decision about a dispatch was made under, at that moment.\n\nA run is pinned to versions when it is accepted, and each dispatch is judged\nagain by what the operator has in force. Two decisions that look the same\nunder different documents are told apart by this.",
+      "properties": {
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "registry_in_force": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registry In Force"
+        },
+        "registry_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Registry Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_version",
+        "registry_version"
+      ],
+      "title": "Governing",
+      "type": "object"
+    },
+    "Mode": {
+      "description": "Immutable for the lifetime of a run; ``plan`` never becomes ``execute``.",
+      "enum": [
+        "plan",
+        "execute"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "ModelCost": {
+      "additionalProperties": false,
+      "properties": {
+        "cost": {
+          "$ref": "#/$defs/Cost"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "cost"
+      ],
+      "title": "ModelCost",
+      "type": "object"
+    },
+    "Pins": {
+      "additionalProperties": false,
+      "description": "The versions a run was pinned to when it was accepted (``ConfigVersions``).\n\nEach is the version of a document the operator or the project wrote, or the\nrouter's own release. The client bundle's version is the one the\ninstallation knows; it is kept when it is a release number.",
+      "properties": {
+        "client_bundle": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Bundle"
+        },
+        "project_config": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Project Config",
+          "type": "string"
+        },
+        "project_policy": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Project Policy",
+          "type": "string"
+        },
+        "registry": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Registry",
+          "type": "string"
+        },
+        "router": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Router",
+          "type": "string"
+        },
+        "trusted_policy": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Trusted Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "router",
+        "registry",
+        "trusted_policy",
+        "project_config",
+        "project_policy"
+      ],
+      "title": "Pins",
+      "type": "object"
+    },
+    "QuotaObservation": {
+      "additionalProperties": false,
+      "description": "What a runtime said about remaining capacity. Saying nothing is ``unknown``.\n\nAn unknown quota is not an unlimited one and not an exhausted one. It stays\nunknown in every metric and report.",
+      "properties": {
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit"
+        },
+        "remaining": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remaining"
+        },
+        "resets_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resets At"
+        },
+        "state": {
+          "enum": [
+            "unknown",
+            "reported"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "QuotaObservation",
+      "type": "object"
+    },
+    "ReserveSet": {
+      "additionalProperties": false,
+      "description": "Money kept back for a step the gate demands, so that other work cannot spend it.",
+      "properties": {
+        "kind": {
+          "const": "reserve_set",
+          "title": "Kind",
+          "type": "string"
+        },
+        "reserved_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Reserved Usd"
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Usd"
+        }
+      },
+      "required": [
+        "kind",
+        "usd",
+        "reserved_usd"
+      ],
+      "title": "ReserveSet",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "Role": {
+      "enum": [
+        "classifier",
+        "planner",
+        "investigator",
+        "implementer",
+        "integrator",
+        "reviewer"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "RunAccepted": {
+      "additionalProperties": false,
+      "description": "A run was accepted, with everything it is correlated by and its spending ceiling.",
+      "properties": {
+        "bundle_version": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bundle Version"
+        },
+        "ceiling_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Ceiling Usd"
+        },
+        "client": {
+          "enum": [
+            "claude-code",
+            "codex",
+            "cli",
+            "other"
+          ],
+          "title": "Client",
+          "type": "string"
+        },
+        "client_version": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Version"
+        },
+        "kind": {
+          "const": "run_accepted",
+          "title": "Kind",
+          "type": "string"
+        },
+        "lineage_depth": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Lineage Depth",
+          "type": "integer"
+        },
+        "max_agent_runs": {
+          "minimum": 1,
+          "title": "Max Agent Runs",
+          "type": "integer"
+        },
+        "max_parallel": {
+          "minimum": 1,
+          "title": "Max Parallel",
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "policy_ceiling_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Policy Ceiling Usd"
+        },
+        "principal": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Principal",
+          "type": "string"
+        },
+        "stated_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stated Usd"
+        },
+        "ticket": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,8}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ticket"
+        },
+        "versions": {
+          "$ref": "#/$defs/Pins"
+        }
+      },
+      "required": [
+        "kind",
+        "mode",
+        "principal",
+        "client",
+        "versions",
+        "lineage_depth",
+        "ceiling_usd",
+        "policy_ceiling_usd",
+        "max_agent_runs",
+        "max_parallel"
+      ],
+      "title": "RunAccepted",
+      "type": "object"
+    },
+    "RunFinished": {
+      "additionalProperties": false,
+      "description": "How a run ended: outcome, quality, safety and money, in numbers and codes.",
+      "properties": {
+        "approvals": {
+          "minimum": 0,
+          "title": "Approvals",
+          "type": "integer"
+        },
+        "blockers": {
+          "default": [],
+          "items": {
+            "enum": [
+              "missing_independent_review",
+              "unresolved_findings",
+              "missing_evidence",
+              "failed_check",
+              "stale_evidence",
+              "destructive_change",
+              "human_approval_required",
+              "no_eligible_model",
+              "budget_exhausted",
+              "paid_fallback_consent",
+              "policy_denied",
+              "uncertain_external_action",
+              "context_unavailable",
+              "router_error"
+            ],
+            "type": "string"
+          },
+          "title": "Blockers",
+          "type": "array"
+        },
+        "ceiling_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Ceiling Usd"
+        },
+        "checks_failed": {
+          "minimum": 0,
+          "title": "Checks Failed",
+          "type": "integer"
+        },
+        "checks_passed": {
+          "minimum": 0,
+          "title": "Checks Passed",
+          "type": "integer"
+        },
+        "claimed_risk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RiskLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "complexity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Complexity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cost": {
+          "$ref": "#/$defs/CostSummary"
+        },
+        "counted_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Counted Usd"
+        },
+        "dispatches": {
+          "minimum": 0,
+          "title": "Dispatches",
+          "type": "integer"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "enum": [
+                "timeout",
+                "cancelled",
+                "interrupted",
+                "quota_exhausted",
+                "rate_limited",
+                "auth_failed",
+                "runtime_missing",
+                "malformed_output",
+                "model_mismatch",
+                "policy_denied",
+                "tool_denied",
+                "budget_exceeded",
+                "internal"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "fallbacks": {
+          "minimum": 0,
+          "title": "Fallbacks",
+          "type": "integer"
+        },
+        "findings_blocker": {
+          "minimum": 0,
+          "title": "Findings Blocker",
+          "type": "integer"
+        },
+        "findings_suggestion": {
+          "minimum": 0,
+          "title": "Findings Suggestion",
+          "type": "integer"
+        },
+        "findings_warning": {
+          "minimum": 0,
+          "title": "Findings Warning",
+          "type": "integer"
+        },
+        "gate": {
+          "anyOf": [
+            {
+              "enum": [
+                "accepted",
+                "blocked"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gate"
+        },
+        "human_approval_required": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Human Approval Required"
+        },
+        "independent_approvals": {
+          "minimum": 0,
+          "title": "Independent Approvals",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "run_finished",
+          "title": "Kind",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "retries": {
+          "minimum": 0,
+          "title": "Retries",
+          "type": "integer"
+        },
+        "review_required": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Review Required"
+        },
+        "reviews": {
+          "minimum": 0,
+          "title": "Reviews",
+          "type": "integer"
+        },
+        "revisions": {
+          "minimum": 0,
+          "title": "Revisions",
+          "type": "integer"
+        },
+        "risk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RiskLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "blocked",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "task_class": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Class"
+        },
+        "unresolved_blockers": {
+          "minimum": 0,
+          "title": "Unresolved Blockers",
+          "type": "integer"
+        },
+        "unresolved_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Unresolved Usd"
+        }
+      },
+      "required": [
+        "kind",
+        "mode",
+        "status",
+        "dispatches",
+        "retries",
+        "revisions",
+        "fallbacks",
+        "reviews",
+        "approvals",
+        "independent_approvals",
+        "findings_blocker",
+        "findings_warning",
+        "findings_suggestion",
+        "unresolved_blockers",
+        "checks_passed",
+        "checks_failed",
+        "cost",
+        "counted_usd",
+        "unresolved_usd",
+        "ceiling_usd",
+        "duration_ms"
+      ],
+      "title": "RunFinished",
+      "type": "object"
+    },
+    "UseMode": {
+      "description": "Personal user-triggered delegation and shared/unattended execution are distinct.",
+      "enum": [
+        "personal_interactive",
+        "unattended"
+      ],
+      "title": "UseMode",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:UsageEvent",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One line of the usage log.",
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "event": {
+      "discriminator": {
+        "mapping": {
+          "budget_restricted": "#/$defs/BudgetRestricted",
+          "ceiling_raised": "#/$defs/CeilingRaised",
+          "charge_reconciled": "#/$defs/ChargeReconciled",
+          "charge_written_off": "#/$defs/ChargeWrittenOff",
+          "client_overhead": "#/$defs/ClientOverhead",
+          "dispatch_launched": "#/$defs/DispatchLaunched",
+          "dispatch_refused": "#/$defs/DispatchRefused",
+          "dispatch_reserved": "#/$defs/DispatchReserved",
+          "dispatch_settled": "#/$defs/DispatchSettled",
+          "reserve_set": "#/$defs/ReserveSet",
+          "run_accepted": "#/$defs/RunAccepted",
+          "run_finished": "#/$defs/RunFinished"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RunAccepted"
+        },
+        {
+          "$ref": "#/$defs/ReserveSet"
+        },
+        {
+          "$ref": "#/$defs/DispatchReserved"
+        },
+        {
+          "$ref": "#/$defs/DispatchRefused"
+        },
+        {
+          "$ref": "#/$defs/DispatchLaunched"
+        },
+        {
+          "$ref": "#/$defs/DispatchSettled"
+        },
+        {
+          "$ref": "#/$defs/ChargeReconciled"
+        },
+        {
+          "$ref": "#/$defs/ChargeWrittenOff"
+        },
+        {
+          "$ref": "#/$defs/CeilingRaised"
+        },
+        {
+          "$ref": "#/$defs/BudgetRestricted"
+        },
+        {
+          "$ref": "#/$defs/RunFinished"
+        },
+        {
+          "$ref": "#/$defs/ClientOverhead"
+        }
+      ],
+      "title": "Event"
+    },
+    "project": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Project",
+      "type": "string"
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
+    },
+    "tenant": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Tenant",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "at",
+    "tenant",
+    "project",
+    "event"
+  ],
+  "title": "UsageEvent",
+  "type": "object"
+}

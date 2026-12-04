@@ -1,0 +1,12 @@
+{
+  "why": "No gate decides about a plan run.",
+  "base": "run-finished-plan.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/gate",
+      "value": "accepted"
+    }
+  ],
+  "error": "no gate decides about a plan run"
+}

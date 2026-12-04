@@ -1,0 +1,12 @@
+{
+  "why": "Only a measured charge takes the place of what was held or estimated.",
+  "base": "charge-reconciled.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/charged/basis",
+      "value": "estimated"
+    }
+  ],
+  "error": "a charge is reconciled with a measured amount"
+}

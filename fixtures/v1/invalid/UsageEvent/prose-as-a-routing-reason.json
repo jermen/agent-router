@@ -1,0 +1,14 @@
+{
+  "why": "A routing reason is a code of the router's own, never a sentence.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/reasons",
+      "value": [
+        "Codex ran out of quota, trying Kimi"
+      ]
+    }
+  ],
+  "error": "event.dispatch_reserved.reasons.0"
+}

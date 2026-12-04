@@ -1,0 +1,12 @@
+{
+  "why": "A hold is what the limits can cost at the rates, to the micro-dollar. A dispatch with positive limits and rates does not take its place for free.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/held_usd",
+      "value": "0"
+    }
+  ],
+  "error": "a metered hold is what its limits can cost at its rates"
+}

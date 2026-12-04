@@ -1,0 +1,12 @@
+{
+  "why": "A work product is a trace of having run. A dispatch that left a diff was not cancelled before it started, whatever else its record leaves out.",
+  "base": "dispatch-settled-released.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/artifacts",
+      "value": 1
+    }
+  ],
+  "error": "a hold is given back only for a dispatch that was cancelled before it was launched"
+}

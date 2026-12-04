@@ -1,0 +1,11 @@
+{
+  "why": "Every event but a client's overhead belongs to a run.",
+  "base": "run-accepted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/run_id"
+    }
+  ],
+  "error": "every event but a client's overhead belongs to a run"
+}

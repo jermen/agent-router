@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from fnmatch import fnmatchcase
@@ -110,7 +111,28 @@ CredentialRef = Annotated[
     str, StringConstraints(pattern=r"^(env|file|vault|keyring|native):[A-Za-z0-9_./#@:-]{1,200}$")
 ]
 
-Timestamp = AwareDatetime
+
+def utc(moment: datetime) -> datetime:
+    """A moment as the same instant, in UTC.
+
+    One instant has one wire form. Digests and fingerprints are taken over the
+    serialized document, so two records that say the same moment with
+    different offsets must serialize equally: a dispatch record that comes
+    back as ``11:00+01:00`` is the record that left as ``10:00Z``. It also
+    makes every comparison one of instants. Two datetimes of one zone are
+    compared by their wall clocks, and a wall clock goes back once a year.
+    """
+    if moment.utcoffset() is None:
+        raise ValueError("a moment states its offset from UTC")
+    try:
+        return moment.astimezone(UTC)
+    except OverflowError:
+        # The first and the last hours of the calendar, said in a zone that
+        # puts them outside it in UTC.
+        raise ValueError("the moment is outside the calendar in UTC") from None
+
+
+Timestamp = Annotated[AwareDatetime, AfterValidator(utc)]
 
 
 def _canonical_usd(amount: Decimal) -> Decimal:

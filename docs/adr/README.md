@@ -11,3 +11,4 @@
 | [0007](0007-compatibility-pins.md) | Pinned versions of GridCTL, ai-rulez and the native clients, what the design assumes of them; role isolation by separate gateway instances; use modes and paid fallback |
 | [0008](0008-remaining-implementation-choices.md) | Choices left to later tickets, their owners and constraints; contract evolution |
 | [0009](0009-configuration-loading-versions-and-reload.md) | Operator documents from files the operator owns, project documents from the pinned commit; a version names one content; all-or-nothing reload; pinning order; eligibility by policy alone; credentials resolved at use |
+| [0010](0010-budgets-usage-log-and-reports.md) | One spending account per run with a hold before every dispatch; unreported usage keeps its hold; an exhausted budget blocks paid work and relaxes no control; a usage log whose events cannot hold text; metrics, reports and a per-ticket summary from it; scope by tenant and project |

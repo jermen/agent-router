@@ -1,0 +1,11 @@
+{
+  "why": "An execute run is completed with a patch the gate accepted, and with no other.",
+  "base": "run-finished-accepted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/event/gate"
+    }
+  ],
+  "error": "an execute run is completed with a patch the gate accepted"
+}

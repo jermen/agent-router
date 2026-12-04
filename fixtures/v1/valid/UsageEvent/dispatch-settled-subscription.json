@@ -1,0 +1,37 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:00:20Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "dispatch_settled",
+    "dispatch": {
+      "agent_run_id": "arun_0000000000000000000000000000001f",
+      "attempt": 1,
+      "role": "classifier",
+      "model": "claude-haiku",
+      "manufacturer": "anthropic",
+      "provider": "anthropic",
+      "runtime_adapter": "claude-code",
+      "account": "alice-claude",
+      "auth": "native_subscription",
+      "use_mode": "personal_interactive",
+      "pricing": "subscription"
+    },
+    "state": "succeeded",
+    "launched": true,
+    "latency_ms": 20000,
+    "artifacts": 0,
+    "reported": {
+      "basis": "subscription"
+    },
+    "resolution": "subscription",
+    "held_usd": "0",
+    "counted_usd": "0",
+    "model_answered": "requested",
+    "quota": {
+      "state": "unknown"
+    }
+  }
+}

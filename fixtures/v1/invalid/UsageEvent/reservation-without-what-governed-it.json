@@ -1,0 +1,11 @@
+{
+  "why": "A decision about a dispatch names the policy and the registries it was made under.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/event/governing"
+    }
+  ],
+  "error": "event.dispatch_reserved.governing"
+}

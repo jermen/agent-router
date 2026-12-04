@@ -1,0 +1,12 @@
+{
+  "why": "A metered dispatch that reported no cost keeps what was held for it. Unknown is not zero.",
+  "base": "dispatch-settled-unresolved.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/counted_usd",
+      "value": "0"
+    }
+  ],
+  "error": "an unresolved dispatch keeps what was held for it"
+}

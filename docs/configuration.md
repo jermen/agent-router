@@ -217,6 +217,72 @@ agent-router config project PROJECT [--workspace PATH] [--mode plan|execute] \
 shows what a run in a workspace would be pinned to: the commit, the versions, the
 effective policy and who may receive data of the given sensitivity.
 
+```sh
+agent-router usage metrics [--dir DIR] [--project P]
+agent-router usage report [--by model|task-class] [--since T] [--until T] [--as-of T] [--json]
+agent-router usage ticket KEY [--json]
+agent-router usage log [--run RUN] [--since T] [--until T]
+agent-router usage prune --older-than-days N
+agent-router usage write-off --older-than-days N
+```
+
+These read `usage.sqlite3` in the state directory (ADR 0010): what the runs of
+this installation were given a place in the budget for, what they were counted
+as, and how they ended. `metrics` prints totals in the Prometheus text format,
+for a scrape or a node exporter's textfile collector. `report` compares models
+within a kind of work, or kinds of work by outcome, with measured, estimated
+and unresolved amounts in columns of their own; `--json` prints every column.
+`ticket` is a summary that can be posted to the ticket: it holds run ids,
+statuses, counts, models and amounts, and nothing the ticket or a model said.
+`log` prints the events as JSON lines.
+
+A report is of whole runs. `--since` and `--until` choose the runs that were
+accepted in a period, and each run comes with everything recorded about it,
+or with what was recorded before `--as-of`. `log` filters by the time of each
+event.
+
+The commands serve an installation of one person: the principal the bindings
+name reads the trusted policy's tenant and the projects that policy grants to
+that person. `--project` narrows that. Bindings that serve several principals
+are refused, since nothing on the command line says which of them is asking;
+their usage is read through the router.
+
+`prune` forgets the runs in that scope that ended more than N days ago, each
+with all of its records. The totals of `metrics` stay. A run that has not
+ended is kept, and so is a run with an amount still open: a held amount
+nobody reported a charge for, or an estimate. `write-off` closes those amounts
+on runs that ended more than N days ago, in the caller's name: a held amount
+is no longer waited for and an estimate stands. After that `prune` forgets
+them.
+
+The file states that it is a usage store and the format it was written in. A
+release that finds anything else there refuses it and changes nothing, neither
+the file nor a write-ahead log or journal beside it. What to do depends on
+what was found, and the message says which it is:
+
+* **A usage store of another format** (`the usage store is of format N and
+  this release reads format M`), also a file with tables and no format, which
+  the first releases wrote. It may hold amounts that are still open. Open it
+  with the release that wrote it, settle or write off what is open there, then
+  move the file away and let the router start a new one.
+* **Not a usage store** (`the file is not a usage store: ...`): a database of
+  another application, a file that is no database, or a log or journal
+  without its database. There is nothing in it for the router to settle. Move
+  it away, with the files beside it, or name another state directory in the
+  bindings.
+
+A database restored from a backup of a running program can come with its
+write-ahead log (`usage.sqlite3-wal`). Restore the files together. The router
+reads what the log says before it decides, and a store of this release is
+recovered from it as usual.
+
+A store of this release that the router's user cannot write, a backup that
+came back read-only for instance, is refused when it is opened (`the usage
+store cannot be opened for writing`), not at the first amount it would have to
+hold. Make the file writable for its owner. A read-only file of another
+format or of another application is named as that first, with the advice
+above.
+
 ## Local bindings
 
 | Binding | Purpose | Notes |
@@ -261,7 +327,7 @@ What crosses which boundary:
 | Credentials | Nobody | Children use their native login; MCP tokens stay in the gateway or the binding |
 | Implementer rationale | The reviewer | Not in the first round |
 | Trusted policy, bindings, other runs' artifacts | No model, no child | Never |
-| Run identity, usage, routing reasons | Telemetry | Without prompts, secrets or customer content (TCD-73) |
+| Run identity, usage, routing reason codes | The usage log in the state directory, and metrics and reports made from it | Identifiers, enumerations and numbers only: an event has no field that can hold a prompt, a finding, a path or a secret (ADR 0010). Read by tenant and project |
 
 ## Artifact provenance and retention
 

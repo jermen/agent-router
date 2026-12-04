@@ -1,0 +1,12 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:00:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "reserve_set",
+    "usd": "0.02",
+    "reserved_usd": "0.02"
+  }
+}

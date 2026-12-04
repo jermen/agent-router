@@ -1,0 +1,15 @@
+{
+  "why": "The name of a plan's step is the planner's own word. A dispatch is named by its id.",
+  "base": "dispatch-settled-measured.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/dispatch/node",
+      "value": "rotate-the-acme-root-key"
+    }
+  ],
+  "error": [
+    "node",
+    "Extra inputs are not permitted"
+  ]
+}

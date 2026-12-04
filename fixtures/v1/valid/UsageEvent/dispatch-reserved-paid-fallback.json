@@ -1,0 +1,42 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:01:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "dispatch_reserved",
+    "dispatch": {
+      "agent_run_id": "arun_00000000000000000000000000000021",
+      "attempt": 2,
+      "role": "implementer",
+      "model": "kimi-coder",
+      "manufacturer": "moonshot",
+      "provider": "moonshot",
+      "runtime_adapter": "openai-compatible",
+      "account": "acme-moonshot",
+      "auth": "api_key",
+      "use_mode": "personal_interactive",
+      "pricing": "metered"
+    },
+    "decision": "fallback",
+    "replaces": "gpt-codex",
+    "reasons": [
+      "fallback_quota_exhausted"
+    ],
+    "risk": "low",
+    "task_class": "docs",
+    "required": false,
+    "governing": {
+      "policy_version": "3/0",
+      "registry_version": "2026.12.1"
+    },
+    "input_tokens": 20000,
+    "output_tokens": 4000,
+    "input_usd_per_mtok": "0.6",
+    "output_usd_per_mtok": "2.5",
+    "held_usd": "0.022",
+    "committed_usd": "0.022",
+    "ceiling_usd": "1"
+  }
+}

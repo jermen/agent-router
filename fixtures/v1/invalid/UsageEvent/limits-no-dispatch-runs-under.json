@@ -1,0 +1,12 @@
+{
+  "why": "The limits of one dispatch are bounded, so that every quote is an amount an event can state.",
+  "base": "dispatch-reserved-paid-fallback.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/input_tokens",
+      "value": 1000000001
+    }
+  ],
+  "error": "event.dispatch_reserved.input_tokens"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "Unpriced is the refusal of a model whose price is unknown, and of no other.",
+  "base": "dispatch-refused-for-a-required-step.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/reason",
+      "value": "unpriced"
+    }
+  ],
+  "error": "unpriced is the refusal of a model whose price is unknown"
+}

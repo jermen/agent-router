@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 from conftest import ROOT
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 
 from agent_router.contracts import CONTRACTS, TaskRequest, TaskResult, decide, harness
+from agent_router.contracts.identity import RunIdentity
 
 FIXTURES = list(harness.fixtures(ROOT))
 SCHEMAS = harness.json_schemas()
@@ -103,6 +105,41 @@ def test_equal_amounts_have_one_fingerprint(amount: object) -> None:
 
     assert fingerprint(amount) == fingerprint("1.00")
     assert fingerprint(amount) != fingerprint("1.01")
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [
+        "2026-12-02T10:03:00Z",
+        "2026-12-02T10:03:00+00:00",
+        "2026-12-02T11:03:00+01:00",
+        "2026-12-02T02:03:00-08:00",
+        "2026-12-02T15:48:00.000000+05:45",
+    ],
+)
+def test_one_instant_has_one_digest(moment: str) -> None:
+    """A timestamp has one form, so a record that comes back in local time is the same record."""
+    document = next(f.document for f in FIXTURES if f.id == "valid/RunIdentity/root-execute.json")
+    written = RunIdentity.parse({**document, "created_at": "2026-12-02T10:03:00Z"})
+    again = RunIdentity.parse({**document, "created_at": moment})
+    assert again == written and again.content_digest() == written.content_digest()
+    assert json.loads(again.canonical_json())["created_at"] == "2026-12-02T10:03:00Z"
+    later = RunIdentity.parse({**document, "created_at": "2026-12-02T10:03:01Z"})
+    assert later.content_digest() != written.content_digest()
+    with pytest.raises(ValidationError):
+        RunIdentity.parse({**document, "created_at": "2026-12-02T10:03:00"})
+
+
+@pytest.mark.parametrize("moment", ["9999-12-31T23:59:59-01:00", "0001-01-01T00:00:00+01:00"])
+def test_a_moment_utc_has_no_date_for_is_an_invalid_document(moment: str) -> None:
+    """The ends of the calendar, said in a zone that puts them outside it: refused as a field."""
+    document = next(f.document for f in FIXTURES if f.id == "valid/RunIdentity/root-execute.json")
+    with pytest.raises(ValidationError, match="created_at"):
+        RunIdentity.parse({**document, "created_at": moment})
+    for inside in ("9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59+01:00"):
+        assert (
+            RunIdentity.parse({**document, "created_at": inside}).created_at.utcoffset() is not None
+        )
 
 
 @pytest.mark.parametrize("amount", ["0", "-0", "0.00", "-0.0", "0E+2", 0, -0.0])

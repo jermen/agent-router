@@ -1,0 +1,12 @@
+{
+  "why": "What the person stated lowers the ceiling. A run is not accepted with more than that.",
+  "base": "run-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/event/stated_usd",
+      "value": "0.5"
+    }
+  ],
+  "error": "a run is accepted under the policy's ceiling, lowered by what was stated"
+}
