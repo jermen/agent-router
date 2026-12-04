@@ -1,0 +1,14 @@
+{
+  "contract_version": "1",
+  "answer": [
+    "low",
+    "it is fine"
+  ],
+  "cost": {
+    "basis": "measured",
+    "usd": "0.0039"
+  },
+  "input_tokens": 5210,
+  "output_tokens": 12,
+  "attempts": 1
+}

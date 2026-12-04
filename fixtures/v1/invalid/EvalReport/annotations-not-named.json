@@ -1,0 +1,11 @@
+{
+  "why": "A report names what people made of the answers it was counted with.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/annotations_digest"
+    }
+  ],
+  "error": "annotations_digest"
+}

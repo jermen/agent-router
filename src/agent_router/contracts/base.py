@@ -145,7 +145,8 @@ Usd = Annotated[
 #: Hard bound on the dispatches of one run, far above what any policy allows.
 MAX_DISPATCHES = 1024
 #: One dispatch reports an amount below this (``Usage``); anything larger is a sum.
-SINGLE_CHARGE_LIMIT = Decimal(10) ** 6
+# Written out: a power is taken in the importing process's decimal context, which may be narrow.
+SINGLE_CHARGE_LIMIT = Decimal(1_000_000)
 #: An amount that may be a sum. ``MAX_DISPATCHES`` amounts below the single-charge
 #: limit always fit, so what a ledger accepted it can always add up and report.
 UsdSum = Annotated[

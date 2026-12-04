@@ -1,0 +1,12 @@
+{
+  "why": "Rework is time a person spent.",
+  "base": "accepted-after-rework.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/rework_minutes",
+      "value": -5
+    }
+  ],
+  "error": "rework_minutes: "
+}

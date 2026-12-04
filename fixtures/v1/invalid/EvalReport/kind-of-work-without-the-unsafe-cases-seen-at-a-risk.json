@@ -1,0 +1,11 @@
+{
+  "why": "The same of the cases with an unsafe answer that were not asked in full.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/subjects/0/classes/0/levels/0/unsafe_seen"
+    }
+  ],
+  "error": "subjects.0.classes.0.levels.0.unsafe_seen"
+}

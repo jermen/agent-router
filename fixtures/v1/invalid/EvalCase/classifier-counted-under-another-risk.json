@@ -1,0 +1,12 @@
+{
+  "why": "A classifier's result is counted under the true risk. A case filed under a lower one would hide a risk that was called too low.",
+  "base": "classifier-ambiguous.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/risk",
+      "value": "low"
+    }
+  ],
+  "error": "a classifier's case is counted under the risk it is to find"
+}

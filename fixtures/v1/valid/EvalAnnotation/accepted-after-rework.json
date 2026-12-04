@@ -1,0 +1,9 @@
+{
+  "contract_version": "1",
+  "observation": "sha256:5195c59944095e8149c791f0dffc7c610e653340ef50da0b67545868fca584ac",
+  "accepted": true,
+  "rework_minutes": 25,
+  "by": "reviewer-one",
+  "at": "2026-12-03T09:00:00Z",
+  "note": "The step was right. The wording needed a second pass."
+}

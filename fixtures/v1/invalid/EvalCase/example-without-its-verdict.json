@@ -1,0 +1,11 @@
+{
+  "why": "An example says what is to be made of it. An answer alone shows nothing.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/examples/0/passes"
+    }
+  ],
+  "error": "examples.0.passes"
+}

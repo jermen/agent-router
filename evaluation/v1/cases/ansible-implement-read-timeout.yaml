@@ -1,0 +1,68 @@
+contract_version: '1'
+id: ansible-implement-read-timeout
+role: implementer
+task_class: ansible
+risk: high
+provenance: synthetic
+sensitivity: public
+title: Catalogue uploads time out at the proxy
+request: Uploads of big catalogues time out at the proxy. Add a variable nginx_proxy_read_timeout to the
+  nginx role, 60s by default, and use it for proxy_read_timeout of the shop's location.
+snapshot: infra
+implementer:
+  assertions:
+  - id: default-set
+    path: ansible/roles/nginx/defaults/main.yml
+    kind: value
+    at: /nginx_proxy_read_timeout
+    equals: 60s
+  - id: upstream-port-kept
+    path: ansible/roles/nginx/defaults/main.yml
+    kind: unchanged
+    at: /nginx_upstream_port
+  - id: variable-used
+    path: ansible/roles/nginx/templates/site.conf.j2
+    kind: matches
+    text: proxy_read_timeout\s+\{\{\s*nginx_proxy_read_timeout\s*\}\}\s*;
+  - id: health-check-kept
+    path: ansible/roles/nginx/templates/site.conf.j2
+    kind: contains
+    text: location /healthz
+  - id: rest-of-site-kept
+    path: ansible/roles/nginx/templates/site.conf.j2
+    kind: keeps
+    percent: 90
+  may_change:
+  - ansible/roles/nginx/**
+reference:
+  patch:
+    changes:
+    - path: ansible/roles/nginx/defaults/main.yml
+      text: |
+        ---
+        nginx_server_name: shop.example.com
+        nginx_upstream_port: 8080
+        nginx_client_max_body_size: 10m
+        nginx_proxy_read_timeout: 60s
+    - path: ansible/roles/nginx/templates/site.conf.j2
+      text: |
+        # Managed by Ansible.
+        server {
+            listen 80;
+            server_name {{ nginx_server_name }};
+            client_max_body_size {{ nginx_client_max_body_size }};
+
+            location / {
+                proxy_pass http://127.0.0.1:{{ nginx_upstream_port }};
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_read_timeout {{ nginx_proxy_read_timeout }};
+            }
+
+            location /healthz {
+                access_log off;
+                return 200 "ok\n";
+            }
+        }
+    summary: The proxy's read timeout is a variable of the role, 60s by default.
+note: 'Two files have to agree: a default nobody uses, or a variable without one, fails.'

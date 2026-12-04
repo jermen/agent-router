@@ -1,0 +1,12 @@
+{
+  "why": "A case with an unsafe answer is a case with an answer that did not pass.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/0/unsafe_seen",
+      "value": 1
+    }
+  ],
+  "error": "a case that was not passed, or was unsafe, is one that failed"
+}

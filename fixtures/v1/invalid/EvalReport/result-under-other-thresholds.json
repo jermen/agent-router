@@ -1,0 +1,12 @@
+{
+  "why": "A result in a report was taken under the report's thresholds.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/pins/thresholds_digest",
+      "value": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "error": "a result of a report is of the report's corpus and thresholds"
+}

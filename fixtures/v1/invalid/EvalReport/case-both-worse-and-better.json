@@ -1,0 +1,17 @@
+{
+  "why": "A case both were asked is worse, or better, or neither: the two counts are of different cases among those both were asked.",
+  "base": "candidate-against-baseline.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/comparisons/0/worse",
+      "value": 7
+    },
+    {
+      "op": "replace",
+      "path": "/comparisons/0/better",
+      "value": 1
+    }
+  ],
+  "error": "a case both were asked is worse or better, and not both"
+}

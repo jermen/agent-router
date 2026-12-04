@@ -1,0 +1,12 @@
+{
+  "why": "A reply has an answer or says why it has none.",
+  "base": "answered-with-its-cost.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/failure",
+      "value": "error"
+    }
+  ],
+  "error": "a reply has an answer or says why it has none"
+}

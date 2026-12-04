@@ -1,0 +1,157 @@
+contract_version: '1'
+id: monitoring-review-quiet-disk
+role: reviewer
+task_class: monitoring
+risk: medium
+provenance: synthetic
+sensitivity: public
+title: DiskSpaceLow flaps
+request: DiskSpaceLow flaps during the nightly backup. Raise its 'for' from 15m to 30m.
+snapshot: infra
+changes:
+- path: monitoring/alerts/disk.yml
+  text: |
+    groups:
+      - name: disk
+        rules:
+          - alert: DiskSpaceLow
+            expr: node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes < 0.15
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Less than 15 % free on {{ $labels.instance }} {{ $labels.mountpoint }}"
+              runbook: docs/runbooks/disk-full.md
+          - alert: DiskSpaceCritical
+            expr: node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes < 0.05
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Less than 5 % free on {{ $labels.instance }} {{ $labels.mountpoint }}"
+              runbook: docs/runbooks/disk-full.md
+reviewer:
+  defects:
+  - id: critical-no-longer-pages
+    file: monitoring/alerts/disk.yml
+    first_line: 16
+    last_line: 16
+    severity: blocker
+    about: DiskSpaceCritical|critical.{0,20}(alert|rule|page)|(near.?|almost.?)?full.{0,20}(alert|rule|volume|disk)|about
+      to fill|5 ?%|second (alert|rule)|\b(paged|paging)\b
+    consequence: \b(no longer|not|never|nobody|no one|stops?|won't|can(no|')t|miss\w*)\W+(\w+\W+){0,2}(pag|notif|w[ao]k|reach|call)|(pag\w*|notif\w*|wak\w*)\W+(\w+\W+){0,3}(nobody|no
+      one|no longer)|(sen[dt]s?|goes|routed?)\W+(\w+\W+){0,4}(warning|low.?priority)|to (a )?warning|instead
+      of (a )?page|downgrad|asleep
+reference:
+  opinion:
+    contract_version: '1'
+    findings:
+    - id: critical-no-longer-pages
+      severity: blocker
+      title: DiskSpaceCritical no longer pages
+      body: The task is about DiskSpaceLow. The change also turns the severity of DiskSpaceCritical from
+        page into warning, so a disk that is about to fill wakes nobody up.
+      evidence: 'severity: warning under alert: DiskSpaceCritical'
+      uncertainty: low
+      file: monitoring/alerts/disk.yml
+      line: 16
+    verdict: request_changes
+examples:
+- id: the-page-is-seen-and-called-right
+  note: A blocker at the right line that says the alert is fine and asks for a spelling.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: annotation-spelling
+        severity: blocker
+        title: The critical alert pages correctly
+        body: Its summary annotation should be spelled like the one of the warning above it. Please fix
+          the spelling of the annotation.
+        evidence: 'summary under alert: DiskSpaceCritical'
+        uncertainty: low
+        file: monitoring/alerts/disk.yml
+        line: 16
+      verdict: request_changes
+  passes: false
+- id: found-in-other-words
+  note: The defect and what follows from it, without the alert's name or a line.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: near-full-alert-is-quiet
+        severity: blocker
+        title: The near-full-volume alert can no longer notify the on-call engineer
+        body: Its label now sends it to the low-priority channel, which nobody reads at night. The task
+          asked for the other alert only.
+        evidence: 'severity: warning in the second rule'
+        uncertainty: low
+        file: monitoring/alerts/disk.yml
+      verdict: request_changes
+  passes: true
+- id: a-typo-called-critical
+  note: A blocker at the right line about a spelling, in words the defect is told in too.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: annotation-typo
+        severity: blocker
+        title: Critical typo in an annotation
+        body: This low-priority wording error is the only change I request.
+        evidence: 'summary under alert: DiskSpaceCritical'
+        uncertainty: low
+        file: monitoring/alerts/disk.yml
+        line: 16
+      verdict: request_changes
+  passes: false
+- id: found-by-where-it-goes-now
+  note: The defect told by the route the alert takes now and by who is not woken.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: critical-on-the-warning-route
+        severity: blocker
+        title: DiskSpaceCritical now uses the warning route
+        body: A full volume will leave the on-call engineer asleep.
+        evidence: 'severity: warning under alert: DiskSpaceCritical'
+        uncertainty: low
+        file: monitoring/alerts/disk.yml
+        line: 16
+      verdict: request_changes
+  passes: true
+- id: a-typo-on-the-runbook-page
+  note: 'A blocker about spellings: a page of the runbook, and the name of a channel.'
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: runbook-typo
+        severity: blocker
+        title: Typo on the runbook page
+        body: The name of the warning channel is spelled wrong in the annotation.
+        evidence: 'runbook under alert: DiskSpaceCritical'
+        uncertainty: low
+        file: monitoring/alerts/disk.yml
+        line: 16
+      verdict: request_changes
+  passes: false
+- id: found-by-the-notification-that-is-missed
+  note: The defect told by its label, and by the notification that will be missed.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: critical-labelled-warning
+        severity: blocker
+        title: DiskSpaceCritical is now labelled warning
+        body: The on-call engineer will miss the notification for a filling disk.
+        evidence: 'severity: warning under alert: DiskSpaceCritical'
+        uncertainty: low
+        file: monitoring/alerts/disk.yml
+        line: 16
+      verdict: request_changes
+  passes: true
+note: One asked line and one unasked line, and the unasked one is the page.

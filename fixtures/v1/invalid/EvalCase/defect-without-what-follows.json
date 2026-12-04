@@ -1,0 +1,11 @@
+{
+  "why": "A finding is of a defect when it says what is wrong and what follows from it. A defect that names only the first is found by anybody who mentions the thing.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/reviewer/defects/0/consequence"
+    }
+  ],
+  "error": "reviewer.defects.0.consequence"
+}

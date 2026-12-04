@@ -1,0 +1,11 @@
+{
+  "why": "A kind of work says what was passed at each risk: up to a risk is every risk below it.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/subjects/0/classes/0/levels"
+    }
+  ],
+  "error": "subjects.0.classes.0.levels"
+}

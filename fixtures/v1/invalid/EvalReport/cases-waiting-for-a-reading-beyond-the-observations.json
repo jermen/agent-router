@@ -1,0 +1,22 @@
+{
+  "base": "answers-nobody-has-read.json",
+  "error": "a case asked in full was asked as often as the report says, and a case that failed was asked",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/observations",
+      "value": 41
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/observations",
+      "value": 41
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cost/measured",
+      "value": 41
+    }
+  ],
+  "why": "A case that waits for a reading was asked in full as well: fourteen cases asked three times are 42 questions, and 41 observations cannot hold them."
+}

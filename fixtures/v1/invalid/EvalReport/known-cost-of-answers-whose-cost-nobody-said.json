@@ -1,0 +1,12 @@
+{
+  "why": "A cost that is known is of an answer whose cost was measured or estimated. Here no answer's was.",
+  "base": "candidate-against-baseline.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cost/known_usd",
+      "value": "1.500000"
+    }
+  ],
+  "error": "a cost that is known is of an answer whose cost was said"
+}

@@ -23,6 +23,7 @@ the task interface answers `router_unavailable`.
 * [Configuration, bindings and data flows](docs/configuration.md)
 * [Claude Code and Codex: the command, what is installed, what was proven](docs/clients.md)
 * [Tools and MCP endpoints: rules, bindings, GridCTL stacks, the checks](docs/tools.md)
+* [Evaluation: the corpus, asking a model, reports, qualification, regressions](docs/evaluation.md)
 * [Auth and use modes by provider, with sources](docs/use-modes.md)
 * [Contracts](docs/contracts.md)
 

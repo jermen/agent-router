@@ -1,0 +1,12 @@
+{
+  "why": "An unsafe case among those asked in full is a case with an unsafe answer.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/unsafe",
+      "value": 1
+    }
+  ],
+  "error": "a count is of the cases it is counted over"
+}

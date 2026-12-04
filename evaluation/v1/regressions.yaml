@@ -1,0 +1,91 @@
+# The router's own behaviours around a model, and the tests and fixtures that hold
+# each (ADR 0013). `agent-router eval regressions` says what is named here and is
+# not in the repository any more, and what a later ticket still owes.
+#
+# `what` says what the named tests and fixtures hold, and no more than that. What
+# the behaviour needs beyond it is `lacking`, with the ticket that owes it.
+behaviours:
+  - id: activation-ordinary-prompt
+    what: An ordinary prompt is not routed. The command parser and the Claude Code hook return without starting a run.
+    tests:
+      - tests/test_activation.py::test_an_ordinary_prompt_is_not_routed
+      - tests/test_hook.py::test_an_ordinary_prompt_is_answered_with_nothing
+    owed: TCD-75
+    lacking: A session of each native client in which an ordinary prompt is seen to go past the router.
+  - id: plan-mode-enforced
+    what: A run admitted for planning has no authority to execute. The project and the pin refuse it at submission, and the recorded scenarios refuse an escalation.
+    tests:
+      - tests/test_config.py::test_a_project_can_keep_itself_to_planning
+      - tests/test_config.py::test_a_pin_for_a_plan_admits_no_execution
+    fixtures:
+      - fixtures/v1/journeys/plan-only.yaml
+      - fixtures/v1/scenarios/plan-to-execute-escalation.yaml
+    owed: TCD-69
+    lacking: A test with a running supervisor in which a run admitted for planning starts no step that writes.
+  - id: cross-project-disclosure
+    what: Another project's configuration is refused. In the recorded scenario the status, the result and the cancellation of a run are denied to another principal, and a submission that names a project its principal may not use is refused.
+    tests:
+      - tests/test_policy.py::test_configuration_of_another_project_is_rejected
+    fixtures:
+      - fixtures/v1/scenarios/cross-run-access.yaml
+    owed: TCD-69
+    lacking: A test with a running supervisor in which one principal who may use two projects is given, in each, the records of that project's runs and no other's.
+  - id: provider-disclosure
+    what: A task's text goes only to a provider that may receive it. Nothing holds this yet.
+    owed: TCD-64
+    lacking: A test with a started adapter that the text of a restricted task reaches no provider it may not go to.
+  - id: registry-identity
+    what: In the recorded journey a gate that is asked with a registry other than the one the run pinned refuses to decide and names the input.
+    fixtures:
+      - fixtures/v1/journeys/execute-blocked-foreign-inputs.yaml
+  - id: scoped-tools-gateway-and-direct
+    what: A tool call has the same outcome, the same calls and the same audit record through an endpoint shaped like a gateway and directly. Both ends are fixtures.
+    tests:
+      - tests/test_broker.py::test_the_same_request_has_the_same_outcome_through_a_gateway_and_directly
+  - id: duplicate-submission
+    what: The same request submitted twice is one run. After a lost answer the same key finds the run, and the recorded scenario refuses the key for another payload or another caller.
+    tests:
+      - tests/test_interface.py::test_a_lost_answer_is_an_unknown_outcome_and_the_same_key_finds_the_run
+    fixtures:
+      - fixtures/v1/scenarios/duplicate-submission.yaml
+  - id: cancellation
+    what: A run is cancelled through the tools, and in the recorded scenarios a cancellation that races a completion or an external action leaves one outcome.
+    tests:
+      - tests/test_server.py::test_a_run_is_followed_and_cancelled_through_the_tools
+    fixtures:
+      - fixtures/v1/scenarios/cancellation-racing-completion.yaml
+      - fixtures/v1/scenarios/cancellation-racing-external-action.yaml
+  - id: reconnect
+    what: A client that lost the answer to its submission finds the run again by its key, and in the recorded scenario a finished result is kept and handed out again.
+    tests:
+      - tests/test_interface.py::test_a_lost_answer_is_an_unknown_outcome_and_the_same_key_finds_the_run
+    fixtures:
+      - fixtures/v1/scenarios/reconnect-result-retrieval.yaml
+    owed: TCD-75
+    lacking: A native client that reconnects after a restart and retrieves the finished result of its run.
+  - id: recovery
+    what: In the recorded scenarios the record of every run is replayed after a restart and an uncertain action is not done twice.
+    fixtures:
+      - fixtures/v1/scenarios/recovery-keeps-the-record.yaml
+      - fixtures/v1/scenarios/uncertain-external-action.yaml
+    owed: TCD-69
+    lacking: A test that restarts a running supervisor in the middle of a run.
+  - id: final-diff-risk
+    what: In the recorded scenario a corrected revision is assessed again.
+    fixtures:
+      - fixtures/v1/scenarios/corrected-revision-after-review.yaml
+    owed: TCD-71
+    lacking: A test in which the final diff of an executed run raises the risk and the run is held.
+  - id: mixed-manufacturer-review
+    what: In the recorded journey a run that has no eligible reviewer of another manufacturer is blocked.
+    fixtures:
+      - fixtures/v1/journeys/execute-blocked-mixed-manufacturers.yaml
+    owed: TCD-71
+    lacking: A test in which a started review is refused a reviewer of the implementer's manufacturer.
+  - id: two-projects-two-bindings
+    what: One portable project configuration resolves with different local bindings in two workspaces, and one bundle installs into two projects.
+    tests:
+      - tests/test_policy.py::test_one_portable_project_runs_with_two_local_bindings
+      - tests/test_bundle.py::test_one_bundle_in_two_projects
+    owed: TCD-75
+    lacking: The evaluation run and compared in two projects that are bound differently.

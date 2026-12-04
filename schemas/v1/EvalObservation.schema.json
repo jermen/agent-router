@@ -1,0 +1,755 @@
+{
+  "$defs": {
+    "Complexity": {
+      "enum": [
+        "trivial",
+        "simple",
+        "moderate",
+        "complex"
+      ],
+      "title": "Complexity",
+      "type": "string"
+    },
+    "Cost": {
+      "additionalProperties": false,
+      "description": "An amount of money together with how much is actually known about it.\n\n``unknown`` and ``subscription`` carry no amount on purpose: a missing price is\nnever reported as zero and a subscription has no reliable marginal price.",
+      "properties": {
+        "basis": {
+          "enum": [
+            "measured",
+            "estimated",
+            "subscription",
+            "unknown"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usd"
+        }
+      },
+      "required": [
+        "basis"
+      ],
+      "title": "Cost",
+      "type": "object"
+    },
+    "EvalAnswer": {
+      "additionalProperties": false,
+      "description": "What a model answered, in the contract of its role. One of the four.",
+      "properties": {
+        "claim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRiskClaim"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "opinion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewOpinion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "patch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvalPatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanProposal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "EvalAnswer",
+      "type": "object"
+    },
+    "EvalPatch": {
+      "additionalProperties": false,
+      "description": "An implementer's answer: the files it changed, each whole.",
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/FileChange"
+          },
+          "maxItems": 200,
+          "title": "Changes",
+          "type": "array"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "maxLength": 20000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summary"
+        }
+      },
+      "required": [
+        "changes"
+      ],
+      "title": "EvalPatch",
+      "type": "object"
+    },
+    "EvalPins": {
+      "additionalProperties": false,
+      "description": "Exactly what was asked, of what, under which thresholds.",
+      "properties": {
+        "adapter": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "adapter_version": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Adapter Version",
+          "type": "string"
+        },
+        "corpus": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Corpus",
+          "type": "string"
+        },
+        "corpus_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Corpus Digest",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "model_name": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Model Name",
+          "type": "string"
+        },
+        "policy_version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Policy Version"
+        },
+        "prompt_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Prompt Digest",
+          "type": "string"
+        },
+        "registry_version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registry Version"
+        },
+        "thresholds_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Thresholds Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "corpus",
+        "corpus_digest",
+        "thresholds_digest",
+        "model",
+        "model_name",
+        "adapter",
+        "adapter_version",
+        "prompt_digest"
+      ],
+      "title": "EvalPins",
+      "type": "object"
+    },
+    "EvalUsage": {
+      "additionalProperties": false,
+      "properties": {
+        "attempts": {
+          "default": 1,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Attempts",
+          "type": "integer"
+        },
+        "cost": {
+          "$ref": "#/$defs/Cost"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Tokens"
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Tokens"
+        }
+      },
+      "required": [
+        "cost",
+        "duration_ms"
+      ],
+      "title": "EvalUsage",
+      "type": "object"
+    },
+    "FileChange": {
+      "additionalProperties": false,
+      "description": "A file as it is after a change. No text: the file is removed.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 60000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "FileChange",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "evidence": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Evidence",
+          "type": "string"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "resolved": {
+          "default": false,
+          "title": "Resolved",
+          "type": "boolean"
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "warning",
+            "suggestion"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "title",
+        "body",
+        "evidence",
+        "uncertainty"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "Level": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Level",
+      "type": "string"
+    },
+    "ModelRiskClaim": {
+      "additionalProperties": false,
+      "description": "Structured classifier output. A claim, never proof of low risk.",
+      "properties": {
+        "blast_radius": {
+          "$ref": "#/$defs/Level"
+        },
+        "complexity": {
+          "$ref": "#/$defs/Complexity"
+        },
+        "data_sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "dependencies": {
+          "default": [],
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "production_impact": {
+          "title": "Production Impact",
+          "type": "boolean"
+        },
+        "rationale": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "required_capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Required Capabilities",
+          "type": "array"
+        },
+        "reversibility": {
+          "enum": [
+            "reversible",
+            "hard_to_reverse",
+            "irreversible"
+          ],
+          "title": "Reversibility",
+          "type": "string"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "source": {
+          "const": "model",
+          "title": "Source",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "source",
+        "model",
+        "risk",
+        "complexity",
+        "blast_radius",
+        "uncertainty",
+        "reversibility",
+        "production_impact",
+        "data_sensitivity",
+        "rationale"
+      ],
+      "title": "ModelRiskClaim",
+      "type": "object"
+    },
+    "PlanProposal": {
+      "additionalProperties": false,
+      "description": "Planner output. A claim: it carries no limits, routing, cost or identifiers.\n\nAnything else a planner writes (a model to use, a budget, an approval, a\nstatement that review is unnecessary) is an unknown field and does not validate.",
+      "properties": {
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/ProposedNode"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Nodes",
+          "type": "array"
+        },
+        "rationale": {
+          "anyOf": [
+            {
+              "maxLength": 20000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rationale"
+        }
+      },
+      "required": [
+        "contract_version",
+        "nodes"
+      ],
+      "title": "PlanProposal",
+      "type": "object"
+    },
+    "ProposedNode": {
+      "additionalProperties": false,
+      "description": "One unit of work as the planner describes it.",
+      "properties": {
+        "capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "depends_on": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "instructions": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "investigator",
+            "implementer",
+            "integrator",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "write_scope": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Write Scope",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "title",
+        "instructions"
+      ],
+      "title": "ProposedNode",
+      "type": "object"
+    },
+    "ReviewOpinion": {
+      "additionalProperties": false,
+      "description": "What a reviewer returns: findings and a verdict.\n\nThis is the whole of the reviewer's own output and, like all model output, a\nclaim. Who reviewed, which revision, and what they were given is recorded by\nthe router in ``ReviewResult`` and cannot be stated here.",
+      "properties": {
+        "contract_version": {
+          "const": "1",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "findings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "verdict": {
+          "enum": [
+            "approve",
+            "request_changes",
+            "abstain"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract_version",
+        "verdict"
+      ],
+      "title": "ReviewOpinion",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "Sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:EvalObservation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One answer of one model to one case, or that there was none.",
+  "properties": {
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EvalAnswer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "arm": {
+      "enum": [
+        "baseline",
+        "candidate"
+      ],
+      "title": "Arm",
+      "type": "string"
+    },
+    "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+    },
+    "case": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Case",
+      "type": "string"
+    },
+    "case_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Case Digest",
+      "type": "string"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "failure": {
+      "anyOf": [
+        {
+          "enum": [
+            "timeout",
+            "invalid_output",
+            "refused",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Failure"
+    },
+    "pins": {
+      "$ref": "#/$defs/EvalPins"
+    },
+    "repetition": {
+      "maximum": 20,
+      "minimum": 1,
+      "title": "Repetition",
+      "type": "integer"
+    },
+    "request_digest": {
+      "anyOf": [
+        {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Request Digest"
+    },
+    "role": {
+      "enum": [
+        "classifier",
+        "planner",
+        "implementer",
+        "reviewer"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "usage": {
+      "$ref": "#/$defs/EvalUsage"
+    }
+  },
+  "required": [
+    "contract_version",
+    "case",
+    "case_digest",
+    "role",
+    "arm",
+    "repetition",
+    "pins",
+    "at",
+    "usage"
+  ],
+  "title": "EvalObservation",
+  "type": "object"
+}

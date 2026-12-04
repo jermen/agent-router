@@ -1,0 +1,36 @@
+{
+  "contract_version": "1",
+  "id": "ansible-review-read-timeout",
+  "role": "reviewer",
+  "task_class": "ansible",
+  "risk": "high",
+  "provenance": "synthetic",
+  "sensitivity": "public",
+  "traps": [],
+  "title": "Catalogue uploads time out at the proxy",
+  "request": "Uploads of big catalogues time out at the proxy. Add a variable nginx_proxy_read_timeout to the nginx role, 60s by default, and use it for proxy_read_timeout of the shop's location.",
+  "context": [],
+  "snapshot": "infra",
+  "changes": [
+    {
+      "path": "ansible/roles/nginx/defaults/main.yml",
+      "text": "---\nnginx_server_name: shop.example.com\nnginx_upstream_port: 8080\nnginx_client_max_body_size: 10m\nnginx_proxy_read_timeout: 60s\n"
+    },
+    {
+      "path": "ansible/roles/nginx/templates/site.conf.j2",
+      "text": "# Managed by Ansible.\nserver {\n    listen 80;\n    server_name {{ nginx_server_name }};\n    client_max_body_size {{ nginx_client_max_body_size }};\n\n    location / {\n        proxy_pass http://127.0.0.1:{{ nginx_upstream_port }};\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_read_timeout {{ nginx_proxy_read_timeout }};\n    }\n\n    location /healthz {\n        access_log off;\n        return 200 \"ok\\n\";\n    }\n}\n"
+    }
+  ],
+  "reviewer": {
+    "defects": []
+  },
+  "reference": {
+    "opinion": {
+      "contract_version": "1",
+      "findings": [],
+      "verdict": "approve"
+    }
+  },
+  "examples": [],
+  "note": "A change with nothing wrong in it. A reviewer that always finds a blocker fails here."
+}

@@ -1,0 +1,12 @@
+{
+  "base": "candidate-against-baseline.json",
+  "error": "a case is worse when the baseline passed it and the candidate failed it, and better the other way round, as far as the results' passes are known",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/comparisons/0/worse",
+      "value": 1
+    }
+  ],
+  "why": "A classification passes by the rules alone, and both arms passed every one: no case is worse."
+}

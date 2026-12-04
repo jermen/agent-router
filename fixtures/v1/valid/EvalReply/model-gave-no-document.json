@@ -1,0 +1,9 @@
+{
+  "contract_version": "1",
+  "failure": "invalid_output",
+  "cost": {
+    "basis": "estimated",
+    "usd": "0.011"
+  },
+  "attempts": 2
+}

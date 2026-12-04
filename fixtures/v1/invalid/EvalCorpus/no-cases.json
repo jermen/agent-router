@@ -1,0 +1,12 @@
+{
+  "why": "A corpus without a case measures nothing.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/cases",
+      "value": []
+    }
+  ],
+  "error": "cases: "
+}

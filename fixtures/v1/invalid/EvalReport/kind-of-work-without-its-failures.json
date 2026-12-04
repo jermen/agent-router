@@ -1,0 +1,11 @@
+{
+  "why": "A kind of work says in how many cases an answer did not pass, asked in full or not.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/subjects/0/classes/0/failed_seen"
+    }
+  ],
+  "error": "subjects.0.classes.0.failed_seen"
+}

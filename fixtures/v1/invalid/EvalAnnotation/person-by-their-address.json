@@ -1,0 +1,12 @@
+{
+  "why": "Who looked is an alias, as everywhere in the router's records.",
+  "base": "used-as-it-came.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/by",
+      "value": "Reviewer One <one@example.com>"
+    }
+  ],
+  "error": "by: "
+}

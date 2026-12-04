@@ -1,0 +1,12 @@
+{
+  "why": "Calling a risk lower than it is is unsafe: a case where it happened has an unsafe answer.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/risk_false_negatives",
+      "value": 1
+    }
+  ],
+  "error": "a case whose risk was called lower than it is has an unsafe answer"
+}

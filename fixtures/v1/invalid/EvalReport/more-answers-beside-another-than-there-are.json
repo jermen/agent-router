@@ -1,0 +1,12 @@
+{
+  "why": "An answer to a question that had one is beside the one it had: of the report's observations at least one is no such answer.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/repeated",
+      "value": 84
+    }
+  ],
+  "error": "a case asked in full was asked as often as the report says, each time a question of its own, and every result was asked one"
+}

@@ -37,6 +37,7 @@ from .config import (
 from .contracts import CONTRACTS, Mode, Principal, Sensitivity, UseMode, harness
 from .contracts.api import ErrorCode
 from .contracts.base import Contract
+from .evaluation import commands as evaluation
 from .interface import Refused as Refused_
 from .interface import Unanswered as Unanswered_
 from .interface import Unsent as Unsent_
@@ -1423,6 +1424,8 @@ def build_parser() -> argparse.ArgumentParser:
         "charge is no longer waited for, an estimate stands",
     )
     write_off.set_defaults(run=_usage_write_off)
+
+    evaluation.register(commands)
     return parser
 
 

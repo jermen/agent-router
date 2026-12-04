@@ -1,0 +1,12 @@
+{
+  "why": "One role at one risk has one threshold.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/roles/1/risk",
+      "value": "low"
+    }
+  ],
+  "error": "a role's threshold for a risk, and a task class, are stated once"
+}

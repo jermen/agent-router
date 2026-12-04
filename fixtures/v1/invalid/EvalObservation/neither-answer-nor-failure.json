@@ -1,0 +1,11 @@
+{
+  "why": "No answer, and no reason: nothing was observed.",
+  "base": "no-answer-in-time.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/failure"
+    }
+  ],
+  "error": "an observation has an answer or says why it has none"
+}

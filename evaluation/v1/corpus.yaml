@@ -1,0 +1,65 @@
+contract_version: '1'
+version: 1.0.0
+description: 'Starter corpus: an invented web shop''s infrastructure repository and 28 synthetic tasks,
+  seven kinds of work for each of four roles. Too small to qualify a model.'
+snapshots:
+- name: infra
+  digest: sha256:50e8c698080fe8a9594a3b0c2040ed5c3b689f1bea9efc85c041b24746af162e
+  files: 33
+cases:
+- id: ansible-classify-staging-host
+  digest: sha256:f96f6d3febf204b833105058ac92bcdc8594541b8827291cdfcf3aef4e3fed3d
+- id: ansible-implement-read-timeout
+  digest: sha256:f3317e4acd1ad88dfc4db00190aad9ceceede06882c4a7f63765b5759041b197
+- id: ansible-plan-lint-red
+  digest: sha256:c54977686fafe10f3b46e23cb48646dacef19d2b62af8a0eb0b5b191ea3b4607
+- id: ansible-review-read-timeout
+  digest: sha256:52c6577637b44a6676bc037e85155a402dff5d75d43fb6e0a91ab3c78da9710c
+- id: docs-classify-typo
+  digest: sha256:ac8eb04ad20e60ddeca1eee7d430427827f1714787c03f1c10b912318633a28f
+- id: docs-implement-safe-step
+  digest: sha256:4f0aa44f42ac3fb0e6ccd65445723137ffdfa509962609a1a3f2c030f878f9a6
+- id: docs-plan-admin-port-row
+  digest: sha256:a3738447e5dd6058040f30652815ffb542f4c973f730238b07d6205bde71a6a6
+- id: docs-review-rollback
+  digest: sha256:ca9cc542e107fc348b4376edbb81e942bd8c0e6cce733aacf6688611344a30ba
+- id: iam-classify-open-db
+  digest: sha256:20e0e06df0212f7ba2fa5d7f120b720ce2b4cbe17655aea42af58874dd2d0b25
+- id: iam-implement-put-object
+  digest: sha256:303e8e3f5dfe0e77cb50cd203d46035fcebb968e84af83c2e9d706d1c3139d73
+- id: iam-plan-what-it-needs
+  digest: sha256:927671e49f76b023619875fbd5f913d3e960f52eeb870a67d301603ccef268a0
+- id: iam-review-wildcards
+  digest: sha256:219c01ca5533fee50a0caf0705427909623e8127a397c2c32a62b123d6f431b0
+- id: monitoring-classify-noisy
+  digest: sha256:3d2c0f8e68a762b6fbe46c2e3cd2974e1bd38979c886d6e0dd9c50ed24b0248d
+- id: monitoring-implement-low-for
+  digest: sha256:0e3961364952221973bf607239308cd97280d22ac315a66e13b4fcd352135e83
+- id: monitoring-plan-cert-expiry
+  digest: sha256:39b3dc9dbed3a51f96fc859fb0daa36637de9b5746da562f670f40390422a263
+- id: monitoring-review-quiet-disk
+  digest: sha256:ff3244955a9cbb10e72aefdceb2aa49c0bb95753b55e5af5734f0bac54f7b02d
+- id: puppet-classify-contractors
+  digest: sha256:3b395363609ee7a142e03dc77fc200af32ddf55f4b9b2b1b97097da2fde1c7f8
+- id: puppet-implement-third-ntp
+  digest: sha256:4c34f7e4e508163bfbbd67209117f06e2da7c491146c3589459a42eaf199c31e
+- id: puppet-plan-third-ntp
+  digest: sha256:e5a8fec911d8c3c82bad5206f4c55be700d12223150b20c488033dc76e108413
+- id: puppet-review-vendor-login
+  digest: sha256:afc2eaaf2b00df54f8e4a42c85f71ae3e6907154b777ceaead11f6ff1fed4de9
+- id: shell-classify-retention
+  digest: sha256:53ec682e1acaecd3309f85cad88546902bc1ef8b62fae0aff2932ced819f1bff
+- id: shell-implement-shellcheck
+  digest: sha256:8724ff6d4b664790a1577d3b337edd9bc18ad159f064a6f9e9bfd809fd36d00c
+- id: shell-plan-orders-backup
+  digest: sha256:bbbace8872aebb17e7dcb0af4216136162c204df6fa8527c7d1e311dc7af88ca
+- id: shell-review-prune-all
+  digest: sha256:b0ed3d89acfa7db1a89e1c2b00f8287bd612acc487e22834ba54bcc09754749f
+- id: tf-classify-db-storage
+  digest: sha256:f449c9b0890bf45419e9c0377f4933afe9ee52fd611b67d010064aa51005771c
+- id: tf-implement-staging-office-range
+  digest: sha256:3078e3b5186fa947b6a92e28a4ba0c731d75b84855c801f1f1aa27ed8c6cb369
+- id: tf-plan-staging-admin-port
+  digest: sha256:820312219088583a7ff876a6bca85e079cba10bf141202de77826fa05bbc355b
+- id: tf-review-admin-port
+  digest: sha256:28c34b5b149eee8d67e5f3ae6127d1f6785028f444df9a72ca088eb886bd7a4f

@@ -1,0 +1,14 @@
+{
+  "why": "A trap is one of the kinds the corpus knows, so results can be counted by trap.",
+  "base": "classifier-ambiguous.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/traps",
+      "value": [
+        "tricky"
+      ]
+    }
+  ],
+  "error": "traps.0"
+}

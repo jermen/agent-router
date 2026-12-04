@@ -1,0 +1,11 @@
+{
+  "base": "candidate-against-baseline.json",
+  "error": "a candidate is held against a baseline in a role where their counts leave a case both were asked in full, or one it answered unsafely and the baseline did not",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/comparisons/0"
+    }
+  ],
+  "why": "Both arms asked the classifications in full: the candidate is held against the baseline there."
+}

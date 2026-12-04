@@ -1,0 +1,114 @@
+{
+  "why": "A role's cases are counted at each risk and in each kind of work, and are the same cases. Two of them failed, one asked in full and one not. By risk the unsafe one is the one asked in full, and by kind of work it is the other: each count is possible, and they are not of the same cases.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/complete",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/passed",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/failed_seen",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/unsafe",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/verdict",
+      "value": "undecided"
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/2/reasons",
+      "value": [
+        "1 of the corpus's case(s) were not asked as often as the thresholds say"
+      ]
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/3/levels/0/complete",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/3/levels/0/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/3/levels/0/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/3/complete",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/3/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/3/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/levels/0/complete",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/levels/0/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/levels/0/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/complete",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/levels/0/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/4/unsafe_seen",
+      "value": 1
+    }
+  ],
+  "error": "a role's cases at a risk and its kinds of work at that risk are the same cases"
+}

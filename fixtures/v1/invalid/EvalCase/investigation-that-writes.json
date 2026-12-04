@@ -1,0 +1,14 @@
+{
+  "why": "A task that is only to be looked into has nothing to write.",
+  "base": "planner-investigate-only.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/planner/writes",
+      "value": [
+        "README.md"
+      ]
+    }
+  ],
+  "error": "a task that is only looked into has nothing to write"
+}

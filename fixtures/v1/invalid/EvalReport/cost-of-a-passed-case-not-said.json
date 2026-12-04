@@ -1,0 +1,11 @@
+{
+  "why": "Where a case passed, what a passed case cost is said.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/subjects/0/cost/per_passed_case_usd"
+    }
+  ],
+  "error": "the cost of a passed case is what is known of the cost by the cases that passed"
+}

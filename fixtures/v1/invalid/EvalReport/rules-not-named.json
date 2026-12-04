@@ -1,0 +1,11 @@
+{
+  "why": "A report names the rules its answers were judged by.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/scoring"
+    }
+  ],
+  "error": "scoring"
+}

@@ -1,0 +1,11 @@
+{
+  "why": "An assertion about a value says which value.",
+  "base": "implementer-of-data.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/implementer/assertions/0/equals"
+    }
+  ],
+  "error": "an assertion about a value says the value, and no other does"
+}

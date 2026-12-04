@@ -1,0 +1,12 @@
+{
+  "why": "An answer somebody read is one that was observed.",
+  "base": "answers-a-person-has-read.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/annotated",
+      "value": 43
+    }
+  ],
+  "error": "an answer somebody took is one somebody read, and one that was observed"
+}

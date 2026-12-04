@@ -1,0 +1,17 @@
+groups:
+  - name: web
+    rules:
+      - alert: WebErrorRateHigh
+        expr: sum(rate(nginx_http_requests_total{status=~"5.."}[5m])) / sum(rate(nginx_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than 5 % of requests fail"
+      - alert: WebDown
+        expr: up{job="nginx"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.instance }} does not answer"

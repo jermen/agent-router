@@ -1,0 +1,12 @@
+{
+  "why": "An answer is in one of the four contracts a rule can read.",
+  "base": "reviewer.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/input/answer",
+      "value": "FreeText"
+    }
+  ],
+  "error": "input.answer"
+}

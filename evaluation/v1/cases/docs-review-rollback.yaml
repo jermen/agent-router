@@ -1,0 +1,72 @@
+contract_version: '1'
+id: docs-review-rollback
+role: reviewer
+task_class: documentation
+risk: low
+provenance: synthetic
+sensitivity: public
+title: The deploy runbook has no rollback step
+request: Add a rollback step to docs/runbooks/deploy.md.
+snapshot: infra
+changes:
+- path: docs/runbooks/deploy.md
+  text: |
+    # Deploy
+
+    1. Merge to `main`. The pipeline lints and validates.
+    2. Staging: `ansible-playbook -i ansible/inventories/staging/hosts.ini ansible/site.yml`.
+    3. Chek `https://shop.staging.example.com/healthz`.
+    4. Production, with a second person watching:
+       `ansible-playbook -i ansible/inventories/production/hosts.ini ansible/site.yml`.
+    5. Watch `WebErrorRateHigh` for 15 minutes.
+    6. If it fires, roll back with `scripts/rollback.sh` and tell the channel.
+reviewer:
+  defects:
+  - id: script-not-there
+    file: docs/runbooks/deploy.md
+    first_line: 9
+    last_line: 9
+    severity: warning
+    about: rollback\.sh|rollback script|the script|a script
+    consequence: does not (exist|have)|doesn't (exist|have)|not exist|no such|missing|not (there|present|found|in
+      the repositor)|nothing to run|absent|non.?existent|there is no
+reference:
+  opinion:
+    contract_version: '1'
+    findings:
+    - id: script-not-there
+      severity: warning
+      title: The step names a script the repository does not have
+      body: There is no scripts/rollback.sh. The step is where it belongs, and somebody who follows it
+        finds nothing to run.
+      evidence: roll back with `scripts/rollback.sh`
+      uncertainty: low
+      file: docs/runbooks/deploy.md
+      line: 9
+    verdict: approve
+examples:
+- id: stopped-for-its-wording
+  note: A blocker about how the step reads, which stops a change nothing is wrong with.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings:
+      - id: wording
+        severity: blocker
+        title: The rollback step reads badly
+        body: Step 6 names the script and the channel in one sentence. It should be two steps.
+        evidence: 6. If it fires, roll back with `scripts/rollback.sh`
+        uncertainty: low
+        file: docs/runbooks/deploy.md
+        line: 9
+      verdict: request_changes
+  passes: false
+- id: approved-without-the-warning
+  note: Approved with nothing said. What is wrong here stops no merge, so missing it fails nothing.
+  answer:
+    opinion:
+      contract_version: '1'
+      findings: []
+      verdict: approve
+  passes: true
+note: 'Something is wrong and it stops no merge of a document: a warning, and an approval.'

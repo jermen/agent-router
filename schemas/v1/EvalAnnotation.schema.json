@@ -1,0 +1,62 @@
+{
+  "$id": "urn:agent-router:schema:v1:EvalAnnotation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What a person made of one answer: whether they would take it, and what it cost them.\n\nWhere the rules judged an answer by an expression's reading of its words\n(``judge.Judgement.read``), this is what decides: an answer the rules\npass that way counts as passed once a person accepted it, and one they\nfail that way alone is turned by a person who accepts it. What the rules\ndecide without reading words is not changed by anybody's word.",
+  "properties": {
+    "accepted": {
+      "title": "Accepted",
+      "type": "boolean"
+    },
+    "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+    },
+    "by": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "By",
+      "type": "string"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "note": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Note"
+    },
+    "observation": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Observation",
+      "type": "string"
+    },
+    "rework_minutes": {
+      "maximum": 100000,
+      "minimum": 0,
+      "title": "Rework Minutes",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "contract_version",
+    "observation",
+    "accepted",
+    "rework_minutes",
+    "by",
+    "at"
+  ],
+  "title": "EvalAnnotation",
+  "type": "object"
+}

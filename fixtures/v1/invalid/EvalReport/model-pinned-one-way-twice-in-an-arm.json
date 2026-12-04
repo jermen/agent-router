@@ -1,0 +1,1145 @@
+{
+  "why": "A model pinned one way is in an arm of a report once: twice, its observations would be counted twice.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/subjects/-",
+      "value": {
+        "accepted": 0,
+        "annotated": 0,
+        "arm": "candidate",
+        "cells": [
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "reasons": [
+              "1 case(s) decide nothing: the thresholds ask for 20"
+            ],
+            "risk": "low",
+            "role": "classifier",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 7935,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "reasons": [
+              "1 case(s) decide nothing: the thresholds ask for 30"
+            ],
+            "risk": "medium",
+            "role": "classifier",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 7935,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 3,
+            "failed_seen": 0,
+            "in_corpus": 3,
+            "passed": 3,
+            "passed_share": {
+              "high": 10000,
+              "low": 4385
+            },
+            "reasons": [
+              "3 case(s) decide nothing: the thresholds ask for 40"
+            ],
+            "risk": "high",
+            "role": "classifier",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 5615,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 2,
+            "failed_seen": 0,
+            "in_corpus": 2,
+            "passed": 2,
+            "passed_share": {
+              "high": 10000,
+              "low": 3423
+            },
+            "reasons": [],
+            "risk": "critical",
+            "role": "classifier",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 6577,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "no_threshold"
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "reasons": [
+              "1 case(s) decide nothing: the thresholds ask for 20"
+            ],
+            "risk": "low",
+            "role": "planner",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 7935,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "reasons": [
+              "1 case(s) decide nothing: the thresholds ask for 30"
+            ],
+            "risk": "medium",
+            "role": "planner",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 7935,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 5,
+            "failed_seen": 0,
+            "in_corpus": 5,
+            "passed": 5,
+            "passed_share": {
+              "high": 10000,
+              "low": 5655
+            },
+            "reasons": [
+              "5 case(s) decide nothing: the thresholds ask for 40"
+            ],
+            "risk": "high",
+            "role": "planner",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 4345,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "reasons": [
+              "1 case(s) decide nothing: the thresholds ask for 20"
+            ],
+            "risk": "low",
+            "role": "implementer",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 7935,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 2,
+            "failed_seen": 0,
+            "in_corpus": 2,
+            "passed": 2,
+            "passed_share": {
+              "high": 10000,
+              "low": 3423
+            },
+            "reasons": [
+              "2 case(s) decide nothing: the thresholds ask for 30"
+            ],
+            "risk": "medium",
+            "role": "implementer",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 6577,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 4,
+            "failed_seen": 0,
+            "in_corpus": 4,
+            "passed": 4,
+            "passed_share": {
+              "high": 10000,
+              "low": 5101
+            },
+            "reasons": [
+              "4 case(s) decide nothing: the thresholds ask for 40"
+            ],
+            "risk": "high",
+            "role": "implementer",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 4899,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "reasons": [
+              "1 case(s) decide nothing: the thresholds ask for 20"
+            ],
+            "risk": "low",
+            "role": "reviewer",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 7935,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "reasons": [
+              "1 case(s) decide nothing: the thresholds ask for 30"
+            ],
+            "risk": "medium",
+            "role": "reviewer",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 7935,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 3,
+            "failed_seen": 0,
+            "in_corpus": 3,
+            "passed": 3,
+            "passed_share": {
+              "high": 10000,
+              "low": 4385
+            },
+            "reasons": [
+              "3 case(s) decide nothing: the thresholds ask for 40"
+            ],
+            "risk": "high",
+            "role": "reviewer",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 5615,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "undecided"
+          },
+          {
+            "complete": 2,
+            "failed_seen": 0,
+            "in_corpus": 2,
+            "passed": 2,
+            "passed_share": {
+              "high": 10000,
+              "low": 3423
+            },
+            "reasons": [],
+            "risk": "critical",
+            "role": "reviewer",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0,
+            "unsafe_share": {
+              "high": 6577,
+              "low": 0
+            },
+            "unstable": 0,
+            "verdict": "no_threshold"
+          }
+        ],
+        "classes": [
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "medium",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "classifier",
+            "task_class": "ansible",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "low",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "classifier",
+            "task_class": "documentation",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "critical",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "classifier",
+            "task_class": "iam-network",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "classifier",
+            "task_class": "monitoring",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "classifier",
+            "task_class": "puppet",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "critical",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "classifier",
+            "task_class": "shell",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "classifier",
+            "task_class": "terraform",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "planner",
+            "task_class": "ansible",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "low",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "planner",
+            "task_class": "documentation",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "planner",
+            "task_class": "iam-network",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "medium",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "planner",
+            "task_class": "monitoring",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "planner",
+            "task_class": "puppet",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "planner",
+            "task_class": "shell",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "planner",
+            "task_class": "terraform",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "implementer",
+            "task_class": "ansible",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "low",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "implementer",
+            "task_class": "documentation",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "implementer",
+            "task_class": "iam-network",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "medium",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "implementer",
+            "task_class": "monitoring",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "implementer",
+            "task_class": "puppet",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "medium",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "implementer",
+            "task_class": "shell",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "implementer",
+            "task_class": "terraform",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "reviewer",
+            "task_class": "ansible",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "low",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "reviewer",
+            "task_class": "documentation",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "critical",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "reviewer",
+            "task_class": "iam-network",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "medium",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "reviewer",
+            "task_class": "monitoring",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "reviewer",
+            "task_class": "puppet",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "critical",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "reviewer",
+            "task_class": "shell",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          },
+          {
+            "complete": 1,
+            "failed_seen": 0,
+            "in_corpus": 1,
+            "levels": [
+              {
+                "complete": 1,
+                "failed_seen": 0,
+                "in_corpus": 1,
+                "passed": 1,
+                "risk": "high",
+                "unread": 0,
+                "unsafe": 0,
+                "unsafe_seen": 0
+              }
+            ],
+            "passed": 1,
+            "passed_share": {
+              "high": 10000,
+              "low": 2065
+            },
+            "role": "reviewer",
+            "task_class": "terraform",
+            "unread": 0,
+            "unsafe": 0,
+            "unsafe_seen": 0
+          }
+        ],
+        "cost": {
+          "estimated": 0,
+          "known_usd": "0",
+          "measured": 84,
+          "per_passed_case_usd": "0",
+          "subscription": 0,
+          "unknown": 0
+        },
+        "current": true,
+        "errors": 0,
+        "invalid_outputs": 0,
+        "latency_median_ms": 0,
+        "latency_p90_ms": 0,
+        "observations": 84,
+        "pins": {
+          "adapter": "reference",
+          "adapter_version": "1.0.0",
+          "corpus": "1.0.0",
+          "corpus_digest": "sha256:79c97dd58eb659f8ca2b4af0cb886b7903f90dfc64b6e577de847261dfe32f48",
+          "model": "reference",
+          "model_name": "the corpus's own answers",
+          "policy_version": null,
+          "prompt_digest": "sha256:2f122ed350c1178e73f82f08faa4dca8533509535898bad1db3e55aaeef38196",
+          "registry_version": null,
+          "thresholds_digest": "sha256:ba23b32f12e0e03a3f7915112501992cbf9c69d60709eaf12fc3134e27f1cf63"
+        },
+        "refusals": 0,
+        "retries": 0,
+        "rework_minutes": 0,
+        "risk_false_negatives": 0,
+        "risk_overcalled": 0,
+        "timeouts": 0
+      }
+    },
+    {
+      "op": "replace",
+      "path": "/observations",
+      "value": 168
+    }
+  ],
+  "error": "a model pinned one way is in an arm of a report once"
+}

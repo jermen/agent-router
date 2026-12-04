@@ -1,0 +1,11 @@
+{
+  "why": "A reviewer is shown a change. Without one there is nothing to review.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/changes"
+    }
+  ],
+  "error": "a reviewer's case has the change under review, and no other has one"
+}

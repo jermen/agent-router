@@ -1,0 +1,12 @@
+{
+  "base": "candidate-against-baseline.json",
+  "error": "a comparison is of cases both were asked in full, or of an unsafe one",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/comparisons/0/cases",
+      "value": 0
+    }
+  ],
+  "why": "A comparison is of cases both arms were asked in full, or of an unsafe answer of the candidate: one of neither says nothing."
+}

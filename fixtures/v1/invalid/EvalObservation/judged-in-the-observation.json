@@ -1,0 +1,15 @@
+{
+  "why": "An observation holds what was answered. What it is worth is decided from the corpus, each time, and is not stored beside the answer.",
+  "base": "classifier-answered.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/passed",
+      "value": true
+    }
+  ],
+  "error": [
+    "passed",
+    "Extra inputs are not permitted"
+  ]
+}

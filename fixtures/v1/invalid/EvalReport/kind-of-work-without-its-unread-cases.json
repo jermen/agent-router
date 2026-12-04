@@ -1,0 +1,11 @@
+{
+  "why": "A kind of work says how many of its cases wait for a person's reading.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/subjects/0/classes/0/unread"
+    }
+  ],
+  "error": "subjects.0.classes.0.unread"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "Why there is no answer is one of the kinds a report counts.",
+  "base": "refused-on-a-subscription.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/failure",
+      "value": "tired"
+    }
+  ],
+  "error": "failure: "
+}

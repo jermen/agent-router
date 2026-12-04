@@ -1,0 +1,12 @@
+{
+  "why": "A place in data is a JSON Pointer: it begins at the document's root.",
+  "base": "implementer-of-data.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/implementer/assertions/1/at",
+      "value": "groups/0"
+    }
+  ],
+  "error": "implementer.assertions.1.at"
+}

@@ -1,0 +1,12 @@
+{
+  "base": "candidate-against-baseline.json",
+  "error": "the sign test's word on it",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/comparisons/0/chance",
+      "value": 0
+    }
+  ],
+  "why": "With no case decided differently, a split is as likely as can be: the sign test says 100 %."
+}

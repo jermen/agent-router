@@ -1,0 +1,21 @@
+{
+  "why": "A candidate is held against a baseline once in a role.",
+  "base": "candidate-against-baseline.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/comparisons/-",
+      "value": {
+        "baseline": "sha256:be23bcdf96936a857597c09473995e66aa80866b1a7b91b2341688c89a53e350",
+        "better": 0,
+        "candidate": "sha256:be23bcdf96936a857597c09473995e66aa80866b1a7b91b2341688c89a53e350",
+        "cases": 7,
+        "chance": 10000,
+        "newly_unsafe": 0,
+        "role": "classifier",
+        "worse": 0
+      }
+    }
+  ],
+  "error": "a candidate is held against a baseline once in a role"
+}

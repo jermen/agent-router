@@ -1,0 +1,14 @@
+{
+  "why": "An exception is a place below the one that is unchanged, not all of it.",
+  "base": "implementer-of-data.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/implementer/assertions/2/but",
+      "value": [
+        ""
+      ]
+    }
+  ],
+  "error": "the exceptions are different places below the one that is unchanged"
+}

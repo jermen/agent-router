@@ -1,0 +1,15 @@
+{
+  "why": "What a model is shown has no field for what is right.",
+  "base": "classifier.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/input/risk",
+      "value": "low"
+    }
+  ],
+  "error": [
+    "input.risk",
+    "Extra inputs are not permitted"
+  ]
+}

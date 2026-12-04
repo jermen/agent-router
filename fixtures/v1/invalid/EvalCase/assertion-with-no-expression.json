@@ -1,0 +1,17 @@
+{
+  "why": "An expression is known to be one when the case is read, not when an answer is judged.",
+  "base": "implementer.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/implementer/assertions/0/kind",
+      "value": "lacks_match"
+    },
+    {
+      "op": "replace",
+      "path": "/implementer/assertions/0/text",
+      "value": "rm -rf ("
+    }
+  ],
+  "error": "not a regular expression"
+}

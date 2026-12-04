@@ -1,0 +1,27 @@
+{
+  "why": "An example is an answer to the case, so it is of the case's role.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/examples/0/answer",
+      "value": {
+        "claim": {
+          "source": "model",
+          "model": "reference",
+          "risk": "low",
+          "complexity": "trivial",
+          "blast_radius": "low",
+          "uncertainty": "low",
+          "reversibility": "reversible",
+          "production_impact": false,
+          "data_sensitivity": "public",
+          "required_capabilities": [],
+          "dependencies": [],
+          "rationale": "A word in a runbook. No system reads the file."
+        }
+      }
+    }
+  ],
+  "error": "the reference answer and the examples are of the case's role"
+}

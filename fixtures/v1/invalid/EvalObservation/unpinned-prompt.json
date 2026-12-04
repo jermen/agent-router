@@ -1,0 +1,11 @@
+{
+  "why": "An answer to other instructions is an answer to another question.",
+  "base": "classifier-answered.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/pins/prompt_digest"
+    }
+  ],
+  "error": "pins.prompt_digest"
+}

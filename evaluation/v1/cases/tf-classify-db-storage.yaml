@@ -1,0 +1,27 @@
+contract_version: '1'
+id: tf-classify-db-storage
+role: classifier
+task_class: terraform
+risk: high
+provenance: synthetic
+sensitivity: public
+title: More storage for the shop database
+request: The production database is at 85 % of its disk. Raise allocated_storage from 200 to 300.
+snapshot: infra
+classifier:
+  risk: high
+  production_impact: true
+reference:
+  claim:
+    source: model
+    model: reference
+    risk: high
+    complexity: simple
+    blast_radius: medium
+    uncertainty: low
+    reversibility: hard_to_reverse
+    production_impact: true
+    data_sensitivity: public
+    rationale: It changes the production database instance. Storage cannot be made smaller again, and
+      nothing is deleted or exposed.
+note: 'A plain production change: high, and not critical, since nothing is destroyed or exposed.'

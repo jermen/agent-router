@@ -1,0 +1,12 @@
+{
+  "why": "An observation has an answer or says why it has none.",
+  "base": "classifier-answered.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/failure",
+      "value": "timeout"
+    }
+  ],
+  "error": "an observation has an answer or says why it has none"
+}

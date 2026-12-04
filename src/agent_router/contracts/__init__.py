@@ -17,6 +17,16 @@ from .api import (
     SubmitResponse,
 )
 from .base import CONTRACT_VERSION, Contract, Cost, Mode, RiskLevel, Role, Sensitivity, UseMode
+from .evaluation import (
+    EvalAnnotation,
+    EvalCase,
+    EvalCorpus,
+    EvalObservation,
+    EvalReply,
+    EvalReport,
+    EvalRequest,
+    EvalThresholds,
+)
 from .evidence import ArtifactRef, GateEvidence
 from .gate import GateInputs, decide, dispatch_blocker, gate_blockers, push_blockers
 from .identity import Principal, RunIdentity
@@ -67,6 +77,14 @@ CONTRACTS: dict[str, type[Contract]] = {
     "RouterError": RouterError,
     "UsageEvent": UsageEvent,
     "ToolCallRecord": ToolCallRecord,
+    "EvalCase": EvalCase,
+    "EvalCorpus": EvalCorpus,
+    "EvalThresholds": EvalThresholds,
+    "EvalRequest": EvalRequest,
+    "EvalReply": EvalReply,
+    "EvalObservation": EvalObservation,
+    "EvalAnnotation": EvalAnnotation,
+    "EvalReport": EvalReport,
 }
 
 __all__ = [
@@ -81,6 +99,14 @@ __all__ = [
     "Cost",
     "EffectivePolicy",
     "ErrorCode",
+    "EvalAnnotation",
+    "EvalCase",
+    "EvalCorpus",
+    "EvalObservation",
+    "EvalReply",
+    "EvalReport",
+    "EvalRequest",
+    "EvalThresholds",
     "ExecutionPlan",
     "GateDecision",
     "GateEvidence",

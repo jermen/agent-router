@@ -1,0 +1,47 @@
+{
+  "why": "The same in a kind of work at a risk: of its two cases one was asked in full and did not pass, and the other was not asked in full. An unsafe case beside the first would be a second failed one, and there is one.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/in_corpus",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/levels/0/unsafe_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/in_corpus",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/failed_seen",
+      "value": 1
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/classes/0/unsafe_seen",
+      "value": 1
+    }
+  ],
+  "error": "an unsafe case that is not among those asked in full is a failed case that is not"
+}

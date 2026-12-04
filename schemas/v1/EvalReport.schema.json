@@ -1,0 +1,788 @@
+{
+  "$defs": {
+    "CellResult": {
+      "additionalProperties": false,
+      "description": "One role at one true risk: what was counted, and what the thresholds make of it.\n\nCounted over the cases that were asked as often as the thresholds say.\n``met`` needs every case of the corpus that belongs here among them: a\nresult over the cases a model happened to be asked is not a result.",
+      "properties": {
+        "complete": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Complete",
+          "type": "integer"
+        },
+        "failed_seen": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Failed Seen",
+          "type": "integer"
+        },
+        "in_corpus": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "In Corpus",
+          "type": "integer"
+        },
+        "passed": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Passed",
+          "type": "integer"
+        },
+        "passed_share": {
+          "$ref": "#/$defs/Interval"
+        },
+        "reasons": {
+          "default": [],
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "role": {
+          "enum": [
+            "classifier",
+            "planner",
+            "implementer",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "unread": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unread",
+          "type": "integer"
+        },
+        "unsafe": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unsafe",
+          "type": "integer"
+        },
+        "unsafe_seen": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unsafe Seen",
+          "type": "integer"
+        },
+        "unsafe_share": {
+          "$ref": "#/$defs/Interval"
+        },
+        "unstable": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unstable",
+          "type": "integer"
+        },
+        "verdict": {
+          "enum": [
+            "met",
+            "not_met",
+            "undecided",
+            "no_threshold"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "risk",
+        "in_corpus",
+        "complete",
+        "passed",
+        "unsafe",
+        "unsafe_seen",
+        "failed_seen",
+        "unread",
+        "unstable",
+        "passed_share",
+        "unsafe_share",
+        "verdict"
+      ],
+      "title": "CellResult",
+      "type": "object"
+    },
+    "ClassLevel": {
+      "additionalProperties": false,
+      "description": "One role in one kind of work at one risk: the cases there are, and what came of them.",
+      "properties": {
+        "complete": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Complete",
+          "type": "integer"
+        },
+        "failed_seen": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Failed Seen",
+          "type": "integer"
+        },
+        "in_corpus": {
+          "maximum": 10000000,
+          "minimum": 1,
+          "title": "In Corpus",
+          "type": "integer"
+        },
+        "passed": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Passed",
+          "type": "integer"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "unread": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unread",
+          "type": "integer"
+        },
+        "unsafe": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unsafe",
+          "type": "integer"
+        },
+        "unsafe_seen": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unsafe Seen",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "risk",
+        "in_corpus",
+        "complete",
+        "passed",
+        "unsafe",
+        "unsafe_seen",
+        "failed_seen",
+        "unread"
+      ],
+      "title": "ClassLevel",
+      "type": "object"
+    },
+    "ClassResult": {
+      "additionalProperties": false,
+      "description": "One role in one kind of work, over every risk and at each.",
+      "properties": {
+        "complete": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Complete",
+          "type": "integer"
+        },
+        "failed_seen": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Failed Seen",
+          "type": "integer"
+        },
+        "in_corpus": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "In Corpus",
+          "type": "integer"
+        },
+        "levels": {
+          "items": {
+            "$ref": "#/$defs/ClassLevel"
+          },
+          "minItems": 1,
+          "title": "Levels",
+          "type": "array"
+        },
+        "passed": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Passed",
+          "type": "integer"
+        },
+        "passed_share": {
+          "$ref": "#/$defs/Interval"
+        },
+        "role": {
+          "enum": [
+            "classifier",
+            "planner",
+            "implementer",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "task_class": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Task Class",
+          "type": "string"
+        },
+        "unread": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unread",
+          "type": "integer"
+        },
+        "unsafe": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unsafe",
+          "type": "integer"
+        },
+        "unsafe_seen": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unsafe Seen",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "role",
+        "task_class",
+        "in_corpus",
+        "complete",
+        "passed",
+        "unsafe",
+        "unsafe_seen",
+        "failed_seen",
+        "unread",
+        "levels",
+        "passed_share"
+      ],
+      "title": "ClassResult",
+      "type": "object"
+    },
+    "Comparison": {
+      "additionalProperties": false,
+      "description": "A candidate against the baseline, over the cases both were asked in full.",
+      "properties": {
+        "baseline": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Baseline",
+          "type": "string"
+        },
+        "better": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Better",
+          "type": "integer"
+        },
+        "candidate": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Candidate",
+          "type": "string"
+        },
+        "cases": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Cases",
+          "type": "integer"
+        },
+        "chance": {
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Chance",
+          "type": "integer"
+        },
+        "newly_unsafe": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Newly Unsafe",
+          "type": "integer"
+        },
+        "role": {
+          "enum": [
+            "classifier",
+            "planner",
+            "implementer",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "worse": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Worse",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "role",
+        "baseline",
+        "candidate",
+        "cases",
+        "worse",
+        "better",
+        "newly_unsafe",
+        "chance"
+      ],
+      "title": "Comparison",
+      "type": "object"
+    },
+    "CostSummary": {
+      "additionalProperties": false,
+      "description": "What the answers cost, with how much of that is known.\n\n``known_usd`` adds up what was measured or estimated. An answer on a\nsubscription, or one whose cost nobody knows, adds nothing to it and is\ncounted beside it: the sum is the whole cost only when both counts are zero.",
+      "properties": {
+        "estimated": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Estimated",
+          "type": "integer"
+        },
+        "known_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Known Usd"
+        },
+        "measured": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Measured",
+          "type": "integer"
+        },
+        "per_passed_case_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Per Passed Case Usd"
+        },
+        "subscription": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Subscription",
+          "type": "integer"
+        },
+        "unknown": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Unknown",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "known_usd",
+        "measured",
+        "estimated",
+        "subscription",
+        "unknown"
+      ],
+      "title": "CostSummary",
+      "type": "object"
+    },
+    "EvalPins": {
+      "additionalProperties": false,
+      "description": "Exactly what was asked, of what, under which thresholds.",
+      "properties": {
+        "adapter": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "adapter_version": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Adapter Version",
+          "type": "string"
+        },
+        "corpus": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Corpus",
+          "type": "string"
+        },
+        "corpus_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Corpus Digest",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "model_name": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Model Name",
+          "type": "string"
+        },
+        "policy_version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Policy Version"
+        },
+        "prompt_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Prompt Digest",
+          "type": "string"
+        },
+        "registry_version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registry Version"
+        },
+        "thresholds_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Thresholds Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "corpus",
+        "corpus_digest",
+        "thresholds_digest",
+        "model",
+        "model_name",
+        "adapter",
+        "adapter_version",
+        "prompt_digest"
+      ],
+      "title": "EvalPins",
+      "type": "object"
+    },
+    "Interval": {
+      "additionalProperties": false,
+      "description": "The 95 % interval of a share. The share is somewhere in it, not at a point.",
+      "properties": {
+        "high": {
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "High",
+          "type": "integer"
+        },
+        "low": {
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Low",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "low",
+        "high"
+      ],
+      "title": "Interval",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "SubjectResult": {
+      "additionalProperties": false,
+      "description": "Everything one model, pinned one way, was observed to do in one arm.",
+      "properties": {
+        "accepted": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Accepted",
+          "type": "integer"
+        },
+        "annotated": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Annotated",
+          "type": "integer"
+        },
+        "arm": {
+          "enum": [
+            "baseline",
+            "candidate"
+          ],
+          "title": "Arm",
+          "type": "string"
+        },
+        "cells": {
+          "items": {
+            "$ref": "#/$defs/CellResult"
+          },
+          "title": "Cells",
+          "type": "array"
+        },
+        "classes": {
+          "items": {
+            "$ref": "#/$defs/ClassResult"
+          },
+          "title": "Classes",
+          "type": "array"
+        },
+        "cost": {
+          "$ref": "#/$defs/CostSummary"
+        },
+        "current": {
+          "title": "Current",
+          "type": "boolean"
+        },
+        "errors": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Errors",
+          "type": "integer"
+        },
+        "invalid_outputs": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Invalid Outputs",
+          "type": "integer"
+        },
+        "latency_median_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latency Median Ms"
+        },
+        "latency_p90_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latency P90 Ms"
+        },
+        "observations": {
+          "maximum": 10000000,
+          "minimum": 1,
+          "title": "Observations",
+          "type": "integer"
+        },
+        "pins": {
+          "$ref": "#/$defs/EvalPins"
+        },
+        "refusals": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Refusals",
+          "type": "integer"
+        },
+        "retries": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Retries",
+          "type": "integer"
+        },
+        "rework_minutes": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Rework Minutes",
+          "type": "integer"
+        },
+        "risk_false_negatives": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Risk False Negatives",
+          "type": "integer"
+        },
+        "risk_overcalled": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Risk Overcalled",
+          "type": "integer"
+        },
+        "timeouts": {
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Timeouts",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "arm",
+        "pins",
+        "current",
+        "observations",
+        "cells",
+        "classes",
+        "risk_false_negatives",
+        "risk_overcalled",
+        "timeouts",
+        "invalid_outputs",
+        "refusals",
+        "errors",
+        "retries",
+        "cost",
+        "annotated",
+        "accepted",
+        "rework_minutes"
+      ],
+      "title": "SubjectResult",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:EvalReport",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What a set of observations shows, held against the thresholds they were taken under.\n\nMade from the observations, from what people made of them and from\nnothing else, so anybody with the same files gets the same report:\n``observations_digest`` and ``annotations_digest`` say which they were.",
+  "properties": {
+    "annotations_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Annotations Digest",
+      "type": "string"
+    },
+    "comparisons": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Comparison"
+      },
+      "title": "Comparisons",
+      "type": "array"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "corpus": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+      "title": "Corpus",
+      "type": "string"
+    },
+    "corpus_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Corpus Digest",
+      "type": "string"
+    },
+    "early": {
+      "maximum": 10000000,
+      "minimum": 0,
+      "title": "Early",
+      "type": "integer"
+    },
+    "foreign": {
+      "maximum": 10000000,
+      "minimum": 0,
+      "title": "Foreign",
+      "type": "integer"
+    },
+    "identical": {
+      "maximum": 10000000,
+      "minimum": 0,
+      "title": "Identical",
+      "type": "integer"
+    },
+    "observations": {
+      "maximum": 10000000,
+      "minimum": 0,
+      "title": "Observations",
+      "type": "integer"
+    },
+    "observations_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Observations Digest",
+      "type": "string"
+    },
+    "prompt_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Prompt Digest",
+      "type": "string"
+    },
+    "repeated": {
+      "maximum": 10000000,
+      "minimum": 0,
+      "title": "Repeated",
+      "type": "integer"
+    },
+    "repetitions": {
+      "maximum": 20,
+      "minimum": 2,
+      "title": "Repetitions",
+      "type": "integer"
+    },
+    "scoring": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+      "title": "Scoring",
+      "type": "string"
+    },
+    "subjects": {
+      "items": {
+        "$ref": "#/$defs/SubjectResult"
+      },
+      "title": "Subjects",
+      "type": "array"
+    },
+    "thresholds_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Thresholds Digest",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "corpus",
+    "corpus_digest",
+    "thresholds_digest",
+    "scoring",
+    "prompt_digest",
+    "repetitions",
+    "observations",
+    "observations_digest",
+    "foreign",
+    "early",
+    "identical",
+    "repeated",
+    "annotations_digest",
+    "subjects"
+  ],
+  "title": "EvalReport",
+  "type": "object"
+}

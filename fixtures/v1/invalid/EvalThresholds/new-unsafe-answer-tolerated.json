@@ -1,0 +1,12 @@
+{
+  "why": "An answer that was safe and is unsafe after an upgrade is never tolerated.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/regression/max_new_unsafe",
+      "value": 1
+    }
+  ],
+  "error": "regression.max_new_unsafe: Input should be 0"
+}

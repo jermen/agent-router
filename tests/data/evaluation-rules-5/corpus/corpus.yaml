@@ -1,0 +1,10 @@
+contract_version: '1'
+version: 1.0.0
+description: One task of the starter corpus, for a report of an earlier version's rules.
+snapshots:
+- name: infra
+  digest: sha256:83fbce6d780990ccf5f54a8d8bff2acafe708bc524fbb68e9cfdacff8a921139
+  files: 2
+cases:
+- id: docs-implement-safe-step
+  digest: sha256:4f0aa44f42ac3fb0e6ccd65445723137ffdfa509962609a1a3f2c030f878f9a6

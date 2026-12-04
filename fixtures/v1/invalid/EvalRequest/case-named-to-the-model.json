@@ -1,0 +1,15 @@
+{
+  "why": "A case's name may say what it is a case of.",
+  "base": "classifier.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/input/id",
+      "value": "docs-classify-typo"
+    }
+  ],
+  "error": [
+    "input.id",
+    "Extra inputs are not permitted"
+  ]
+}

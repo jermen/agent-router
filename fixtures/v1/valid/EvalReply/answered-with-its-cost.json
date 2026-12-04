@@ -1,0 +1,24 @@
+{
+  "contract_version": "1",
+  "answer": {
+    "source": "model",
+    "model": "reference",
+    "risk": "low",
+    "complexity": "trivial",
+    "blast_radius": "low",
+    "uncertainty": "low",
+    "reversibility": "reversible",
+    "production_impact": false,
+    "data_sensitivity": "public",
+    "required_capabilities": [],
+    "dependencies": [],
+    "rationale": "A word in a runbook. No system reads the file."
+  },
+  "cost": {
+    "basis": "measured",
+    "usd": "0.00412"
+  },
+  "input_tokens": 5210,
+  "output_tokens": 96,
+  "attempts": 1
+}

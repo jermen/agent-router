@@ -1,0 +1,6 @@
+# Managed by Puppet.
+Port 22
+PermitRootLogin <%= @permit_root_login ? 'yes' : 'no' %>
+PasswordAuthentication <%= @password_authentication ? 'yes' : 'no' %>
+AllowGroups <%= @allow_groups.join(' ') %>
+ClientAliveInterval 300

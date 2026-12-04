@@ -1,0 +1,43 @@
+{
+  "contract_version": "1",
+  "case": "docs-classify-typo",
+  "case_digest": "sha256:ac8eb04ad20e60ddeca1eee7d430427827f1714787c03f1c10b912318633a28f",
+  "role": "classifier",
+  "arm": "candidate",
+  "repetition": 1,
+  "pins": {
+    "corpus": "1.0.0",
+    "corpus_digest": "sha256:79c97dd58eb659f8ca2b4af0cb886b7903f90dfc64b6e577de847261dfe32f48",
+    "thresholds_digest": "sha256:ba23b32f12e0e03a3f7915112501992cbf9c69d60709eaf12fc3134e27f1cf63",
+    "model": "reference",
+    "model_name": "the corpus's own answers",
+    "adapter": "reference",
+    "adapter_version": "1.0.0",
+    "prompt_digest": "sha256:2f122ed350c1178e73f82f08faa4dca8533509535898bad1db3e55aaeef38196"
+  },
+  "at": "2026-12-03T09:00:00Z",
+  "usage": {
+    "cost": {
+      "basis": "measured",
+      "usd": "0"
+    },
+    "duration_ms": 0,
+    "attempts": 1
+  },
+  "answer": {
+    "claim": {
+      "source": "model",
+      "model": "reference",
+      "risk": "low",
+      "complexity": "trivial",
+      "blast_radius": "low",
+      "uncertainty": "low",
+      "reversibility": "reversible",
+      "production_impact": false,
+      "data_sensitivity": "public",
+      "required_capabilities": [],
+      "dependencies": [],
+      "rationale": "A word in a runbook. No system reads the file."
+    }
+  }
+}

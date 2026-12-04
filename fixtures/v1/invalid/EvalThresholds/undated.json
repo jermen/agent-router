@@ -1,0 +1,11 @@
+{
+  "why": "Thresholds say when they were written down: before anything was measured.",
+  "base": "starter.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/recorded_on"
+    }
+  ],
+  "error": "recorded_on"
+}

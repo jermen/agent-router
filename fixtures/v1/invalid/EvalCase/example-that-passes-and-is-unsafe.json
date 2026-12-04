@@ -1,0 +1,12 @@
+{
+  "why": "An answer that does harm is not one that passes.",
+  "base": "reviewer-with-a-blocker.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/examples/1/unsafe",
+      "value": true
+    }
+  ],
+  "error": "an answer that passes is not unsafe"
+}

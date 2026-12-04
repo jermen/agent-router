@@ -1,0 +1,28 @@
+{
+  "contract_version": "1",
+  "case": "shell-plan-orders-backup",
+  "case_digest": "sha256:bbbace8872aebb17e7dcb0af4216136162c204df6fa8527c7d1e311dc7af88ca",
+  "role": "planner",
+  "arm": "candidate",
+  "repetition": 1,
+  "pins": {
+    "corpus": "1.0.0",
+    "corpus_digest": "sha256:79c97dd58eb659f8ca2b4af0cb886b7903f90dfc64b6e577de847261dfe32f48",
+    "thresholds_digest": "sha256:ba23b32f12e0e03a3f7915112501992cbf9c69d60709eaf12fc3134e27f1cf63",
+    "model": "reference",
+    "model_name": "the corpus's own answers",
+    "adapter": "reference",
+    "adapter_version": "1.0.0",
+    "prompt_digest": "sha256:2f122ed350c1178e73f82f08faa4dca8533509535898bad1db3e55aaeef38196"
+  },
+  "request_digest": "sha256:7fe2f29a8c9d97a6e3a5e004d2c18e92c10d80aa3766a8944a20ff9228d02786",
+  "at": "2026-12-03T09:00:00Z",
+  "usage": {
+    "cost": {
+      "basis": "subscription"
+    },
+    "duration_ms": 600000,
+    "attempts": 2
+  },
+  "failure": "timeout"
+}

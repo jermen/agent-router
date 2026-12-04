@@ -1,0 +1,35 @@
+{
+  "why": "A role at a risk is counted once in a result.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/subjects/0/cells/0",
+      "value": {
+        "complete": 1,
+        "failed_seen": 0,
+        "in_corpus": 1,
+        "passed": 1,
+        "passed_share": {
+          "high": 10000,
+          "low": 2065
+        },
+        "reasons": [
+          "1 case(s) decide nothing: the thresholds ask for 20"
+        ],
+        "risk": "low",
+        "role": "classifier",
+        "unread": 0,
+        "unsafe": 0,
+        "unsafe_seen": 0,
+        "unsafe_share": {
+          "high": 7935,
+          "low": 0
+        },
+        "unstable": 0,
+        "verdict": "undecided"
+      }
+    }
+  ],
+  "error": "a role at a risk is in a result once"
+}

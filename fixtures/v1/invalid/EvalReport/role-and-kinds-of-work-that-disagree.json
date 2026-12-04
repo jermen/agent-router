@@ -1,0 +1,17 @@
+{
+  "why": "A role's cases at a risk are the cases of its kinds of work there: a failure is in both counts or in neither.",
+  "base": "reference-answers.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/0/passed",
+      "value": 0
+    },
+    {
+      "op": "replace",
+      "path": "/subjects/0/cells/0/failed_seen",
+      "value": 1
+    }
+  ],
+  "error": "a role's cases at a risk and its kinds of work at that risk are the same cases"
+}
