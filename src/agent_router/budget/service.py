@@ -222,6 +222,7 @@ class Budgets:
         reasons: tuple[RoutingReason, ...] = (),
         risk: RiskLevel | None = None,
         task_class: str | None = None,
+        owed: int = 0,
     ) -> Reservation:
         """Give a dispatch its place in the budget before it happens.
 
@@ -235,6 +236,8 @@ class Budgets:
         registry the run pinned and the operator's registry of the moment. A
         budget the operator has lowered since the run was accepted binds from
         this dispatch on, and the versions are recorded with the decision.
+
+        ``owed`` places are left for other required steps (``rules.reserve``).
 
         A dispatch id has one place, under the terms it was first asked with.
         Asking again with the same terms returns that place and says so
@@ -258,6 +261,7 @@ class Budgets:
                 reasons=reasons,
                 risk=risk,
                 kind_of_work=task_class,
+                owed=owed,
             )
 
         account = self._step(run_id, now, rule, terms.policy).account

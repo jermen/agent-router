@@ -393,6 +393,19 @@ def reassess(
     )
 
 
+def current(run: RunConfiguration, context: TaskContext, earlier: RiskAssessment) -> bool:
+    """Whether an assessment of a run still stands under the policy in force.
+
+    It was made under this very policy (``stale``), and it has every floor the
+    requirements meet under it now: a floor it does not know is a risk it was
+    not decided by.
+    """
+    if stale(run, earlier):
+        return False
+    had = {(floor.rule, floor.revision) for floor in earlier.floors}
+    return all((floor.rule, floor.revision) in had for floor in _asked_for(run, context))
+
+
 def stale(run: RunConfiguration, earlier: RiskAssessment) -> bool:
     """Whether an assessment was made under another policy than the one in force (ADR 0009).
 

@@ -303,8 +303,8 @@ sequenceDiagram
 | Native runtime adapters: Claude Code and Codex started for one dispatch, the supervisor that ends a run's processes, readiness | `agent_router.runtime` (TCD-64, [runtime.md](runtime.md), ADR 0014); the run that dispatches is TCD-69 |
 | Kimi and compatible API adapter | TCD-65 |
 | Tool rules, endpoints, the broker and its log, per-run MCP configuration, GridCTL fragments and checks | `agent_router.tools` (TCD-66, [tools.md](tools.md)); a child is started with the configuration by `agent_router.runtime` (TCD-64), the broker runs in the supervisor of TCD-69 |
-| Context assembly, redaction, classification, risk floors and the effective risk | `agent_router.intake` (TCD-67, ADR 0015); who asks the classifier is TCD-68/69 |
-| Routing, planning, escalation | TCD-68 |
+| Context assembly, redaction, classification, risk floors and the effective risk | `agent_router.intake` (TCD-67, ADR 0015); who sends the classifier's and planner's questions is TCD-69 |
+| Routing, planning, scheduling, retries and fallbacks | `agent_router.routing` (TCD-68, ADR 0016); the runner over runtimes and workspaces is TCD-69 |
 | Worktrees, integration, persistent ledger | TCD-69 |
 | Client bundle, activation hook, task interface, MCP front end, CLI | `agent_router.client`, `agent_router.interface` (TCD-70); the supervisor behind the socket is TCD-69 |
 | Independent review | TCD-71 |

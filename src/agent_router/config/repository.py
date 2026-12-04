@@ -145,6 +145,14 @@ class ProjectDefinition:
     policy_digest: str
 
 
+def files(root: str, revision: str) -> frozenset[str]:
+    """The paths of every file a commit has, relative to the repository root."""
+    if not _REVISION.fullmatch(revision):
+        raise GitError("not a full revision")
+    listing = _git(root, "ls-tree", "-r", "-z", "--name-only", "--full-tree", revision)
+    return frozenset(name.decode("utf-8", "replace") for name in listing.split(b"\0") if name)
+
+
 def read_definition(root: str | Path, revision: str) -> ProjectDefinition:
     """Both project documents as committed at ``revision``.
 

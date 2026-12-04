@@ -21,7 +21,7 @@ the run as it is then (``refresh``, asked again before the second: the first
 may have taken a while), and, where the step may bill, with the budget the
 request stated as consent. Its question is made under the run as it is then
 too. ``Ask`` is told which model it takes over from, so whoever dispatches
-holds it to the same rule (TCD-68/69).
+holds it to the same rule (TCD-69).
 
 What a model is shown is the context as it is still granted (``withheld``
 items are not), what the request names that is not in it, and a plan or a

@@ -1,0 +1,483 @@
+"""Which model does one dispatch go to: a pure function of the run's terms and what it observed.
+
+Every model of the pinned registry is considered, in the registry's order, and
+each is either excluded for a stated reason or priced. Of those that remain the
+one with the least expected cost is chosen; a tie goes to the higher qualified
+tier, then to the registry's order. Nothing here asks a model, reads a clock or
+draws a random number: the same terms, need and signals give the same route.
+
+The exclusions, in the order they are asked:
+
+1. the run's data-eligibility decision (``eligible``);
+2. the dispatch rule (``DispatchTerms.refusal``): the model may have the data
+   now, is qualified for the role at the risk known now and for the kind of
+   work, and, for a fallback, is a registered step the person agreed to pay
+   for. It is the rule the gate holds a run's records to;
+3. the capabilities the work needs, which the model must have and the
+   project's policy must allow the role's tool profile;
+4. the dispatch's token limits, which must fit the model's context window and
+   output limit;
+5. a manufacturer the work must be independent of (a reviewer of a writer), or
+   the one its review is kept for (a writer, ``Side``);
+6. what the run itself observed: a model it saw run out of quota or be
+   rate-limited, and a model whose registry concurrency its own dispatches fill;
+7. a price: a model whose price per use is not known cannot be held in the
+   budget, so it is never chosen (the budget would refuse it as ``unpriced``).
+
+What a registry says of a model's limits (capabilities, concurrency, context
+window, output limit) is taken at the stricter word of the pinned registry and
+the operator's registry of the moment, as its price is.
+
+Expected cost is the upper estimate of one attempt under the dispatch's token
+limits (``budget.account.estimate``: input includes the context), priced by
+the worse word of the pinned registry and the operator's registry of the
+moment, plus the cheapest independent review the attempt entails when the
+policy demands one at this risk. A subscription costs nothing per use; its
+quota is an availability question (6), answered from what the run observed.
+Retries are not guessed: each one is routed and held in the budget again
+before it runs, and a run without the money for one ends blocked.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from decimal import Decimal
+from typing import Literal
+
+from ..budget.account import entries, estimate, priced
+from ..contracts.base import WRITING_ROLES, RiskLevel, Role, Sensitivity, UseMode, risk_rank
+from ..contracts.dispatch import DispatchTerms
+from ..contracts.project import CHILD_PROFILES, EffectivePolicy
+from ..contracts.registry import ModelEntry
+from ..contracts.run import PROFILE_FOR_ROLE
+from ..contracts.telemetry import RoutingReason
+
+#: Why a model was not chosen, in the router's words. Anything else is not a reason.
+EXCLUSIONS = (
+    "a retry runs on the model it retries",
+    "the model it takes over from",
+    "the work already failed on it",
+    "not eligible for the run's data",
+    "refused by the dispatch rule",
+    "lacks a capability the work needs",
+    "capability not allowed for the role by policy",
+    "the dispatch does not fit the model's limits",
+    "of a manufacturer the work must be independent of",
+    "of the manufacturer its review is kept for",
+    "not of the manufacturer the review is kept for",
+    "quota exhausted or rate-limited in this run",
+    "registry concurrency in use",
+    "price per use not known",
+    "no independent reviewer for its work",
+)
+
+
+@dataclass(frozen=True)
+class Need:
+    """What one dispatch needs. Everything here is the router's, none of it a model's word."""
+
+    role: Role
+    #: The effective risk known when the dispatch is decided; ``None`` before the first one.
+    risk: RiskLevel | None
+    sensitivity: Sensitivity
+    use_mode: UseMode
+    #: Models the run's eligibility decision allowed to receive its data.
+    eligible: frozenset[str]
+    #: The most the dispatch may read and write: what it is priced and held by.
+    input_tokens: int
+    output_tokens: int
+    capabilities: tuple[str, ...] = ()
+    task_class: str | None = None
+    #: The model of the failed attempt this one takes over from, for a fallback.
+    replaces: str | None = None
+    #: What the attempt it takes over from failed with, as the run observed it.
+    cause: Literal["failure", "rate_limited", "quota_exhausted"] | None = None
+    #: The one model a retry may run on: the model of the attempt it retries.
+    only: str | None = None
+    #: Whether the request stated a budget: a step to a model that may bill needs it.
+    consent: bool = False
+    #: Manufacturers the chosen model must not be of: a reviewer's contributors.
+    independent_of: frozenset[str] = frozenset()
+    #: Models this work already failed on and fell back from: a fallback does not go back.
+    tried: frozenset[str] = frozenset()
+    #: A writer: the manufacturer its review is kept for, which it must not be of.
+    keep_for_review: str | None = None
+    #: A reviewer: the one manufacturer it must be of (the side kept for it).
+    of_manufacturer: str | None = None
+    #: A writer: what the review of its work needs (``ProposedNode.capabilities``).
+    review_capabilities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Signals:
+    """What the run itself observed about its models. Never a model's or a client's word.
+
+    ``exhausted`` holds the models an attempt of this run failed on with
+    ``quota_exhausted`` or ``rate_limited``; ``running`` the run's own
+    dispatches in flight per model.
+    """
+
+    exhausted: frozenset[str] = frozenset()
+    running: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Considered:
+    """One model as routing saw it: why it was excluded, or what it is expected to cost."""
+
+    model: str
+    excluded: str | None = None
+    #: The dispatch rule's own word, when that rule excluded it.
+    refusal: str | None = None
+    #: One attempt and the review it entails: what the choice is made by.
+    expected_usd: Decimal | None = None
+    #: The reviewer its work would be reviewed by, when the policy demands a review.
+    reviewer: str | None = None
+    #: What of ``expected_usd`` is that review.
+    review_usd: Decimal = Decimal(0)
+    tier: int = 0
+    #: Qualified for the role at a lower risk than the one known now.
+    weaker: bool = False
+
+
+@dataclass(frozen=True)
+class Routed:
+    """A route, or why there is none, with every model that was considered."""
+
+    model: str | None
+    reasons: tuple[RoutingReason, ...]
+    considered: tuple[Considered, ...]
+    expected_usd: Decimal | None = None
+    reviewer: str | None = None
+    review_usd: Decimal = Decimal(0)
+    #: Why there is no route when no single model says it (a plan's review side).
+    note: str | None = None
+
+    @property
+    def attempt_usd(self) -> Decimal | None:
+        """One attempt of the chosen model alone, without the review it entails."""
+        return None if self.expected_usd is None else self.expected_usd - self.review_usd
+
+    @property
+    def why_not(self) -> str:
+        """Why no model was chosen, in the router's words: each reason with its models."""
+        if self.note is not None:
+            return self.note
+        found: dict[str, list[str]] = {}
+        for each in self.considered:
+            if each.excluded is not None:
+                found.setdefault(each.excluded, []).append(each.model)
+        if not found:
+            return "the registry has no model"
+        return "; ".join(f"{reason}: {', '.join(models)}" for reason, models in found.items())
+
+
+def tier(entry: ModelEntry, role: Role, risk: RiskLevel | None, task_class: str | None) -> int:
+    """The highest tier the model is qualified at for this work; 0 when it is not."""
+    return max(
+        (
+            q.tier
+            for q in entry.qualifications
+            if q.role is role
+            and (risk is None or risk_rank(q.max_risk) >= risk_rank(risk))
+            and (not q.task_classes or task_class in q.task_classes)
+        ),
+        default=0,
+    )
+
+
+def expected(
+    terms: DispatchTerms, model: str, input_tokens: int, output_tokens: int
+) -> Decimal | None:
+    """One attempt's upper estimate at the worse price of the registries; ``None``: unknown."""
+    _, asked = entries(terms, model)
+    return estimate(priced([entry.cost for entry in asked]), input_tokens, output_tokens)
+
+
+def review_needed(terms: DispatchTerms, need: Need) -> bool:
+    """Whether the policy demands an independent review of this work at the risk known now."""
+    return (
+        need.role in WRITING_ROLES and need.risk is not None and terms.policy.controls(need.risk)[0]
+    )
+
+
+def allowed(policy: EffectivePolicy, role: Role) -> frozenset[str]:
+    """The capabilities the policy gives the tool profile a role runs with."""
+    profile = PROFILE_FOR_ROLE[role]
+    for child in CHILD_PROFILES:
+        if child == profile:
+            return frozenset(policy.capabilities_of(child))
+    return frozenset()
+
+
+@dataclass(frozen=True)
+class Limits:
+    """What the registries say of a model's limits, at the stricter word of each."""
+
+    capabilities: frozenset[str]
+    concurrency: int
+    context_window: int
+    max_output_tokens: int | None
+
+
+def limits(terms: DispatchTerms, model: str) -> Limits:
+    """A model's limits by the pinned entry and the current one, when it is the same model."""
+    pinned, asked = entries(terms, model)
+    outputs = [entry.max_output_tokens for entry in asked if entry.max_output_tokens is not None]
+    capabilities = frozenset(pinned.capabilities)
+    for entry in asked:
+        capabilities &= frozenset(entry.capabilities)
+    return Limits(
+        capabilities=capabilities,
+        concurrency=min(entry.concurrency for entry in asked),
+        context_window=min(entry.context_window for entry in asked),
+        max_output_tokens=min(outputs) if outputs else None,
+    )
+
+
+def fits(found: Limits, input_tokens: int, output_tokens: int) -> bool:
+    """Whether a dispatch's token limits fit what the model can read and write."""
+    if found.max_output_tokens is not None and output_tokens > found.max_output_tokens:
+        return False
+    return input_tokens + output_tokens <= found.context_window
+
+
+def _available(signals: Signals, entry: ModelEntry, found: Limits) -> str | None:
+    if entry.id in signals.exhausted:
+        return "quota exhausted or rate-limited in this run"
+    if signals.running.get(entry.id, 0) >= found.concurrency:
+        return "registry concurrency in use"
+    return None
+
+
+def _consider(terms: DispatchTerms, need: Need, signals: Signals, entry: ModelEntry) -> Considered:
+    model = entry.id
+    if need.only is not None and model != need.only:
+        return Considered(model, "a retry runs on the model it retries")
+    if need.replaces is not None and model == need.replaces:
+        return Considered(model, "the model it takes over from")
+    if need.replaces is not None and model in need.tried:
+        return Considered(model, "the work already failed on it")
+    if model not in need.eligible:
+        return Considered(model, "not eligible for the run's data")
+    refusal = terms.refusal(
+        model,
+        need.role,
+        sensitivity=need.sensitivity,
+        use_mode=need.use_mode,
+        risk=need.risk,
+        task_class=need.task_class,
+        replaces=need.replaces,
+        consent=need.consent,
+    )
+    if refusal is not None:
+        weaker = (
+            refusal == "qualification"
+            and need.risk is not None
+            and terms.qualified(model, need.role, None, need.task_class)
+        )
+        return Considered(model, "refused by the dispatch rule", refusal=refusal, weaker=weaker)
+    found = limits(terms, model)
+    if not set(need.capabilities) <= found.capabilities:
+        return Considered(model, "lacks a capability the work needs")
+    if not set(need.capabilities) <= allowed(terms.policy, need.role):
+        return Considered(model, "capability not allowed for the role by policy")
+    if not fits(found, need.input_tokens, need.output_tokens):
+        return Considered(model, "the dispatch does not fit the model's limits")
+    if entry.manufacturer in need.independent_of:
+        return Considered(model, "of a manufacturer the work must be independent of")
+    if need.keep_for_review is not None and entry.manufacturer == need.keep_for_review:
+        return Considered(model, "of the manufacturer its review is kept for")
+    if need.of_manufacturer is not None and entry.manufacturer != need.of_manufacturer:
+        return Considered(model, "not of the manufacturer the review is kept for")
+    busy = _available(signals, entry, found)
+    if busy is not None:
+        return Considered(model, busy)
+    usd = expected(terms, model, need.input_tokens, need.output_tokens)
+    if usd is None:
+        return Considered(model, "price per use not known")
+    # The tier too is the stricter word of the pinned and the current entry.
+    _, asked = entries(terms, model)
+    least = min(tier(each, need.role, need.risk, need.task_class) for each in asked)
+    return Considered(model, expected_usd=usd, tier=least)
+
+
+def _cheapest(considered: Iterable[Considered], order: Mapping[str, int]) -> Considered | None:
+    usable = [each for each in considered if each.excluded is None]
+    if not usable:
+        return None
+    return min(
+        usable,
+        key=lambda each: (each.expected_usd, -each.tier, order[each.model], each.model),
+    )
+
+
+def route(terms: DispatchTerms, need: Need, signals: Signals | None = None) -> Routed:
+    """The model a dispatch goes to, or none, with the reasons and every model considered.
+
+    When the policy demands an independent review of the work at this risk,
+    each candidate is priced with the cheapest reviewer of another
+    manufacturer (of the one kept for the review, when one is) that may have
+    the data, has what the review needs and is qualified at this risk. A
+    candidate without one is excluded: a missing reviewer blocks, it is never
+    a reason to go without the review.
+    """
+    signals = signals or Signals()
+    order = {entry.id: place for place, entry in enumerate(terms.registry.models)}
+    considered = [_consider(terms, need, signals, entry) for entry in terms.registry.models]
+    if review_needed(terms, need):
+        priced_with_review = []
+        for each in considered:
+            if each.excluded is not None:
+                priced_with_review.append(each)
+                continue
+            entry = terms.registry.get(each.model)
+            assert entry is not None
+            reviewer = route(
+                terms,
+                Need(
+                    role=Role.REVIEWER,
+                    risk=need.risk,
+                    sensitivity=need.sensitivity,
+                    use_mode=need.use_mode,
+                    eligible=need.eligible,
+                    input_tokens=need.input_tokens,
+                    output_tokens=need.output_tokens,
+                    capabilities=need.review_capabilities,
+                    consent=need.consent,
+                    independent_of=frozenset({entry.manufacturer}),
+                    of_manufacturer=need.keep_for_review,
+                ),
+                # A review comes after the work: what is in flight now does not bind it.
+                Signals(exhausted=signals.exhausted),
+            )
+            if reviewer.model is None or reviewer.expected_usd is None:
+                priced_with_review.append(
+                    Considered(each.model, "no independent reviewer for its work")
+                )
+                continue
+            assert each.expected_usd is not None
+            priced_with_review.append(
+                Considered(
+                    each.model,
+                    expected_usd=each.expected_usd + reviewer.expected_usd,
+                    reviewer=reviewer.model,
+                    review_usd=reviewer.expected_usd,
+                    tier=each.tier,
+                )
+            )
+        considered = priced_with_review
+    chosen = _cheapest(considered, order)
+    if chosen is None:
+        return Routed(None, (), tuple(considered))
+    return Routed(
+        chosen.model,
+        _reasons(need, considered, chosen),
+        tuple(considered),
+        expected_usd=chosen.expected_usd,
+        reviewer=chosen.reviewer,
+        review_usd=chosen.review_usd,
+    )
+
+
+_FALLBACK: dict[str, RoutingReason] = {
+    "failure": "fallback_after_failure",
+    "rate_limited": "fallback_after_rate_limit",
+    "quota_exhausted": "fallback_quota_exhausted",
+}
+
+
+def _reasons(
+    need: Need, considered: list[Considered], chosen: Considered
+) -> tuple[RoutingReason, ...]:
+    """The router's own codes for a choice (``RoutingReason``), from what was considered."""
+    usable = [each for each in considered if each.excluded is None]
+    reasons: list[RoutingReason] = ["only_qualified" if len(usable) == 1 else "cheapest_qualified"]
+    if any(each.weaker for each in considered):
+        reasons.append("risk_requires_stronger")
+    if any(each.excluded == "not eligible for the run's data" for each in considered):
+        reasons.append("data_eligibility")
+    if need.independent_of:
+        reasons.append("independent_reviewer")
+    if need.only is not None:
+        reasons.append("retry_after_failure")
+    if need.replaces is not None:
+        reasons.append(_FALLBACK[need.cause or "failure"])
+    return tuple(reasons)
+
+
+@dataclass(frozen=True)
+class Side:
+    """The manufacturer a run's review is kept for, and the routes that leave it free.
+
+    Writers are routed away from it and reviews to it, so every review has a
+    reviewer independent of every writer it reviews, whatever each writer is
+    routed to. The reviews' routes are what they are expected to cost: an
+    upper bound, since the cheapest reviewer independent of the writers that
+    did the work is never dearer than one of the side kept free.
+    """
+
+    manufacturer: str
+    writers: tuple[Routed, ...]
+    reviews: tuple[Routed, ...]
+
+    @property
+    def usd(self) -> Decimal:
+        return sum(
+            (each.attempt_usd or Decimal(0) for each in (*self.writers, *self.reviews)),
+            Decimal(0),
+        )
+
+
+def manufacturers(terms: DispatchTerms) -> tuple[str, ...]:
+    """The manufacturers of the pinned registry, in the order it first names them."""
+    return tuple(dict.fromkeys(entry.manufacturer for entry in terms.registry.models))
+
+
+def side(
+    terms: DispatchTerms,
+    writers: Sequence[Need],
+    reviews: Sequence[Need],
+    *,
+    fixed: frozenset[str] = frozenset(),
+    signals: Signals | None = None,
+) -> Side | None:
+    """The cheapest manufacturer to keep for the review, or ``None`` when none can be.
+
+    ``writers`` are the writes still to be routed, ``reviews`` the reviews of
+    them still to be done, ``fixed`` the manufacturers of writes that are done
+    or running. A manufacturer of ``fixed`` cannot be kept. A tie goes to the
+    side whose writers are routed to the models the registry names first, then
+    to the registry's order of manufacturers.
+    """
+    order = {entry.id: place for place, entry in enumerate(terms.registry.models)}
+    best: Side | None = None
+    best_key: tuple[Decimal, tuple[int, ...]] | None = None
+    for manufacturer in manufacturers(terms):
+        if manufacturer in fixed:
+            continue
+        routed = [
+            route(terms, replace(need, keep_for_review=manufacturer), signals) for need in writers
+        ]
+        if any(each.model is None for each in routed):
+            continue
+        checked = [
+            route(
+                terms,
+                replace(
+                    need,
+                    of_manufacturer=manufacturer,
+                    independent_of=need.independent_of | fixed,
+                ),
+                signals,
+            )
+            for need in reviews
+        ]
+        if any(each.model is None for each in checked):
+            continue
+        found = Side(manufacturer, tuple(routed), tuple(checked))
+        key = (found.usd, tuple(order[each.model] for each in routed if each.model is not None))
+        if best_key is None or key < best_key:
+            best, best_key = found, key
+    return best
