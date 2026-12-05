@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from conftest import ROOT
 from test_intake import INTERACTIVE, Asker, Sources, bench, claim
 from test_intake import NOW as INTAKE_NOW
@@ -25,15 +27,26 @@ from agent_router.contracts.base import Cost, Mode, RiskLevel, Role, Sensitivity
 from agent_router.contracts.dispatch import DispatchTerms
 from agent_router.contracts.identity import Lineage, RunIdentity
 from agent_router.contracts.plan import ExecutionPlan, PlanLimits, PlanProposal, ProposedNode
-from agent_router.contracts.project import EffectivePolicy, RiskFloorRule
+from agent_router.contracts.project import ContextConfig, EffectivePolicy, RiskFloorRule
 from agent_router.contracts.registry import ModelRegistry
 from agent_router.contracts.result import Blocker
 from agent_router.contracts.run import AgentRun, ModelBinding, NormalizedError, Usage
 from agent_router.contracts.task import BudgetHint, TaskRequest
 from agent_router.evaluation import prompts
-from agent_router.intake import assess
+from agent_router.intake import assess, classify
+from agent_router.ledger import executor as executing
 from agent_router.routing import planning, schedule
-from agent_router.routing.route import Need, Signals, route, side
+from agent_router.routing.route import (
+    Limits,
+    Need,
+    Signals,
+    Tokens,
+    expected,
+    limits,
+    route,
+    side,
+    sized,
+)
 from agent_router.routing.schedule import Attempt, Finished, Schedule, Sequential, drive
 
 JOURNEYS = dict(harness.journeys(ROOT))
@@ -43,7 +56,7 @@ POLICY = FALLBACK.policy()
 TERMS = DispatchTerms(policy=POLICY, registry=FALLBACK.registry)
 ELIGIBLE = frozenset(FALLBACK.context.eligibility.eligible_models)
 USE = FALLBACK.use_mode
-RUN_TOKENS = planning.Tokens(20_000, 4_000)
+RUN_TOKENS = Tokens(20_000, 4_000)
 
 
 def registry(**models: dict[str, Any]) -> ModelRegistry:
@@ -147,7 +160,8 @@ def test_a_model_is_held_to_the_stricter_word_of_its_pinned_and_current_entry() 
     )
 
 
-def test_a_dispatch_goes_only_to_a_model_whose_limits_it_fits() -> None:
+def test_a_dispatch_is_sized_to_the_model_it_goes_to_and_priced_held_by_that() -> None:
+    # kimi-coder reads 256 000 tokens and writes 32 000 at most.
     big = Need(
         role=Role.IMPLEMENTER,
         risk=RiskLevel.LOW,
@@ -158,11 +172,61 @@ def test_a_dispatch_goes_only_to_a_model_whose_limits_it_fits() -> None:
         output_tokens=33_000,
     )
     routed = route(TERMS, big)
-    assert routed.model is None
-    assert "the dispatch does not fit the model's limits: kimi-coder" in routed.why_not
-    assert route(TERMS, replace(big, input_tokens=200_000, output_tokens=30_000)).model == (
-        "kimi-coder"
+    assert routed.model == "kimi-coder"
+    assert routed.tokens == Tokens(224_000, 32_000)
+    assert routed.expected_usd == expected(TERMS, "kimi-coder", 224_000, 32_000)
+    assert routed.expected_usd < expected(TERMS, "kimi-coder", 300_000, 33_000)  # type: ignore[operator]
+    # Less than the most is not cut.
+    small = replace(big, input_tokens=20_000, output_tokens=4_000)
+    assert route(TERMS, small).tokens == Tokens(20_000, 4_000)
+
+
+def test_a_model_its_own_question_was_too_large_for_is_not_chosen() -> None:
+    need = Need(
+        role=Role.IMPLEMENTER,
+        risk=RiskLevel.LOW,
+        sensitivity=Sensitivity.PUBLIC,
+        use_mode=USE,
+        eligible=frozenset({"kimi-coder"}),
+        input_tokens=20_000,
+        output_tokens=4_000,
+        unfit=frozenset({"kimi-coder"}),
     )
+    routed = route(TERMS, need)
+    assert routed.model is None and routed.tokens is None
+    assert "the dispatch does not fit the model's limits: kimi-coder" in routed.why_not
+    assert route(TERMS, replace(need, unfit=frozenset())).model == "kimi-coder"
+
+
+def test_sizing_cuts_the_output_to_the_model_s_limit_and_the_input_to_what_the_window_leaves() -> (
+    None
+):
+    window = Limits(frozenset(), 1, context_window=200_000, max_output_tokens=None)
+    assert sized(window, 200_000, 32_000) == Tokens(168_000, 32_000)
+    assert sized(window, 100_000, 32_000) == Tokens(100_000, 32_000)
+    limited = replace(window, max_output_tokens=8_000)
+    assert sized(limited, 200_000, 32_000) == Tokens(192_000, 8_000)
+    # A window that leaves nothing to read beside the output takes nothing.
+    assert sized(replace(window, context_window=32_000), 200_000, 32_000) is None
+
+
+def test_every_model_of_the_example_registry_can_take_a_worker_s_dispatch() -> None:
+    """The executor's limits on the registry the README installs.
+
+    Every one of its models has a window of at most 256 000 tokens: none was
+    routable while a dispatch had to fit its window whole (200 000 and 32 000).
+    """
+    example = ModelRegistry.parse(
+        yaml.safe_load((ROOT / "examples/config/registry.yaml").read_text(encoding="utf-8"))
+    )
+    terms = DispatchTerms(policy=POLICY, registry=example)
+    for entry in example.models:
+        found = sized(limits(terms, entry.id), executing.TOKENS.input, executing.TOKENS.output)
+        assert found is not None, entry.id
+        assert found.input + found.output <= entry.context_window
+        # The context's default budget and the framing fit what is left to read.
+        budget = ContextConfig.model_fields["token_budget"].default
+        assert budget + executing.FRAMING_TOKENS <= found.input
 
 
 def test_writers_leave_a_reviewer_of_another_maker_for_all_of_their_work() -> None:
@@ -453,6 +517,85 @@ def test_an_attempt_starts_from_the_revision_the_run_has_reached() -> None:
     )
     first = made.next(found.run.terms)
     assert [a.run.workspace.base_revision for a in first] == ["a" * 40]
+
+
+def test_a_ready_node_goes_to_no_model_whose_limits_leave_less_than_its_prompt() -> None:
+    found = accepted(plan(node("one", "implementer")))
+    asked: list[tuple[str, str]] = []
+
+    def made(reads: int | None) -> Schedule:
+        schedule_ = Schedule(
+            found.planned,
+            found.run,
+            found.identity,
+            found.request,
+            found.context,
+            use_mode=USE,
+            tokens=RUN_TOKENS,
+        )
+        if reads is not None:
+
+            def read(node_id: str, start: str) -> int:
+                asked.append((node_id, start))
+                return reads
+
+            schedule_.reads = read
+        return schedule_
+
+    # claude-sonnet, the cheapest, has 6 000 tokens to read beside 4 000 written.
+    terms = window(found.run, "claude-sonnet", 10_000).terms
+    (fits,) = made(6_000).next(terms)
+    assert fits.run.model.registry_id == "claude-sonnet"
+    assert fits.routed.tokens == Tokens(6_000, 4_000)
+    (larger,) = made(6_001).next(terms)
+    # Chosen as the first: no attempt failed for it, and nothing falls back.
+    assert larger.run.model.registry_id == "gpt-codex" and larger.decision == "initial"
+    assert larger.replaces is None and larger.run.fallback_of is None
+    assert larger.routed.tokens == Tokens(20_000, 4_000)
+    assert asked and {start for _, start in asked} == {found.identity.workspace.base_revision}
+    # A prompt not known before it starts does not keep any model from it.
+    (unknown,) = made(None).next(terms)
+    assert unknown.run.model.registry_id == "claude-sonnet"
+
+
+def test_a_decision_is_sized_routed_and_started_on_one_revision() -> None:
+    found = accepted(plan(node("one", "implementer")))
+    # The run branch moves while the step is decided: a writer's work was put on it.
+    heads = itertools.chain(["a" * 40], itertools.repeat("b" * 40))
+    made = Schedule(
+        found.planned,
+        found.run,
+        found.identity,
+        found.request,
+        found.context,
+        use_mode=USE,
+        tokens=RUN_TOKENS,
+        head=lambda: next(heads),
+    )
+    sizes = {"a" * 40: 6_000, "b" * 40: 6_001}
+    made.reads = lambda node_id, start: sizes[start]
+    # claude-sonnet, the cheapest, has 6 000 tokens to read beside 4 000 written.
+    (attempt,) = made.next(window(found.run, "claude-sonnet", 10_000).terms)
+    assert attempt.run.workspace.base_revision == "a" * 40
+    assert attempt.run.model.registry_id == "claude-sonnet"
+    assert attempt.routed.tokens == Tokens(6_000, 4_000)
+
+
+def test_a_step_whose_prompt_cannot_be_made_is_blocked_before_anything_is_held() -> None:
+    found = accepted(plan(node("one", "implementer")))
+    made = Schedule(
+        found.planned,
+        found.run,
+        found.identity,
+        found.request,
+        found.context,
+        use_mode=USE,
+        tokens=RUN_TOKENS,
+    )
+    why = Blocker(code="policy_denied", message="node 'one': the material does not fit")
+    made.reads = lambda node_id, start: why
+    assert made.next(found.run.terms) == ()
+    assert made.blockers == [why] and made.nodes["one"].state == "blocked"
 
 
 def test_writers_are_routed_so_that_a_review_of_all_their_work_is_left() -> None:
@@ -1198,7 +1341,7 @@ def test_an_attempt_the_budget_holds_under_other_terms_is_not_launched() -> None
         found.schedule(), Recorder(ended), budgets, lambda: found.run.terms, clock=lambda: NOW
     )
     assert first.state == "completed"
-    for tokens in (RUN_TOKENS, planning.Tokens(19_999, 4_000)):
+    for tokens in (RUN_TOKENS, Tokens(19_999, 4_000)):
         again = Schedule(
             found.planned,
             found.run,
@@ -1459,7 +1602,7 @@ PROPOSAL: dict[str, Any] = {
         },
     ],
 }
-TOKENS = planning.Tokens(20_000, 4_000)
+TOKENS = Tokens(20_000, 4_000)
 CHECK = {
     "id": "check",
     "role": "reviewer",
@@ -1475,6 +1618,16 @@ def planners(run: RunConfiguration) -> RunConfiguration:
     for entry in document["models"]:
         if entry["id"] == "gpt-codex":
             entry["qualifications"].append({"role": "planner", "max_risk": "high", "tier": 1})
+    return replace(run, snapshot=replace(run.snapshot, registry=ModelRegistry.parse(document)))
+
+
+def window(run: RunConfiguration, model: str, tokens: int) -> RunConfiguration:
+    """``model`` with a context window of ``tokens`` and no output limit of its own."""
+    document = run.snapshot.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] == model:
+            entry["context_window"] = tokens
+            entry["max_output_tokens"] = None
     return replace(run, snapshot=replace(run.snapshot, registry=ModelRegistry.parse(document)))
 
 
@@ -1625,13 +1778,30 @@ def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
         unrouted, _ = made({"claude-sonnet": proposed({"capabilities": ["monitoring-read"]})})
         circle, _ = made({"claude-sonnet": proposed({"depends_on": ["change"]})})
         alone, lone = made({"claude-sonnet": "no plan, sorry"})
-        small, tiny = made({"claude-sonnet": proposed()}, tokens=planning.Tokens(1, 1))
+        small, tiny = made({"claude-sonnet": proposed()}, tokens=Tokens(1, 1))
         two = planners(run)
+        # claude-sonnet, the cheapest, has 1 000 tokens to read beside 4 000 written.
+        cramped = window(two, "claude-sonnet", 5_000)
+        over, passed = made(
+            {"claude-sonnet": proposed(), "gpt-codex": proposed()},
+            cramped,
+            refresh=lambda: cramped,
+            tokens=TOKENS,
+        )
         second, both = made(
             {"claude-sonnet": "no", "gpt-codex": proposed()}, two, refresh=lambda: two
         )
         once, one = made(
             {"claude-sonnet": "no", "gpt-codex": proposed()}, two, refresh=lambda: two, tries=1
+        )
+        # Passed over by the asker under newer terms: no try, and the next is asked first,
+        # on the run as it is then, which is what the plan is offered under.
+        newer = window(two, "kimi-coder", 300_000)
+        skipped, skipper = made(
+            {"claude-sonnet": classify.UNFIT, "gpt-codex": proposed()},
+            two,
+            refresh=lambda: newer,
+            tries=1,
         )
         # Withdrawn while the first was asked, or no run to ask it on: nobody else is asked.
         gone, withdrawn = made(
@@ -1684,8 +1854,19 @@ def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
     assert small.plan is None and tiny.asked == []
     assert [m for m, _ in both.asked] == ["claude-sonnet", "gpt-codex"]
     assert both.replaced == [None, "claude-sonnet"]
+    # A planner its question is too large for is passed over before it is chosen: no try,
+    # and the next is asked as the first, not as its fallback.
+    assert over.plan is not None and over.plan.origin.model == "gpt-codex"
+    assert [m for m, _ in passed.asked] == ["gpt-codex"] and passed.replaced == [None]
+    assert ("claude-sonnet", "the question is more than it can be held to read") in over.rejected
     assert second.plan is not None and second.plan.origin.model == "gpt-codex"
     assert once.plan is None and [m for m, _ in one.asked] == ["claude-sonnet"]
+    assert skipped.plan is not None and skipped.plan.origin.model == "gpt-codex"
+    assert [m for m, _ in skipper.asked] == ["claude-sonnet", "gpt-codex"]
+    assert skipper.replaced == [None, None]
+    assert skipped.terms == newer.terms != two.terms
+    assert second.terms == two.terms
+    assert ("claude-sonnet", "the question is more than it can be held to read") in skipped.rejected
     for nobody, asker in ((gone, withdrawn), (stopped, none)):
         assert nobody.plan is None and [m for m, _ in asker.asked] == ["claude-sonnet"]
     # An assessment that no longer stands is assessed again before anything is planned.

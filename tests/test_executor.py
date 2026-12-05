@@ -14,7 +14,7 @@ import os
 import subprocess
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,12 +31,14 @@ from agent_router.contracts import Principal
 from agent_router.contracts.api import ErrorCode, RunState
 from agent_router.contracts.identity import ConfigVersions
 from agent_router.contracts.lifecycle import Caller
+from agent_router.contracts.registry import ModelRegistry
 from agent_router.contracts.run import NormalizedError
 from agent_router.contracts.task import TaskRequest
 from agent_router.interface import Refused
 from agent_router.ledger.executor import Executor, answer_document
 from agent_router.ledger.store import Recorded, SqliteLedger, SqliteStore
 from agent_router.ledger.supervise import Served
+from agent_router.routing.route import Tokens
 from agent_router.routing.schedule import attempt_id
 from agent_router.runtime.claude_code import WRITES, ClaudeCode
 
@@ -222,6 +224,7 @@ def machine(
     adapters: dict[str, Any] | None = None,
     registry: Callable[[dict[str, Any]], None] | None = None,
     token_budget: int | None = None,
+    tokens: Tokens | None = None,
 ) -> Machine:
     repository = base / "work" / "infra-live"
     repository.mkdir(parents=True)
@@ -306,6 +309,7 @@ def machine(
         question_seconds=60,
         work_seconds=60,
         reload=store.reload,
+        **({"tokens": tokens} if tokens is not None else {}),
     )
     accepted: list[str] = []
     served = Served(
@@ -383,6 +387,246 @@ def test_a_run_is_carried_out_to_a_patch_the_gate_accepts(here: Machine) -> None
     # Its budget ended with it, every dispatch settled.
     account = here.budgets.account(submitted.run_id)
     assert account.ended is not None and not account.running
+
+
+def _window(tokens: int) -> Callable[[dict[str, Any]], None]:
+    def windows(models: dict[str, Any]) -> None:
+        for entry in models["models"]:
+            entry["context_window"] = tokens
+            entry.pop("max_output_tokens", None)
+
+    return windows
+
+
+def test_models_whose_window_is_below_the_most_a_dispatch_may_read_do_the_work(
+    tmp_path: Path,
+) -> None:
+    # The first live run: 200 000 tokens, as Claude's, were less than 200 000 and 32 000.
+    here = machine(tmp_path, registry=_window(200_000))
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert [one.node for one in result.agent_runs] == ["classify", "implement", "reassess"]
+    # Every dispatch, the questions too, was held to what its model can read and write.
+    holds = here.budgets.account(submitted.run_id).holds
+    assert len(holds) == 3
+    for hold in holds:
+        assert (hold.terms.input_tokens, hold.terms.output_tokens) == (168_000, 32_000)
+
+
+def test_a_large_context_budget_keeps_no_model_from_work_whose_prompt_fits(
+    tmp_path: Path,
+) -> None:
+    # The budget is the most a prompt may hold, not what it holds: this one is a few hundred
+    # bytes, and 256 000 tokens leave 224 000 to read beside 32 000 written.
+    here = machine(tmp_path, registry=_window(256_000), token_budget=230_000)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+
+
+def test_no_worker_is_chosen_for_a_prompt_larger_than_its_dispatch_may_read(
+    tmp_path: Path,
+) -> None:
+    look = {
+        "id": "look",
+        "role": "investigator",
+        "title": "Find the magic word",
+        "instructions": "LOOK: find the word the writer needs.",
+        "write_scope": [],
+        "capabilities": ["read-repo"],
+    }
+    # 12 000 tokens a dispatch: the questions and the investigator fit, the writer's prompt
+    # with the investigator's 15 000-byte finding does not, on any model: nothing is held
+    # for it, as the prompt is known when the step is decided.
+    here = machine(
+        tmp_path,
+        writes={},
+        tokens=Tokens(12_000, 32_000),
+        plan=_plan(look, _writer("write", "WRITE: put the word in docs/a.md.", after=("look",))),
+        says_if=[{"seen": "LOOK:", "says": "The magic word is PLUGH. " + "word " * 3_000}],
+        writes_if=[{"seen": "PLUGH", "writes": {"docs/a.md": "PLUGH\n"}}],
+    )
+    submitted = here.served.submit(here.request("Put the word in docs/a.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and "write" not in _nodes(result)
+    [blocker] = [one for one in result.blockers if "node 'write'" in one.message]
+    assert blocker.code == "no_eligible_model" and "does not fit" in blocker.message
+    holds = here.budgets.account(submitted.run_id).holds
+    assert not [hold for hold in holds if "write" in hold.agent_run_id]
+    started = [seen["input"] for seen in clients.seen(here.program) if seen["input"]]
+    assert started and not [text for text in started if "WRITE:" in text]
+    assert max(len(text.encode("utf-8")) for text in started) <= 12_000
+
+
+def test_a_worker_runs_by_its_held_limits_cut_to_what_its_model_takes_when_it_starts(
+    tmp_path: Path,
+) -> None:
+    here = machine(tmp_path)
+    launch = here.budgets.launch
+    file = here.directory / REGISTRY_FILE
+    dispatch = here.executor._dispatch
+    tasks: dict[str, Any] = {}
+
+    def dispatched(run: Any, refreshed: Any, entry: Any, task: Any, asked: Any) -> Any:
+        tasks[task.run.agent_run_id] = task
+        return dispatch(run, refreshed, entry, task, asked)
+
+    here.executor._dispatch = dispatched  # type: ignore[method-assign]
+    seen: list[str] = []
+
+    def launched(run_id: str, agent_run_id: str, now: datetime) -> Any:
+        account = launch(run_id, agent_run_id, now)
+        seen.append(agent_run_id)
+        if len(seen) == 2:
+            # The classifier's, then the writer's: between its hold and its client, the
+            # operator gives Sonnet 50 000 tokens.
+            models = yaml.safe_load(file.read_text(encoding="utf-8"))
+            models["version"] = "2026.12.9"
+            for entry in models["models"]:
+                if entry["id"] == "claude-sonnet":
+                    entry["context_window"] = 50_000
+            _yaml(file, models)
+        return account
+
+    here.budgets.launch = launched  # type: ignore[method-assign]
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    [implement] = [one for one in result.agent_runs if one.node == "implement"]
+    # Held, as decided on a 1 000 000 window, by 200 000 and 32 000; run by what the 50 000
+    # left: never more than held.
+    [hold] = [
+        one
+        for one in here.budgets.account(submitted.run_id).holds
+        if one.agent_run_id == implement.agent_run_id
+    ]
+    assert (hold.terms.input_tokens, hold.terms.output_tokens) == (200_000, 32_000)
+    task = tasks[implement.agent_run_id]
+    assert (task.input_tokens, task.output_tokens) == (18_000, 32_000)
+
+
+def test_a_worker_priced_above_its_hold_when_it_starts_is_not_started_and_costs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from decimal import Decimal
+
+    from agent_router.routing import route as routing
+
+    here = machine(tmp_path)
+    launch = here.budgets.launch
+    seen: list[str] = []
+
+    def launched(run_id: str, agent_run_id: str, now: datetime) -> Any:
+        account = launch(run_id, agent_run_id, now)
+        seen.append(agent_run_id)
+        if len(seen) == 2:
+            # The classifier's, then the writer's: between its hold and its client, the
+            # registries put a price on it that what was held does not cover.
+            monkeypatch.setattr(routing, "expected", lambda *_: Decimal("4.89"))
+        return account
+
+    here.budgets.launch = launched  # type: ignore[method-assign]
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    implements = [one for one in result.agent_runs if one.node == "implement"]
+    assert implements and result.status == "blocked"
+    holds = {hold.agent_run_id: hold for hold in here.budgets.account(submitted.run_id).holds}
+    for one in implements:
+        assert one.state == "failed" and one.error is not None and one.error.retryable
+        assert "changed after the dispatch was held" in one.error.message
+        # Refused by the router before any client: nothing counted, nothing left open.
+        hold = holds[one.agent_run_id]
+        assert hold.state == "measured" and hold.counted_usd == 0
+    started = [seen for seen in clients.seen(here.program) if seen["input"]]
+    assert not [
+        one for one in started if "Fix the typo" in one["input"] and "Your step" in one["input"]
+    ]
+
+
+def test_a_repository_read_that_fails_while_a_step_is_sized_leaves_it_to_its_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import executor as executing
+    from agent_router.ledger.workspaces import WorkspaceError
+
+    prompt = executing._Runner._prompt
+    calls: list[str] = []
+
+    def flaky(self: Any, refreshed: Any, plan: Any, start: str) -> Any:
+        calls.append(plan.id)
+        if len(calls) == 1:
+            raise WorkspaceError("the repository could not be read this time")
+        return prompt(self, refreshed, plan, start)
+
+    monkeypatch.setattr(executing._Runner, "_prompt", flaky)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    # Not sized, not blocked: the worker made its prompt and the work was handed over.
+    assert result.status == "completed", (result.blockers, result.error)
+    assert calls[0] == "implement" and len(calls) >= 2
+
+
+def test_a_classifier_too_small_under_terms_newer_than_its_choice_is_passed_over_unheld(
+    tmp_path: Path,
+) -> None:
+    here = machine(tmp_path)
+    refresh, opening = here.configuration.refresh, here.budgets.open
+    opened = threading.Event()
+
+    def open_(*arguments: Any, **options: Any) -> Any:
+        account = opening(*arguments, **options)
+        opened.set()
+        return account
+
+    def refreshed(run: Any) -> Any:
+        now = refresh(run)
+        if now is None or not opened.is_set():
+            return now
+        # Once the classifier was chosen: claude-haiku leaves 1 000 tokens to read.
+        document = now.snapshot.registry.model_dump(mode="json")
+        for entry in document["models"]:
+            if entry["id"] == "claude-haiku":
+                entry["context_window"] = 33_000
+                entry["max_output_tokens"] = None
+        registry = ModelRegistry.parse(document)
+        return replace(now, snapshot=replace(now.snapshot, registry=registry))
+
+    here.budgets.open = open_  # type: ignore[method-assign]
+    here.configuration.refresh = refreshed  # type: ignore[method-assign]
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    # Nothing numbered, held or started for it: it was not asked.
+    assert "classify" not in _nodes(result)
+    holds = here.budgets.account(submitted.run_id).holds
+    assert not [hold for hold in holds if "classify" in hold.agent_run_id]
+    assert not [
+        seen for seen in clients.seen(here.program) if "claude-haiku-5-5" in seen["arguments"]
+    ]
+
+
+def test_a_classifier_that_calls_itself_by_its_provider_s_name_still_gives_its_claim(
+    tmp_path: Path,
+) -> None:
+    # The first live run: Sonnet named itself as its API does when it was shown the diff.
+    provider = json.dumps({**CLAIM, "model": "claude-haiku-5-5"})
+    here = machine(tmp_path, says_if=[{"seen": "diff --git", "says": provider}])
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.risk is not None and result.risk.subject.kind == "diff"
+    # The diff was judged: its claim is the model's that was asked, by the registry's name.
+    assert result.risk.claim is not None and result.risk.claim.model == "claude-haiku"
+    assert result.risk.effective.risk == "low"
 
 
 def _fixing(name: str) -> dict[str, Any]:
@@ -1222,9 +1466,12 @@ def test_findings_are_shown_only_within_the_context_s_budget(tmp_path: Path) -> 
     submitted = here.served.submit(here.request("Put the word in docs/a.md."))
     here.run(submitted.run_id)
     result = here.served.result(submitted.run_id)
-    [write] = [one for one in result.agent_runs if one.node == "write"]
-    assert write.state == "failed" and write.error is not None
-    assert "do not fit" in write.error.message
+    # Known once the finding is: the step is blocked before anything is held for it.
+    assert "write" not in _nodes(result)
+    [blocker] = [one for one in result.blockers if "node 'write'" in one.message]
+    assert blocker.code == "policy_denied" and "do not fit" in blocker.message
+    holds = here.budgets.account(submitted.run_id).holds
+    assert not [hold for hold in holds if "write" in hold.agent_run_id]
     assert not [
         seen for seen in clients.seen(here.program) if seen["input"] and "WRITE:" in seen["input"]
     ]

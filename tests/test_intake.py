@@ -35,6 +35,7 @@ from agent_router.contracts.risk import ModelRiskClaim, RiskAssessment
 from agent_router.contracts.task import TaskContext, TaskRequest
 from agent_router.evaluation import prompts
 from agent_router.intake import assess, classify, context, floors
+from agent_router.routing.route import Tokens
 from agent_router.tools import audit, rules
 from agent_router.tools.admission import Admission, Terms
 from agent_router.tools.broker import Broker
@@ -680,7 +681,6 @@ def test_an_answer_outside_the_contract_is_no_claim(tmp_path: Path) -> None:
         "```json\n" + good + "\n```",
         "[]",
         json.dumps({**claim().model_dump(mode="json"), "risk": "none"}),
-        json.dumps(claim(model="another-model").model_dump(mode="json")),
         RuntimeError("the client did not start"),
         # What is no text is no answer, whatever it holds.
         claim().model_dump(mode="json"),
@@ -691,6 +691,25 @@ def test_an_answer_outside_the_contract_is_no_claim(tmp_path: Path) -> None:
         got = classify.classify(run, who, built, request, asker, use_mode=INTERACTIVE)
         assert got is None, answer
     asker = Asker({"claude-haiku": good})
+    assert classify.classify(run, who, built, request, asker, use_mode=INTERACTIVE) == claim()
+
+
+def test_a_claim_is_the_asked_model_s_whatever_name_the_answer_gives_it(tmp_path: Path) -> None:
+    # Sonnet 5.5 named itself by its API name in the first live run: the router knows whom
+    # it asked, and the answer's own name for its model neither makes nor unmakes the claim.
+    with bench(tmp_path, ticket_sources()) as found:
+        request = found.request()
+        built = found.context(request)
+        run = found.run
+        who = found.identity(request)
+    for name in ("claude-haiku-5-5", "another-model", "claude-sonnet", ""):
+        answer = json.dumps({**claim().model_dump(mode="json"), "model": name})
+        asker = Asker({"claude-haiku": answer})
+        got = classify.classify(run, who, built, request, asker, use_mode=INTERACTIVE)
+        assert got == claim() and got.model == "claude-haiku", name
+    # Without the field the answer is still in the contract: the router gives the name.
+    unnamed = {k: v for k, v in claim().model_dump(mode="json").items() if k != "model"}
+    asker = Asker({"claude-haiku": json.dumps(unnamed)})
     assert classify.classify(run, who, built, request, asker, use_mode=INTERACTIVE) == claim()
 
 
@@ -1109,6 +1128,25 @@ def test_a_second_classifier_is_asked_only_as_a_registered_fallback_the_person_p
         no_edge = asked(False, paid)
         no_consent = asked(True, free)
         fallback = asked(True, paid)
+        # Passed over by the asker, under terms newer than the run it was chosen on: no try,
+        # no fallback from it, and the next decided on the run as it is now.
+        refreshes: list[bool] = []
+
+        def counted() -> RunConfiguration:
+            refreshes.append(True)
+            return classifiers(found.run, True)
+
+        unfit = Asker({"claude-haiku": classify.UNFIT, "kimi-coder": claim(model="kimi-coder")})
+        passed = classify.classify(
+            classifiers(found.run, True),
+            found.identity(free),
+            contexts[free.idempotency_key],
+            free,
+            unfit,
+            use_mode=INTERACTIVE,
+            refresh=counted,
+            tries=1,
+        )
         once = asked(True, paid, tries=1)
         # The second is decided on the run as it is then: an edge withdrawn meanwhile is gone,
         # and a run that cannot be refreshed asks no second model.
@@ -1121,8 +1159,61 @@ def test_a_second_classifier_is_asked_only_as_a_registered_fallback_the_person_p
     assert [model for model, _ in fallback.asked] == ["claude-haiku", "kimi-coder"]
     assert fallback.replaced == [None, "claude-haiku"]
     assert [model for model, _ in once.asked] == ["claude-haiku"]
+    assert [model for model, _ in unfit.asked] == ["claude-haiku", "kimi-coder"]
+    assert unfit.replaced == [None, None] and refreshes == [True]
+    assert passed is not None and passed.model == "kimi-coder"
     assert [model for model, _ in withdrawn.asked] == ["claude-haiku"]
     assert [model for model, _ in stopped.asked] == ["claude-haiku"]
+
+
+def test_a_classifier_its_question_is_too_large_for_is_passed_over_and_is_no_try(
+    tmp_path: Path,
+) -> None:
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        free = found.request("execute-text.json", task={"text": "Fix a typo."})
+        built = found.context(free)
+        both = classifiers(found.run, False)
+        context = built.model_copy(
+            update={
+                "eligibility": both.eligibility(Sensitivity.PUBLIC, INTERACTIVE),
+                "items": tuple(
+                    item.model_copy(update={"sensitivity": Sensitivity.PUBLIC})
+                    for item in built.items
+                ),
+            }
+        )
+        # claude-haiku, the cheapest, has 1 000 tokens to read beside 32 000 written.
+        document = both.snapshot.registry.model_dump(mode="json")
+        for entry in document["models"]:
+            if entry["id"] == "claude-haiku":
+                entry["context_window"] = 33_000
+        small = dataclasses.replace(
+            both,
+            snapshot=dataclasses.replace(both.snapshot, registry=ModelRegistry.parse(document)),
+        )
+        limits = Tokens(200_000, 32_000)
+
+        def asked(run: RunConfiguration) -> tuple[Any, Asker]:
+            asker = Asker({"claude-haiku": claim(), "kimi-coder": claim(model="kimi-coder")})
+            got = classify.classify(
+                run,
+                found.identity(free),
+                context,
+                free,
+                asker,
+                use_mode=INTERACTIVE,
+                refresh=lambda: run,
+                tokens=limits,
+            )
+            return got, asker
+
+        passed, over = asked(small)
+        roomy, fits = asked(both)
+    # Without an edge from claude-haiku and without consent: kimi-coder is asked as the first.
+    assert [model for model, _ in over.asked] == ["kimi-coder"] and over.replaced == [None]
+    assert passed is not None and passed.model == "kimi-coder"
+    assert [model for model, _ in fits.asked] == ["claude-haiku"]
+    assert roomy is not None and roomy.model == "claude-haiku"
 
 
 def test_a_subject_assessed_again_is_judged_by_what_it_touches_and_what_was_asked(

@@ -49,7 +49,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -77,9 +77,9 @@ from ..contracts.task import TaskContext, TaskRequest
 from ..evaluation import prompts
 from ..evaluation.subject import read_answer
 from ..intake.assess import current, reassess
-from ..intake.classify import Ask, Refresh, fits, handed, shown
+from ..intake.classify import Ask, Refresh, Unfit, fits, handed, shown
 from ..intake.context import bound
-from .route import Need, Routed, allowed, route, side
+from .route import Need, Routed, Tokens, allowed, route, side
 
 #: The node the router adds when the policy demands a review the plan does not have.
 REVIEW_NODE = "review"
@@ -87,14 +87,6 @@ REVIEW_NODE = "review"
 REVIEW_INSTRUCTIONS = "Review every change of this run against the whole task."
 #: How many planners are asked at most.
 TRIES = 2
-
-
-@dataclass(frozen=True)
-class Tokens:
-    """The most one dispatch may read and write: what it is priced and held by."""
-
-    input: int
-    output: int
 
 
 @dataclass(frozen=True)
@@ -110,6 +102,9 @@ class Planned:
     assessment: RiskAssessment | None = None
     #: The policy the plan was assessed under: its rules bind the schedule (all but its budget).
     policy: EffectivePolicy | None = None
+    #: The terms the plan was made and checked under, which may be newer than the ones it
+    #: was asked under: it is offered only while they are the ones in force.
+    terms: DispatchTerms | None = None
 
 
 def plan_content(plan: ExecutionPlan) -> bytes:
@@ -748,15 +743,21 @@ def make_plan(
                 _unrouted(found.plan, found.routes),
                 assessment=found.assessment,
                 policy=run.policy,
+                terms=run.terms,
             )
         # What the request names is not all it may change: a planner says what is.
         rejected.append(("router", f"the direct plan is assessed {settled.value}"))
 
     consent = request.budget is not None and request.budget.max_cost_usd > 0
     failed: str | None = None
-    for attempt in range(tries):
-        if attempt:
-            # The first may have taken a while: the second is decided on the run as it is now.
+    # A model its own question is too large for is passed over before it is chosen: it
+    # was not asked, so it is no try and nothing falls back from it.
+    unfit: frozenset[str] = frozenset()
+    tried, fresh = 0, True
+    while tried < tries:
+        if not fresh:
+            # The first may have taken a while, or have been passed over under terms newer
+            # than the run's: the next is decided on the run as it is now.
             now = refresh() if refresh is not None else None
             if now is None:
                 break
@@ -764,10 +765,19 @@ def make_plan(
             run = now
             if not current(run, context, assessment):
                 return Planned(None, {}, (_stale(),), tuple(rejected))
-        planner = route(
-            run.terms,
-            _need(context, use_mode, risk, tokens, consent, Role.PLANNER, replaces=failed),
-        )
+        fresh = False
+        while True:
+            need = _need(context, use_mode, risk, tokens, consent, Role.PLANNER, replaces=failed)
+            planner = route(run.terms, replace(need, unfit=unfit))
+            if planner.model is None:
+                break
+            asked = question(run, context, request, planner.model)
+            assert planner.tokens is not None
+            if not fits(asked, context) or handed(asked) <= planner.tokens.input:
+                break
+            # Every byte may be a token: more than the dispatch may read on this model.
+            rejected.append((planner.model, "the question is more than it can be held to read"))
+            unfit |= {planner.model}
         if planner.model is None:
             if failed is None:
                 blocker = Blocker(
@@ -776,15 +786,19 @@ def make_plan(
                 return Planned(None, {}, (blocker,), tuple(rejected))
             break
         model = planner.model
-        asked = question(run, context, request, model)
-        if not fits(asked, context) or handed(asked) > tokens.input:
-            # Every byte may be a token: a question larger than the dispatch may read is not asked.
+        if not fits(asked, context):
+            # Larger than the context's budget and the router's text: asked of nobody.
             rejected.append((model, "the question would show more than the bound"))
             break
         try:
             answer = ask(model, asked, failed)
         except Exception:
             answer = None
+        if isinstance(answer, Unfit):
+            rejected.append((model, "the question is more than it can be held to read"))
+            unfit |= {model}
+            continue
+        tried += 1
         offered = read(answer, model)
         if offered is None:
             rejected.append((model, "no plan in the contract"))
@@ -810,6 +824,7 @@ def make_plan(
                 tuple(rejected),
                 found.assessment,
                 run.policy,
+                run.terms,
             )
         rejected.append((model, found.why or "not a plan"))
         failed = model
