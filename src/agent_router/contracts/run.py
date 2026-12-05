@@ -8,6 +8,7 @@ from typing import Any, Literal, Self
 from pydantic import Field, model_validator
 
 from .base import (
+    MAX_ATTEMPTS,
     SINGLE_CHARGE_LIMIT,
     WRITING_ROLES,
     AgentRunId,
@@ -116,7 +117,8 @@ class AgentRun(VersionedContract):
     agent_run_id: AgentRunId
     run_id: RunId
     node: Slug
-    attempt: int = Field(ge=1, le=6)
+    #: Unique across a node's rounds: each round of a review has ``max_retries + 1`` attempts.
+    attempt: int = Field(ge=1, le=MAX_ATTEMPTS)
     role: Role
     model: ModelBinding
     use_mode: UseMode

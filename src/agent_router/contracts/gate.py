@@ -43,7 +43,7 @@ from .base import (
     risk_rank,
 )
 from .dispatch import DispatchRefusal, DispatchTerms
-from .evidence import GateEvidence
+from .evidence import GateEvidence, RevisionSubject
 from .identity import RunIdentity
 from .project import CheckDef, EffectivePolicy, LocalBindings, ProjectConfig, RepositoryDef
 from .registry import ModelRegistry
@@ -55,6 +55,7 @@ from .result import (
     GateDecision,
     GateInput,
 )
+from .review import left_open
 from .risk import RiskAssessment
 from .run import ROUTER_NODES, AgentRun
 from .task import TaskContext, TaskRequest
@@ -426,6 +427,37 @@ def produced_as_defined(evidence: GateEvidence, check: CheckDef) -> bool:
     return evidence.producer.kind == "external_ci" and evidence.producer.job == check.ci_job
 
 
+def review_evidence(
+    evidence: Iterable[GateEvidence], inputs: GateInputs, subject: RevisionSubject
+) -> tuple[tuple[GateEvidence, ...], tuple[str, ...]]:
+    """The evidence a review of a revision is given, and the required checks that have none.
+
+    By the gate's own rule: what the runner the pinned configuration defines for a
+    required check produced for exactly this revision. A check whose CI job the
+    change redefines has none, whatever ran. ``inputs`` are taken with the paths
+    this revision changes; evidence of another run is none. A reviewer starts only when
+    nothing is missing
+    (ADR 0008); a failed check is evidence too, and the reviewer is told of it.
+    """
+    evidence = tuple(evidence)
+    redefined = redefined_ci_checks(inputs)
+    given: list[GateEvidence] = []
+    missing: list[str] = []
+    for check in inputs.required_checks:
+        current = [
+            one
+            for one in evidence
+            if one.run_id == inputs.identity.run_id
+            and one.subject == subject
+            and produced_as_defined(one, check)
+        ]
+        if check.id in redefined or not current:
+            missing.append(check.id)
+        else:
+            given.extend(current)
+    return tuple(dict.fromkeys(given)), tuple(missing)
+
+
 def risk_blockers(risk: RiskAssessment, inputs: GateInputs) -> list[Blocker]:
     """Where a risk assessment does not follow from the policy and the changed paths.
 
@@ -552,6 +584,24 @@ def _examine(
             )
     if any(r.subject == subject and r.opinion.unresolved_blockers for r in candidate.reviews):
         block("unresolved_findings", "a review of this diff has an unresolved blocker")
+    # Reviews are not counted against each other: an approval does not outvote a
+    # review of the same diff that asks for changes.
+    if any(
+        r.subject == subject and r.opinion.verdict == "request_changes" for r in candidate.reviews
+    ):
+        block("unresolved_findings", "a review of this diff asks for changes")
+    # An approval settles the blockers its own review's last request named, or none.
+    left = left_open(
+        candidate.reviews,
+        {run.agent_run_id: (run.node, run.attempt) for run in candidate.agent_runs},
+        subject,
+    )
+    if left:
+        block(
+            "unresolved_findings",
+            f"an approval of this diff does not settle blocker(s) {', '.join(left[:5])} of its "
+            "review's earlier request for changes",
+        )
     return tuple(dict.fromkeys(found)), tuple(dict.fromkeys(used)), ()
 
 

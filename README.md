@@ -16,9 +16,10 @@ Contracts and architecture (TCD-62), configuration (TCD-63), the runtime adapter
 the task interface (TCD-70), budgets and usage (TCD-73) and the evaluation (TCD-74).
 
 A run is carried out to a patch on a local `autoroute/<run>` branch, which the gate
-judges. Reviews (TCD-71) and checks (TCD-72) produce no evidence yet. A project that
-requires them, or a risk that needs a review, therefore ends `blocked` with the patch
-there and the missing evidence named. Nothing is pushed. The context is the request's
+judges. A risk that needs a review gets one from a model of another manufacturer,
+and fixes it asks for are reviewed again (ADR 0018). Checks (TCD-72) produce no
+evidence yet: a project that requires them ends `blocked` with the patch there and
+the missing evidence named, unreviewed. Nothing is pushed. The context is the request's
 own words: a request that names a Jira issue is refused for now (ADR 0017). Models are
 run by subscription: a model paid by use is refused until a client can be held to a
 dispatch's token limits.

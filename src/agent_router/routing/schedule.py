@@ -77,13 +77,13 @@ What it holds to:
 * **Cancellation.** Nothing is started after it; what runs is asked to stop,
   and what runs when the runner cannot be asked is left unresolved. An
   attempt held in the budget and not yet launched gives its hold back.
-* **No duplicate side effects.** A node that succeeded is never dispatched
-  again, an attempt ID is launched once, an end is taken only of a launched
-  attempt, as it was authorized, once, and checked before the budget hears of
-  it; an attempt the budget says it has seen before, under any terms, is not
-  launched again (``drive``), and one whose start or end the runner could not
-  report is never launched again either: it keeps its hold until its end
-  comes, and the run stays blocked.
+* **No duplicate side effects.** A node that succeeded is dispatched again
+  only as a revision a review asked for (ADR 0018), an attempt ID is launched
+  once, an end is taken only of a launched attempt, as it was authorized,
+  once, and checked before the budget hears of it; an attempt the budget says
+  it has seen before, under any terms, is not launched again (``drive``), and
+  one whose start or end the runner could not report is never launched again
+  either: it keeps its hold until its end comes, and the run stays blocked.
 """
 
 from __future__ import annotations
@@ -99,12 +99,13 @@ from ..budget.account import BudgetError, BudgetRefused
 from ..budget.service import Budgets
 from ..config.resolve import Refused, RunConfiguration
 from ..contracts import ErrorCode
-from ..contracts.base import WRITING_ROLES, RiskLevel, Role, UseMode, risk_rank
+from ..contracts.base import MAX_ATTEMPTS, WRITING_ROLES, RiskLevel, Role, UseMode, risk_rank
 from ..contracts.dispatch import DispatchTerms
 from ..contracts.identity import Lineage, RunIdentity
 from ..contracts.plan import PlanNode
 from ..contracts.project import EffectivePolicy
 from ..contracts.result import Blocker, BlockerCode
+from ..contracts.review import Finding, ReviewOpinion
 from ..contracts.risk import RiskSubject
 from ..contracts.run import (
     PROFILE_FOR_ROLE,
@@ -117,6 +118,7 @@ from ..contracts.task import TaskContext, TaskRequest
 from ..contracts.telemetry import DispatchKind
 from ..intake.assess import digest
 from ..intake.context import bound
+from ..review import ROUNDS, fixers
 from .planning import REVIEW_INSTRUCTIONS, Planned, plan_content, reviewed
 from .route import Need, Routed, Side, Signals, Tokens, route, side
 
@@ -143,6 +145,13 @@ class Attempt:
     risk: RiskLevel
     #: A step the gate demands (an independent review), not one of the work's own.
     required: bool
+    #: What reviews found in the work it does again, as it is given to it. ``None``: no review
+    #: sent it back with findings.
+    asked: tuple[Finding, ...] | None = None
+    #: Done again because work it follows was changed after a review asked for changes.
+    again: bool = False
+    #: How many times reviews had sent its node back when it was decided.
+    served: int = 0
 
     @property
     def node(self) -> str:
@@ -172,6 +181,21 @@ class _Node:
     retry: str | None = None
     #: The model a retry may stay on when no fallback can be had (its failure may pass).
     last: str | None = None
+    #: The model of its last success, while a review asked for its work again: the next
+    #: attempt is a revision on it.
+    revise: str | None = None
+    #: The model of the round a review sent it into: every attempt of the round is on it.
+    bound: str | None = None
+    #: How many of its ends were before the round it is in: its attempts are counted after them.
+    opened: int = 0
+    #: A review's round: the requests for changes it made, and one.
+    round: int = 1
+    #: What reviews found in its work and it has not been given by an attempt that succeeded.
+    asked: list[Finding] = field(default_factory=list)
+    #: Whether a review sent it back with findings of its own, rather than to be done again.
+    fixing: bool = False
+    #: How many times reviews sent it back.
+    sent: int = 0
 
     @property
     def role(self) -> Role:
@@ -308,6 +332,10 @@ class Schedule:
         #: it from there, and the node is blocked before anything is held for it. ``None``,
         #: or 0: not known before it starts.
         self.reads: Callable[[str, str], int | Blocker] | None = None
+        #: The opinion a review's dispatch gave (``opinion(agent_run_id)``), which the runner
+        #: read from its answer and recorded. ``None``: no review is read, and a review that
+        #: succeeded is done.
+        self.opinion: Callable[[str], ReviewOpinion | None] | None = None
         #: The terms the last decision was made on.
         self.terms: DispatchTerms = run.terms
         self.nodes = {node.id: _Node(node) for node in plan.nodes}
@@ -433,12 +461,16 @@ class Schedule:
         )
 
     def _writers_of(self, node: _Node) -> frozenset[str]:
-        """The manufacturers of the work a reviewer reviews, as it was done."""
+        """The manufacturers of the work a reviewer reads: of every writer that succeeded.
+
+        A reviewer is shown the run's head, which holds all the work put on the run
+        branch, not only the writers it follows. A writer that ends after the
+        reviewer was decided is caught when the reviewer starts (``ledger.executor``).
+        """
         return frozenset(
             end.model.manufacturer
-            for writer in self.reviews.get(node.plan.id, ())
-            for end in self.nodes[writer].ends
-            if end.state == "succeeded"
+            for end in self.ends
+            if end.state == "succeeded" and end.workspace.writable
         )
 
     def _wanted(self, writer: str) -> tuple[str, ...]:
@@ -473,12 +505,55 @@ class Schedule:
             replaces=node.replaces,
             cause=node.cause,
             consent=self.consent,
-            only=node.retry,
-            independent_of=self._writers_of(node) if node.role is Role.REVIEWER else frozenset(),
+            only=node.retry or node.revise,
+            independent_of=self._writers_of(node)
+            if node.role is Role.REVIEWER
+            else self._read_again()
+            if node.role in WRITING_ROLES
+            else frozenset(),
             tried=frozenset(end.model.registry_id for end in node.ends),
             review_capabilities=self._wanted(node.plan.id),
             reads=reads,
         )
+
+    def _again(self) -> dict[str, str]:
+        """The reviews that will read the run's work again on a model they are held to.
+
+        By node: a review waiting in a round of a request for changes (``bound``),
+        and a review whose input was sent back while it reads, on the model it
+        reads on. Each reads the whole branch again.
+        """
+        found = {
+            node_id: node.bound
+            for node_id, node in self.nodes.items()
+            if node_id in self.reviews and node.bound and node.state == "waiting"
+        }
+        for attempt in self.running.values():
+            node = self.nodes[attempt.node]
+            if attempt.node in self.reviews and node.sent > attempt.served:
+                found.setdefault(attempt.node, attempt.run.model.registry_id)
+        return found
+
+    def _read_again(self) -> frozenset[str]:
+        """The manufacturers of the reviews that read the work again: no writer is of one.
+
+        A review reading in a round of its own may ask for changes again: it counts too.
+        """
+        again = self._again()
+        for attempt in self.running.values():
+            if attempt.node in self.reviews and self.nodes[attempt.node].bound:
+                again.setdefault(attempt.node, attempt.run.model.registry_id)
+        found = set()
+        for node_id, model in again.items():
+            node = self.nodes[node_id]
+            done = [end.model for end in node.ends if end.model.registry_id == model]
+            running = [
+                attempt.run.model
+                for attempt in self.running.values()
+                if attempt.node == node_id and attempt.run.model.registry_id == model
+            ]
+            found |= {each.manufacturer for each in done + running}
+        return frozenset(found)
 
     def _option(self, node: _Node, terms: DispatchTerms, revision: str | None = None) -> Need:
         """What a node's next attempt asks for: a fallback, or the retry left when there is none.
@@ -515,10 +590,11 @@ class Schedule:
             for node in self.nodes.values()
             if node.role in WRITING_ROLES and node.state == "waiting"
         ]
+        # A review in a round of a request for changes is on its model already (``bound``).
         reviews = [
             node
             for node in self.nodes.values()
-            if node.state == "waiting" and self.reviews.get(node.plan.id)
+            if node.state == "waiting" and self.reviews.get(node.plan.id) and node.bound is None
         ]
         if not reviews:
             return None, []
@@ -537,10 +613,24 @@ class Schedule:
         role = node.role
         number = len(node.ends) + 1
         allowed = self._retries(terms) + 1
-        if number > allowed:
+        if number > MAX_ATTEMPTS:
+            # Many reviews sending one node back: past what a run records of a node.
             self._block_node(
                 node,
-                "no_eligible_model",
+                "missing_independent_review"
+                if node.plan.id in self.reviews
+                else "no_eligible_model",
+                f"node '{node.plan.id}' has had the most attempts a run records ({MAX_ATTEMPTS}); "
+                "it is for a person",
+            )
+            return None
+        if number - node.opened > allowed:
+            self._block_node(
+                node,
+                # A review the gate demands that never gave an opinion is a review missing.
+                "missing_independent_review"
+                if node.plan.id in self.reviews
+                else "no_eligible_model",
                 f"node '{node.plan.id}' has had every attempt the policy allows ({allowed})",
             )
             return None
@@ -599,7 +689,15 @@ class Schedule:
             return None
         entry = terms.registry.get(routed.model)
         assert entry is not None
-        decision: DispatchKind = "initial" if number == 1 else "fallback" if replaces else "retry"
+        decision: DispatchKind = (
+            "initial"
+            if number == 1
+            else "fallback"
+            if replaces
+            else "revision"
+            if node.revise is not None
+            else "retry"
+        )
         previous = node.ends[-1].agent_run_id if replaces and node.ends else None
         lineage = self.identity.lineage
         agent_run = AgentRun(
@@ -631,7 +729,17 @@ class Schedule:
             state="queued",
         )
         required = node.plan.id in self.reviews and self.demanded(terms)
-        return Attempt(agent_run, decision, routed, replaces, self.risk, required)
+        return Attempt(
+            agent_run,
+            decision,
+            routed,
+            replaces,
+            self.risk,
+            required,
+            asked=tuple(node.asked) if node.fixing else None,
+            again=node.bound is not None and not node.fixing,
+            served=node.sent,
+        )
 
     # --- what the reviews need ------------------------------------------------------------
 
@@ -654,6 +762,21 @@ class Schedule:
         if kept is not None:
             for node, routed in zip(reviews, kept.reviews, strict=True):
                 found[node.plan.id] = routed.attempt_usd or Decimal(0)
+        # A review that reads the work again does so on its model: priced there, each on its own,
+        # also when it is still reading the revision a request for changes replaced.
+        seen = Signals(exhausted=frozenset(self.exhausted))
+        for node_id, model in self._again().items():
+            node = self.nodes[node_id]
+            if not self.reviews.get(node_id):
+                continue
+            routed = route(terms, replace(self._option(node, terms), only=model), seen)
+            if routed.model is None:
+                return Blocker(
+                    code="missing_independent_review",
+                    message=f"the review '{node_id}' can no longer be had on '{model}', the "
+                    "model of its round",
+                )
+            found[node_id] = routed.attempt_usd or Decimal(0)
         return found
 
     def owed(self, terms: DispatchTerms, attempt: Attempt) -> int:
@@ -665,14 +788,25 @@ class Schedule:
         if not self.demanded(terms):
             return 0
         starting = {each.node for key, each in self.running.items() if key not in self.started}
+        # A review sent back while it reads owes the place of its next reading as well.
+        rereading = {
+            each.node
+            for key, each in self.running.items()
+            if key in self.started and self.nodes[each.node].sent > each.served
+        }
         return len(
             [
                 node
                 for node_id, node in self.nodes.items()
                 if node_id in self.reviews
                 and node_id != attempt.node
-                and not node.ends
-                and (node.state == "waiting" or node_id in starting)
+                and (
+                    (
+                        len(node.ends) == node.opened
+                        and (node.state == "waiting" or node_id in starting)
+                    )
+                    or node_id in rereading
+                )
             ]
         )
 
@@ -722,12 +856,31 @@ class Schedule:
         node.ends.append(agent_run)
         self.ends.append(agent_run)
         model = agent_run.model.registry_id
-        node.retry = node.replaces = node.cause = node.last = None
+        node.retry = node.replaces = node.cause = node.last = node.revise = None
+        if agent_run.state == "succeeded" and node.sent > attempt.served:
+            # A review sent it back while it ran: what it was not given makes it go again.
+            node.asked = node.asked[len(attempt.asked or ()) :]
+            node.fixing = bool(node.asked)
+            node.state = "waiting"
+            node.opened = len(node.ends)
+            node.bound = node.revise = model
+            if node.plan.id in self.reviews:
+                # What it found on the revision it read still counts: a request for changes
+                # goes to the writers with the rest; otherwise it reads the new work next.
+                opinion = None if self.opinion is None else self.opinion(agent_run.agent_run_id)
+                if opinion is not None and opinion.verdict != "approve":
+                    self._reviewed(node, agent_run)
+                else:
+                    self._next_round(node)
+            return
         if agent_run.state == "succeeded":
             node.state = "succeeded"
+            node.asked, node.fixing, node.bound = [], False, None
             if risk_rank(attempt.risk) < risk_rank(self.risk):
                 # Decided at a lower risk than the one known when it ended.
                 self._qualified(node, agent_run, self.terms)
+            if node.plan.id in self.reviews and node.state == "succeeded":
+                self._reviewed(node, agent_run)
             return
         if self.cancelled or agent_run.state == "cancelled":
             node.state = "cancelled"
@@ -743,11 +896,25 @@ class Schedule:
         node.state = "waiting"
         error = agent_run.error
         code = error.code if error is not None else "internal"
+        if node.bound is not None:
+            # A round a review began stays on its model: retried on it, or for a person.
+            if code not in _UNAVAILABLE and error is not None and error.retryable:
+                node.retry = node.bound
+                return
+            self._block_node(
+                node,
+                "missing_independent_review"
+                if node.plan.id in self.reviews
+                else "no_eligible_model",
+                f"node '{node.plan.id}': its attempt on '{node.bound}' after a review asked for "
+                f"changes ended ({code}) and the round stays on that model; it is for a person",
+            )
+            return
         if code in _UNAVAILABLE:
             self.exhausted.add(model)
             node.replaces, node.cause = model, _UNAVAILABLE[code]
             return
-        same = sum(1 for end in node.ends if end.model.registry_id == model)
+        same = sum(1 for end in node.ends[node.opened :] if end.model.registry_id == model)
         if error is not None and error.retryable:
             # A retry while it leaves an attempt for a fallback; with none to be
             # had, the retry is the last attempt (``_decide``).
@@ -756,6 +923,118 @@ class Schedule:
                 return
             node.last = model
         node.replaces, node.cause = model, "failure"
+
+    def _reviewed(self, node: _Node, end: AgentRun) -> None:
+        """What a review's verdict makes of the run.
+
+        An approval is done. A request for changes sends the work back to the
+        writers the review follows, each with the findings about what it may
+        change (``review.fixers``), and the review waits for their new work: the
+        next attempt of each is a revision on the model of its last success, its
+        attempts counted afresh. Not in the last round: there, and for findings
+        no writer may act on, the run ends for a person (``unresolved_findings``).
+        A reviewer that abstains approved nothing.
+        """
+        opinion = None if self.opinion is None else self.opinion(end.agent_run_id)
+        if opinion is None or opinion.verdict == "approve":
+            return
+        name = node.plan.id
+        if opinion.verdict == "abstain":
+            self._block_node(
+                node,
+                "missing_independent_review",
+                f"node '{name}': the reviewer '{end.model.registry_id}' abstained from judging "
+                "the work; it is handed over for a person to review",
+            )
+            return
+        if node.round >= ROUNDS:
+            self._block_node(
+                node,
+                "unresolved_findings",
+                f"node '{name}': the review still asks for changes after {node.round} round(s); "
+                "the work and the review are handed over for a person",
+            )
+            return
+        # The writers whose work it covers, as it was planned to: it waits for their new work.
+        covered = self.reviews.get(name, frozenset())
+        sent = fixers(
+            opinion,
+            {
+                writer: self.nodes[writer].plan.write_scope
+                for writer in self.nodes
+                if writer in covered
+            },
+        )
+        if isinstance(sent, str):
+            self._block_node(
+                node, "unresolved_findings", f"node '{name}': {sent}; it is for a person"
+            )
+            return
+        for writer_id, found in sent.items():
+            self._send_back(self.nodes[writer_id], found)
+        # Everything made from their work is done again on the new work, in order: the steps
+        # between them and the review, and every other branch that takes their work further.
+        for step in self._after(frozenset(sent)):
+            if step != name:
+                self._send_back(self.nodes[step], None)
+        node.state = "waiting"
+        node.opened = len(node.ends)
+        node.bound = node.revise = end.model.registry_id
+        self._next_round(node)
+
+    def _next_round(self, node: _Node) -> None:
+        """A review that gave its opinion reads the new work next: in a round of its own.
+
+        Every round counts, whichever review sent the work back: past ``ROUNDS``
+        the work is for a person.
+        """
+        if node.state != "waiting":
+            return
+        if node.round >= ROUNDS:
+            self._block_node(
+                node,
+                "unresolved_findings",
+                f"node '{node.plan.id}': the work it reviews was sent back after its round "
+                f"{node.round}, the last; the work and its reviews are for a person",
+            )
+            return
+        node.round += 1
+
+    def _send_back(self, node: _Node, found: tuple[Finding, ...] | None) -> None:
+        """A node a review sends back: with findings for it (``found``), or to be done again.
+
+        One that runs keeps going and goes again after it (``ended``): a request
+        that came while it ran is never lost. Findings of several reviews add up.
+        """
+        if node.state in ("blocked", "cancelled"):
+            return
+        if found is not None:
+            node.fixing = True
+            node.asked.extend(one for one in found if one not in node.asked)
+        node.sent += 1
+        if node.state != "succeeded":
+            return
+        done = [one for one in node.ends if one.state == "succeeded"]
+        node.state = "waiting"
+        node.opened = len(node.ends)
+        node.bound = node.revise = done[-1].model.registry_id
+        if node.plan.id in self.reviews:
+            self._next_round(node)
+
+    def _after(self, sources: frozenset[str]) -> list[str]:
+        """The nodes that take the work of ``sources`` further, in the plan's order."""
+        after: list[str] = []
+        for node_id, node in self.nodes.items():
+            seen: set[str] = set()
+            stack = list(node.plan.depends_on)
+            while stack:
+                current = stack.pop()
+                if current not in seen:
+                    seen.add(current)
+                    stack.extend(self.nodes[current].plan.depends_on)
+            if seen & sources and node_id not in sources:
+                after.append(node_id)
+        return after
 
     def _unsend(self, attempt: Attempt, why: str) -> _Node:
         key = attempt.run.agent_run_id
@@ -900,12 +1179,20 @@ class Schedule:
             for end in self.nodes[reviewer].ends:
                 if (
                     end.state == "succeeded"
+                    and self._approved(end)
                     and end.model.manufacturer not in made
                     and _bears(self.terms, end)
                     and self.terms.qualified(end.model.registry_id, Role.REVIEWER, self.risk, None)
                 ):
                     return ()
         return tuple(node_id for node_id in self.nodes if node_id in writers)
+
+    def _approved(self, end: AgentRun) -> bool:
+        """Whether a review's dispatch approved, as far as its opinion is read."""
+        if self.opinion is None:
+            return True
+        opinion = self.opinion(end.agent_run_id)
+        return opinion is not None and opinion.verdict == "approve"
 
     def finished(self) -> Finished:
         if self.running:

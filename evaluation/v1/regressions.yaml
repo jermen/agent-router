@@ -73,17 +73,19 @@ behaviours:
     owed: TCD-69
     lacking: A test that restarts a running supervisor in the middle of a run.
   - id: final-diff-risk
-    what: In the recorded scenario a corrected revision is assessed again.
+    what: The final diff of an executed run is assessed again, and a run whose diff the classifier judges riskier is held for the review that risk needs. In the recorded scenario a corrected revision is assessed again.
+    tests:
+      - tests/test_review.py::test_a_final_diff_the_classifier_judges_riskier_is_held_for_the_review_it_now_needs
     fixtures:
       - fixtures/v1/scenarios/corrected-revision-after-review.yaml
-    owed: TCD-71
-    lacking: A test in which the final diff of an executed run raises the risk and the run is held.
   - id: mixed-manufacturer-review
-    what: In the recorded journey a run that has no eligible reviewer of another manufacturer is blocked.
+    what: A review is done by a model of another manufacturer than every writer. A run with no such reviewer starts no writer, a review whose reviewer fails is not given to a writer's manufacturer, and in the recorded journey mixed work with no third manufacturer is blocked.
+    tests:
+      - tests/test_review.py::test_without_a_reviewer_of_another_manufacturer_no_work_is_started
+      - tests/test_review.py::test_a_review_whose_reviewer_fails_is_not_given_to_the_writer_s_manufacturer
+      - tests/test_review.py::test_mixed_work_without_a_third_manufacturer_is_held_for_a_person
     fixtures:
       - fixtures/v1/journeys/execute-blocked-mixed-manufacturers.yaml
-    owed: TCD-71
-    lacking: A test in which a started review is refused a reviewer of the implementer's manufacturer.
   - id: two-projects-two-bindings
     what: One portable project configuration resolves with different local bindings in two workspaces, and one bundle installs into two projects.
     tests:

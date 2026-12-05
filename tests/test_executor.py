@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import clients
@@ -41,6 +42,7 @@ from agent_router.ledger.supervise import Served
 from agent_router.routing.route import Tokens
 from agent_router.routing.schedule import attempt_id
 from agent_router.runtime.claude_code import WRITES, ClaudeCode
+from agent_router.runtime.codex import Codex
 
 ROOT = Path(__file__).resolve().parent.parent
 VALID = ROOT / "fixtures" / "v1" / "valid"
@@ -104,6 +106,18 @@ def _client(
     With a ``plan``, Sonnet asked read-only is a planner that proposes it.
     """
     model = {"model": r"--model (\S+)"}
+    said = [
+        {
+            "seen": choice["seen"],
+            "out": [
+                clients.claude_init(model="{model}"),
+                clients.claude_assistant(model="{model}"),
+                clients.claude_result(choice["says"]),
+            ],
+        }
+        for choice in says_if or ()
+    ]
+    # Sonnet read-only is the planner, and also a reviewer: what it is asked says which.
     planner = {
         "reads": True,
         "found": model,
@@ -112,6 +126,7 @@ def _client(
             clients.claude_assistant(model="{model}"),
             clients.claude_result(json.dumps(plan)),
         ],
+        "out_if": said,
     }
     reader = {
         "reads": True,
@@ -121,17 +136,7 @@ def _client(
             clients.claude_assistant(model="{model}"),
             clients.claude_result(json.dumps(CLAIM)),
         ],
-        "out_if": [
-            {
-                "seen": choice["seen"],
-                "out": [
-                    clients.claude_init(model="{model}"),
-                    clients.claude_assistant(model="{model}"),
-                    clients.claude_result(choice["says"]),
-                ],
-            }
-            for choice in says_if or ()
-        ],
+        "out_if": said,
     }
     writer = {
         "reads": True,
@@ -225,14 +230,19 @@ def machine(
     registry: Callable[[dict[str, Any]], None] | None = None,
     token_budget: int | None = None,
     tokens: Tokens | None = None,
+    review_from: str = "medium",
+    required_checks: list[str] | None = None,
+    codex: dict[str, Any] | None = None,
 ) -> Machine:
+    """An installation with the person's repository; ``codex``: Codex is bound too, and answers
+    as the rule of its runs says (``clients.codex``)."""
     repository = base / "work" / "infra-live"
     repository.mkdir(parents=True)
     _git(repository, "init", "-q", "-b", "master")
     project = _fixture("ProjectConfig", "infra.yaml")
-    project["repositories"][0]["required_checks"] = []
+    project["repositories"][0]["required_checks"] = required_checks or []
     policy = _fixture("ProjectPolicy", "infra-narrowing.yaml")
-    policy["review_from"] = "medium"
+    policy["review_from"] = review_from
     policy["risk_floors"] = risk_floors or []
     if token_budget is not None:
         project["context"]["token_budget"] = token_budget
@@ -280,6 +290,26 @@ def machine(
         "runtimes": [{"runtime_adapter": "claude-code", "program": str(program)}],
         "state_dir": str(state),
     }
+    if codex is not None:
+        codex_login = base / "login-codex"
+        codex_login.mkdir(mode=0o700)
+        bindings["accounts"].append(
+            {
+                "name": "alice-codex",
+                "runtime_adapter": "codex",
+                "tenant": "acme",
+                "credential": "native:alice-codex",
+                "home": str(codex_login),
+                "identity": clients.IDENTITY.model_dump(mode="json", exclude_none=True),
+            }
+        )
+        bindings["runtimes"].append(
+            {
+                "runtime_adapter": "codex",
+                "program": str(clients.codex(base / "codex-bin", codex)),
+            }
+        )
+        adapters = {"claude-code": ClaudeCode, "codex": Codex, **(adapters or {})}
     directory = base / "config"
     models = _fixture("ModelRegistry", "three-manufacturers.yaml")
     if registry is not None:
@@ -558,11 +588,11 @@ def test_a_repository_read_that_fails_while_a_step_is_sized_leaves_it_to_its_wor
     prompt = executing._Runner._prompt
     calls: list[str] = []
 
-    def flaky(self: Any, refreshed: Any, plan: Any, start: str) -> Any:
+    def flaky(self: Any, refreshed: Any, plan: Any, start: str, attempt: Any = None) -> Any:
         calls.append(plan.id)
         if len(calls) == 1:
             raise WorkspaceError("the repository could not be read this time")
-        return prompt(self, refreshed, plan, start)
+        return prompt(self, refreshed, plan, start, attempt)
 
     monkeypatch.setattr(executing._Runner, "_prompt", flaky)
     here = machine(tmp_path)
@@ -1150,9 +1180,18 @@ def test_a_reviewer_is_shown_the_change_made_safe_and_whole_or_not_at_all(
             "write_scope": [],
         }
     )
+    # A reviewer of the plan's own, not a review the gate demands: it reads and reports.
+    runner._schedule = SimpleNamespace(  # type: ignore[assignment]
+        nodes={
+            "review": SimpleNamespace(
+                plan=review, round=1, asked=[], fixing=False, bound=None, ends=[], opened=0
+            )
+        },
+        reviews={},
+    )
     shown = runner._prompt(refreshed, review, changed("api_key = sk-live-abcdefghijklmnop\n", "a1"))
-    assert isinstance(shown, str)
-    assert "abcdefghijklmnop" not in shown and "[redacted]" in shown
+    assert isinstance(shown, executing._Prompt) and shown.review is None
+    assert "abcdefghijklmnop" not in shown.text and "[redacted]" in shown.text
     whole = "".join(f"Line {number} of an ordinary document.\n" for number in range(40_000))
     refused = runner._prompt(refreshed, review, changed(whole, "a2"))
     assert isinstance(refused, NormalizedError) and "not reviewed in part" in refused.message

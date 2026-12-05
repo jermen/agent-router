@@ -41,6 +41,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StringConstraints, model_validator
 
 from .base import (
+    MAX_ATTEMPTS,
     AgentRunId,
     Complexity,
     Contract,
@@ -139,7 +140,8 @@ class DispatchRef(Contract):
     """
 
     agent_run_id: AgentRunId
-    attempt: int = Field(ge=1, le=6)
+    #: Unique across a node's rounds: each round of a review has ``max_retries + 1`` attempts.
+    attempt: int = Field(ge=1, le=MAX_ATTEMPTS)
     role: Role
     model: Slug
     manufacturer: Slug

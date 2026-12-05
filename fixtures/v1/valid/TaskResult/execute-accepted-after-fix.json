@@ -785,6 +785,17 @@
         "contract_version": "1",
         "findings": [
           {
+            "id": "wide-open",
+            "severity": "blocker",
+            "title": "Rule is open to the internet",
+            "body": "The CIDR is now the office range the ticket asks for.",
+            "file": "modules/network/staging/sg.tf",
+            "line": 44,
+            "evidence": "cidr_blocks = [\"10.20.0.0/16\"]",
+            "uncertainty": "low",
+            "resolved": true
+          },
+          {
             "id": "cidr-comment",
             "severity": "suggestion",
             "title": "Name the office range",

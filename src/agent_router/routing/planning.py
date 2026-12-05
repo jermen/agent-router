@@ -85,6 +85,8 @@ from .route import Need, Routed, Tokens, allowed, route, side
 REVIEW_NODE = "review"
 #: What every review the policy demands is asked, whatever else the plan asks of it.
 REVIEW_INSTRUCTIONS = "Review every change of this run against the whole task."
+#: The title of the review the router adds.
+REVIEW_TITLE = "Independent review of every change"
 #: How many planners are asked at most.
 TRIES = 2
 
@@ -381,7 +383,7 @@ def _with_review(proposal: PlanProposal, demanded: bool) -> PlanProposal:
     review = ProposedNode(
         id=_free({node.id for node in proposal.nodes}),
         role="reviewer",
-        title="Independent review of every change",
+        title=REVIEW_TITLE,
         instructions=REVIEW_INSTRUCTIONS,
         depends_on=tuple(node.id for node in proposal.nodes if node.id in writers),
     )

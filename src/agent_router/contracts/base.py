@@ -87,6 +87,10 @@ Digest = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
 IdempotencyKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{8,128}$")]
 JiraKey = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,8}$")]
 ShortText = Annotated[str, StringConstraints(min_length=1, max_length=500)]
+
+#: The most attempts of one node: ``max_retries + 1`` (at most 6) in each of the at most 5
+#: rounds of a review (``ReviewResult.round``).
+MAX_ATTEMPTS = 30
 LongText = Annotated[str, StringConstraints(min_length=1, max_length=20_000)]
 Version = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")]
 _VERSION = r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}"

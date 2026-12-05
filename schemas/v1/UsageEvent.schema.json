@@ -445,7 +445,7 @@
           "type": "string"
         },
         "attempt": {
-          "maximum": 6,
+          "maximum": 30,
           "minimum": 1,
           "title": "Attempt",
           "type": "integer"

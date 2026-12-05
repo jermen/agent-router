@@ -158,7 +158,8 @@ The ledger serializes transitions; whichever is committed first stands.
 
 Spending recorded before cancellation stays recorded (TCD-73), and so do the agent
 runs that happened: a worker that was still running reports in while the run is
-`cancelling`, and the cancelled result lists every recorded dispatch with its cost.
+`cancelling`, and the cancelled result lists every recorded dispatch with its cost,
+and the reviews of the reviewer dispatches among them that ended (ADR 0018).
 The run becomes `cancelled` only when every dispatch that was authorized has a
 recorded end (see "Dispatches and what they cost").
 

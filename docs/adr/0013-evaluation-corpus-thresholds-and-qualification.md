@@ -870,8 +870,8 @@ beyond it is said to be lacking, with the ticket that owes it:
 | A cancellation that races a completion or an external action leaves one outcome | A test of a cancellation through the tools; two scenarios for the races | |
 | A client that lost its connection finds its run and the result again | A test that the key finds the run after a lost answer; a scenario for the kept result | A native client that reconnects after a restart and retrieves its result (TCD-75) |
 | After a restart the record of every run is kept and nothing is done twice | Two scenarios | A test that restarts a running supervisor (TCD-69) |
-| The risk is assessed again on the final diff, and a higher one brings its gates | A scenario in which a corrected revision is assessed again | A test of an executed run whose final diff raises the risk (TCD-71) |
-| A review needs a reviewer of another manufacturer | A journey in which a run without one is blocked | A test with a started review (TCD-71) |
+| The risk is assessed again on the final diff, and a higher one brings its gates | A test of an executed run whose final diff the classifier judges riskier, held for the review it now needs; a scenario in which a corrected revision is assessed again | |
+| A review needs a reviewer of another manufacturer | Tests in which a run without one starts no writer and a failed reviewer is not replaced by a writer's manufacturer; a journey in which mixed work without a third manufacturer is blocked | |
 | One portable project runs with different local bindings | The configuration resolves in two workspaces, and one bundle installs into two projects (two tests) | The evaluation run and compared in two projects that are bound differently (TCD-75) |
 
 `agent-router eval regressions` reads the index and says what it names that
@@ -963,4 +963,4 @@ projects.
 | A corpus large enough for the thresholds, with sanitized real tasks | The operator's decision under TCD-74 | `provenance: sanitized`, the deny list run over it, pinned and reviewed like code |
 | The router's adapters as subjects | TCD-64, TCD-65 | The pins name the adapter and its version; a case above what a provider may receive is never sent |
 | Whole routed runs against a baseline: planner, context, workers, retries, reviews and human rework | TCD-69 with the reports of ADR 0010 | Whole runs, compared within a kind of work and a risk; unknown cost stays unknown; zero accepted results without their gates |
-| The owed tests of the index | TCD-64, TCD-69, TCD-71, TCD-75 | Each replaces its `owed` entry with the test's name |
+| The owed tests of the index | TCD-64, TCD-69, TCD-75 | Each replaces its `owed` entry with the test's name |
