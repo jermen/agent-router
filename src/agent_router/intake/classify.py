@@ -10,8 +10,10 @@ eligible when the context was put together may have been withdrawn since.
 A model is shown what the evaluation asks a classifier with (the same
 instructions, schema and form of a task, ``evaluation.prompts``): an answer to
 another question would be measured by a qualification it does not have. The
-answer is read as a ``ModelRiskClaim`` that names the model asked, or it is no
-answer. No answer, from every model asked, is a missing claim, which the
+answer is read as a ``ModelRiskClaim``, or it is no answer. Which model gave
+it is the router's word, not the answer's: the claim names the model that was
+asked, whatever the answer calls it (a model may call itself by its provider's
+name). No answer, from every model asked, is a missing claim, which the
 assessment takes as high risk.
 
 The first model asked is the cheapest that may be. A second is asked only as
@@ -53,11 +55,25 @@ from ..contracts.risk import ModelRiskClaim
 from ..contracts.task import ContextItem, TaskContext, TaskRequest
 from ..evaluation import prompts
 from ..evaluation.subject import read_answer
+from ..routing.route import Tokens, limits, sized
 from .context import bound, named_issues, subject_of, withheld
 
 #: Asks one model one question and gives back what the model answered, or ``None``.
 #: The third argument names the model whose attempt this one takes over from, if any.
 Ask = Callable[[str, EvalRequest, str | None], object]
+
+
+class Unfit:
+    """What an ``Ask`` gives for a model it did not ask: the question as handed is more than
+    the model can be held to read under the terms as they are now. Nothing was held for it.
+    It is no try, and nothing falls back from it: the next model is chosen as if it had not
+    been a candidate, on the run as it is then."""
+
+    def __repr__(self) -> str:
+        return "UNFIT"
+
+
+UNFIT = Unfit()
 #: The run as it is at this moment (``Configuration.refresh``), or ``None``: it cannot go on.
 Refresh = Callable[[], RunConfiguration | None]
 
@@ -242,7 +258,9 @@ def fits(question: EvalRequest, context: TaskContext) -> bool:
 def read(answer: object, you: str) -> ModelRiskClaim | None:
     """A model's answer as a claim of that model, or ``None``.
 
-    The answer is one JSON document as text and nothing else, as the model was told.
+    The answer is one JSON document as text and nothing else, as the model was
+    told. It is the answer of ``you``, the model that was asked: the name it
+    gives itself is not what makes it so, and is replaced by ``you``.
     """
     if not isinstance(answer, str):
         return None
@@ -252,7 +270,7 @@ def read(answer: object, you: str) -> ModelRiskClaim | None:
         return None
     if not isinstance(document, dict):
         return None
-    found = read_answer("classifier", document, you)
+    found = read_answer("classifier", {**document, "model": you}, you)
     return None if found is None else found.claim
 
 
@@ -280,6 +298,7 @@ def classify(
     use_mode: UseMode,
     refresh: Refresh | None = None,
     tries: int = TRIES,
+    tokens: Tokens | None = None,
 ) -> ModelRiskClaim | None:
     """A claim about the request of the first model that gave one; ``None``: none did.
 
@@ -291,9 +310,12 @@ def classify(
     asked and does not count; after a model gave no claim, only a registered
     fallback of it is asked. A model that cannot be asked, or answers outside
     the contract, counts. A question larger than the bound (``fits``) is asked
-    of nobody.
+    of nobody. With ``tokens``, the most a question's dispatch may read and
+    write, a model the question as handed is larger than for, once the limits
+    are sized to it (``route.sized``), is passed over: it was not asked, so it
+    is no try and nothing falls back from it.
     """
-    return _asked(run, identity, context, request, ask, use_mode, None, refresh, tries)
+    return _asked(run, identity, context, request, ask, use_mode, None, refresh, tries, tokens)
 
 
 def judge(
@@ -307,6 +329,7 @@ def judge(
     subject: ContextItem,
     refresh: Refresh | None = None,
     tries: int = TRIES,
+    tokens: Tokens | None = None,
 ) -> Judged:
     """A classifier's word on a plan or a diff admitted for this run (``context.admit``).
 
@@ -315,7 +338,7 @@ def judge(
     """
     if subject_of(context, subject) is None:
         raise ValueError("a subject is judged as an item admitted for this run")
-    claim = _asked(run, identity, context, request, ask, use_mode, subject, refresh, tries)
+    claim = _asked(run, identity, context, request, ask, use_mode, subject, refresh, tries, tokens)
     return Judged(identity.run_id, subject, claim)
 
 
@@ -329,6 +352,7 @@ def _asked(
     subject: ContextItem | None,
     refresh: Refresh | None,
     tries: int,
+    tokens: Tokens | None,
 ) -> ModelRiskClaim | None:
     bound(run, identity, request, context)
     if not 1 <= tries <= TRIES:
@@ -336,16 +360,18 @@ def _asked(
     consent = request.budget is not None and request.budget.max_cost_usd > 0
     asked = 0
     failed: str | None = None
+    stale = False
     for model in candidates(run, context):
         if asked >= tries:
             break
-        if asked:
-            # The first may have taken a while: the second is decided on the run as it is now.
+        if asked or stale:
+            # The first may have taken a while, or have been passed over under terms newer
+            # than the run's: the next is decided on the run as it is now.
             now = refresh() if refresh is not None else None
             if now is None:
                 break
             bound(now, identity, request, context)
-            run = now
+            run, stale = now, False
         refused = run.dispatch_refusal(
             model,
             Role.CLASSIFIER,
@@ -363,13 +389,22 @@ def _asked(
         question = shown(run, context, request, model, subject=subject)
         if not fits(question, context):
             return None
-        asked += 1
+        if tokens is not None:
+            room = sized(limits(run.terms, model), tokens.input, tokens.output)
+            if room is None or handed(question) > room.input:
+                # Every byte may be a token: more than its dispatch may read on this model.
+                continue
         try:
             answer = ask(model, question, failed)
         except Exception:
             # A model that could not be asked gave no claim. Which way it failed is the
             # dispatch's to record; here it is one answer fewer.
             answer = None
+        if isinstance(answer, Unfit):
+            # Too large for it under terms that changed since the run was refreshed.
+            stale = True
+            continue
+        asked += 1
         claim = read(answer, model)
         if claim is not None:
             return claim

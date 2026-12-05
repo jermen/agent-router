@@ -176,9 +176,16 @@ hands a program) is at most that and `FIXED_TEXT` (32 KiB: the instructions,
 the schema and the framing) in bytes: escaping and per-piece framing are
 counted, not assumed. A question past either bound is asked of nobody. A
 classifier's word on a plan or a diff (`classify.judge`) is a `Judged`: the
-run, the admitted item that names the bytes, and the claim or none. The answer is one JSON document as text and nothing
-else, read as a claim of the model asked; anything else, a model that cannot
-be asked or one that answers as another model, is no claim. No claim from any
+run, the admitted item that names the bytes, and the claim or none. The answer
+is asked for as one JSON document and nothing else; the executor takes the one
+JSON object out of an answer that wraps it in a fence or in prose
+(`executor.answer_document`) and reads it as a claim of the model asked.
+Anything else, or a model that cannot be asked, is no claim. Which model gave
+it is the router's word: the claim names the model that was asked, whatever
+the answer calls it. A model may call itself by its provider's name (Sonnet
+5.5 did, on a diff, in the first live run), and an answer that did is not a
+lesser one. The evaluation reads an answer strictly, as it is, and still holds
+a program to `you` (docs/evaluation.md), which it measures. No claim from any
 model is a missing claim.
 
 ### Floors are matched by router code

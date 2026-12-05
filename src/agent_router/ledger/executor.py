@@ -54,6 +54,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +62,7 @@ from ..budget.account import BudgetError, NoAccount
 from ..config import CredentialError, Secret, resolve_credential
 from ..config.resolve import Configuration, Refused, RunConfiguration
 from ..contracts.api import RunState
-from ..contracts.base import WRITING_ROLES, RiskLevel, Role, UseMode
+from ..contracts.base import WRITING_ROLES, Cost, RiskLevel, Role, UseMode
 from ..contracts.evaluation import EvalRequest
 from ..contracts.evidence import ArtifactRef, RevisionSubject
 from ..contracts.gate import decide
@@ -72,6 +73,7 @@ from ..contracts.redaction import redact, tokens
 from ..contracts.registry import ModelEntry, ModelRegistry
 from ..contracts.result import (
     Blocker,
+    BlockerCode,
     Candidate,
     CandidatePatch,
     Contributor,
@@ -86,11 +88,13 @@ from ..contracts.run import (
     AgentWorkspace,
     ModelBinding,
     NormalizedError,
+    Usage,
 )
 from ..contracts.task import TaskContext, TaskRequest
 from ..intake import assess, classify
 from ..intake import context as contexts
 from ..routing import planning
+from ..routing import route as routing
 from ..routing.schedule import Attempt, Schedule, attempt_id, drive
 from ..runtime import dispatch as dispatching
 from ..runtime.base import Adapter, Task
@@ -101,8 +105,9 @@ from .workspaces import Refused as Unkept
 
 log = logging.getLogger(__name__)
 
-#: The most one dispatch may read and write, as the budget holds it.
-TOKENS = planning.Tokens(input=200_000, output=32_000)
+#: The most one dispatch may read and write. On a model it is cut to what the model can read
+#: and write (``route.sized``), and held, priced and run by that.
+TOKENS = routing.Tokens(input=200_000, output=32_000)
 #: How long a dispatch may take: a worker, and a question to a classifier or a planner.
 WORK_SECONDS = 1800.0
 QUESTION_SECONDS = 300.0
@@ -207,7 +212,7 @@ class Executor:
         state_dir: Path,
         adapters: Mapping[str, Callable[[], Adapter]],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        tokens: planning.Tokens = TOKENS,
+        tokens: routing.Tokens = TOKENS,
         work_seconds: float = WORK_SECONDS,
         question_seconds: float = QUESTION_SECONDS,
         keys: Callable[[ModelEntry], Secret | None] | None = None,
@@ -419,6 +424,7 @@ class Executor:
             self._asker(run, "classify"),
             use_mode=run.use_mode,
             refresh=lambda: self._refresh(pinned),
+            tokens=self._tokens,
         )
         assessment = assess.assess(
             refreshed, identity, run.context, request, claim, clock=self._clock
@@ -454,7 +460,8 @@ class Executor:
                 )
                 return
             blockers = tuple(planned.blockers)
-            if again.terms != refreshed.terms:
+            made = planned.terms if planned.terms is not None else refreshed.terms
+            if again.terms != made:
                 blockers = (
                     *blockers,
                     Blocker(
@@ -509,6 +516,7 @@ class Executor:
             )
             return
         runner = _Runner(self, run, schedule, spaces)
+        schedule.reads = runner.reads
         reached = [risk]
 
         def terms() -> Any:
@@ -802,6 +810,7 @@ class Executor:
                 use_mode=run.use_mode,
                 subject=shown,
                 refresh=lambda: self._refresh(pinned),
+                tokens=self._tokens,
             )
         # The gate decides under the documents in force after the last model answered.
         refreshed = self._refresh(pinned)
@@ -970,6 +979,15 @@ class Executor:
             entry = terms.registry.get(model)
             if entry is None:
                 return None
+            # Sized to the model asked, as a routed dispatch is, and the question as it is
+            # handed held to what that lets it read, every byte a token. A model it is too
+            # large for is passed over before anything is numbered or held for it.
+            sized = routing.sized(
+                routing.limits(terms, model), self._tokens.input, self._tokens.output
+            )
+            if sized is None or classify.handed(question) > sized.input:
+                log.warning("run %s: %s not asked: the question does not fit it", run.run_id, model)
+                return classify.UNFIT
             number = next(run.numbers.setdefault(node, itertools.count(1)))
             role = ROUTER_NODES[node]
             agent_run = AgentRun(
@@ -1004,8 +1022,8 @@ class Executor:
                     agent_run,
                     terms,
                     self._clock(),
-                    input_tokens=self._tokens.input,
-                    output_tokens=self._tokens.output,
+                    input_tokens=sized.input,
+                    output_tokens=sized.output,
                     decision="fallback" if replaces else "initial",
                     replaces=replaces,
                     reasons=("cheapest_qualified",),
@@ -1049,8 +1067,8 @@ class Executor:
                         workdir=empty,
                         scratch=run.directory / "private" / agent_run.agent_run_id,
                         seconds=self._question_seconds,
-                        input_tokens=self._tokens.input,
-                        output_tokens=self._tokens.output,
+                        input_tokens=sized.input,
+                        output_tokens=sized.output,
                     ),
                     dispatching.Asked(
                         sensitivity=run.context.eligibility.max_sensitivity,
@@ -1156,6 +1174,36 @@ class _Runner:
         self._integrating = threading.Lock()
         #: What each reader found, by node, for the nodes that depend on it.
         self._found: dict[str, str] = {}
+        #: What the prompt of a node takes to read from a revision, or why it cannot be made.
+        self._sizes: dict[tuple[str, str], int | Blocker] = {}
+
+    def reads(self, node: str, start: str) -> int | Blocker:
+        """What a ready node's prompt takes to read at most, from ``start`` (``Schedule.reads``).
+
+        Made as its worker will make it: the same material, findings and change, which do
+        not change once its dependencies succeeded. A prompt that cannot be made from there
+        is a blocker of the node, before anything is held for it. The repository not read
+        this time is not known (0): the worker reads it again when it starts.
+        """
+        key = (node, start)
+        if key not in self._sizes:
+            plan = self._schedule.nodes[node].plan
+            try:
+                prompt = self._prompt(self._run.pinned, plan, start)
+            except (WorkspaceError, OSError) as unread:
+                log.warning(
+                    "run %s: the prompt of %s is not sized: %s", self._run.run_id, node, unread
+                )
+                return 0
+            if isinstance(prompt, NormalizedError):
+                code: BlockerCode = (
+                    "policy_denied" if prompt.code == "policy_denied" else "router_error"
+                )
+                why = f"node '{node}': {prompt.message}"
+                self._sizes[key] = Blocker(code=code, message=why[:500])
+            else:
+                self._sizes[key] = tokens(prompt)
+        return self._sizes[key]
 
     def start(self, attempt: Attempt) -> None:
         self._started.append(self._pool.submit(self._one, attempt))
@@ -1199,15 +1247,47 @@ class _Runner:
         assert start is not None and run.context is not None
         refreshed = executor._refresh(run.pinned)
         if refreshed is None:
-            return _ended(
+            return _unstarted(
                 attempt.run,
                 began,
                 _error("policy_denied", "the run's configuration no longer lets it go on"),
             )
         entry = refreshed.terms.registry.get(attempt.run.model.registry_id)
         if entry is None:
-            return _ended(
+            return _unstarted(
                 attempt.run, began, _error("runtime_missing", "the model is not registered")
+            )
+        # Run by the limits the route sized to the model, as it was priced and held by them,
+        # cut to what the registries as they are now let the model take: never more than held.
+        held = attempt.routed.tokens
+        assert held is not None
+        sized = routing.sized(routing.limits(refreshed.terms, entry.id), held.input, held.output)
+        if sized is None:
+            return _unstarted(
+                attempt.run,
+                began,
+                _error(
+                    "policy_denied",
+                    f"the limits of '{entry.id}' changed after the dispatch was held: it can "
+                    "no longer read anything beside what it may write",
+                    retryable=True,
+                ),
+            )
+        # And priced by the registries as they are now: a dispatch that would cost more than
+        # was held for it is held again, within the run's ceiling, or not at all.
+        hold = executor._budgets.account(run.run_id).hold(attempt.run.agent_run_id)
+        quote = routing.expected(refreshed.terms, entry.id, sized.input, sized.output)
+        if hold is None or quote is None or quote > hold.held_usd:
+            return _unstarted(
+                attempt.run,
+                began,
+                _error(
+                    "policy_denied",
+                    f"the price of '{entry.id}' changed after the dispatch was held: "
+                    f"{quote if quote is not None else 'unknown'} USD at most, "
+                    f"{hold.held_usd if hold is not None else 'nothing'} held; decided again",
+                    retryable=True,
+                ),
             )
         lease: Lease | None = None
         try:
@@ -1217,13 +1297,24 @@ class _Runner:
             else:
                 workdir = spaces.snapshot(start)
         except WorkspaceError as unmade:
-            return _ended(
+            return _unstarted(
                 attempt.run, began, _error("internal", f"its workspace cannot be made: {unmade}")
             )
         try:
             prompt = self._prompt(refreshed, plan, start)
             if isinstance(prompt, NormalizedError):
-                return _ended(attempt.run, began, prompt)
+                return _unstarted(attempt.run, began, prompt)
+            if tokens(prompt) > sized.input:
+                # Every byte may be a token: more than the dispatch may read on this model.
+                return _unstarted(
+                    attempt.run,
+                    began,
+                    _error(
+                        "policy_denied",
+                        f"the step's prompt ({tokens(prompt)} tokens at most) is more than "
+                        f"'{entry.id}' is held to read ({sized.input}); it is not started",
+                    ),
+                )
             outcome = executor._dispatch(
                 run,
                 refreshed,
@@ -1234,8 +1325,8 @@ class _Runner:
                     workdir=workdir,
                     scratch=run.directory / "private" / attempt.run.agent_run_id,
                     seconds=executor._work_seconds,
-                    input_tokens=self._schedule.tokens.input,
-                    output_tokens=self._schedule.tokens.output,
+                    input_tokens=sized.input,
+                    output_tokens=sized.output,
                 ),
                 dispatching.Asked(
                     sensitivity=run.context.eligibility.max_sensitivity,
@@ -1454,6 +1545,23 @@ def _uncertain(agent_run: AgentRun) -> AgentRun:
             "finished_at": datetime.now(UTC),
         }
     )
+
+
+def _unstarted(agent_run: AgentRun, began: datetime, error: NormalizedError) -> AgentRun:
+    """The end of a launched dispatch the router refused before any client was started.
+
+    Nothing was read, written or charged, and the router, not a runtime, knows it: the
+    count it reports is zero, so the budget gives back what it held (``settle``). A
+    dispatch an adapter or the router may have started is ended by ``_ended``.
+    """
+    ended = _ended(agent_run, began, error)
+    nothing = Usage(
+        input_tokens=0,
+        cached_input_tokens=0,
+        output_tokens=0,
+        cost=Cost(basis="measured", usd=Decimal(0)),
+    )
+    return ended.model_copy(update={"usage": nothing})
 
 
 def _unlaunched(agent_run: AgentRun, at: datetime) -> AgentRun:

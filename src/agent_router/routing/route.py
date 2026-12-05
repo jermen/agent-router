@@ -15,8 +15,11 @@ The exclusions, in the order they are asked:
    for. It is the rule the gate holds a run's records to;
 3. the capabilities the work needs, which the model must have and the
    project's policy must allow the role's tool profile;
-4. the dispatch's token limits, which must fit the model's context window and
-   output limit;
+4. the model's context window and output limit: a dispatch's token limits
+   are sized to the model (``sized``), and a model whose window leaves nothing
+   to read beside the output, or less than the dispatch's prompt when it is
+   known (``Need.reads``), or that its own question was found too large for
+   (``Need.unfit``), does not fit;
 5. a manufacturer the work must be independent of (a reviewer of a writer), or
    the one its review is kept for (a writer, ``Side``);
 6. what the run itself observed: a model it saw run out of quota or be
@@ -29,7 +32,8 @@ window, output limit) is taken at the stricter word of the pinned registry and
 the operator's registry of the moment, as its price is.
 
 Expected cost is the upper estimate of one attempt under the dispatch's token
-limits (``budget.account.estimate``: input includes the context), priced by
+limits as sized to the model (``budget.account.estimate``: input includes the
+context), priced by
 the worse word of the pinned registry and the operator's registry of the
 moment, plus the cheapest independent review the attempt entails when the
 policy demands one at this risk. A subscription costs nothing per use; its
@@ -74,6 +78,20 @@ EXCLUSIONS = (
 
 
 @dataclass(frozen=True)
+class Tokens:
+    """The most one dispatch may read and write: what it is priced and held by.
+
+    On a model the limits are cut to what it can read and write (``sized``).
+    What the router hands the model is held to the cut input before any client
+    starts: a question before its model is chosen, a worker's prompt before it
+    is dispatched.
+    """
+
+    input: int
+    output: int
+
+
+@dataclass(frozen=True)
 class Need:
     """What one dispatch needs. Everything here is the router's, none of it a model's word."""
 
@@ -84,7 +102,7 @@ class Need:
     use_mode: UseMode
     #: Models the run's eligibility decision allowed to receive its data.
     eligible: frozenset[str]
-    #: The most the dispatch may read and write: what it is priced and held by.
+    #: The most the dispatch may read and write, before it is sized to a model (``sized``).
     input_tokens: int
     output_tokens: int
     capabilities: tuple[str, ...] = ()
@@ -107,6 +125,11 @@ class Need:
     of_manufacturer: str | None = None
     #: A writer: what the review of its work needs (``ProposedNode.capabilities``).
     review_capabilities: tuple[str, ...] = ()
+    #: Models the dispatch's own question was larger than they can be held to read.
+    unfit: frozenset[str] = frozenset()
+    #: The most the dispatch's prompt, when it is known, may take to read (every byte a
+    #: token): a model whose sized input is less does not fit.
+    reads: int = 0
 
 
 @dataclass(frozen=True)
@@ -139,6 +162,8 @@ class Considered:
     tier: int = 0
     #: Qualified for the role at a lower risk than the one known now.
     weaker: bool = False
+    #: The dispatch's token limits on this model (``sized``), when it was priced.
+    tokens: Tokens | None = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +178,12 @@ class Routed:
     review_usd: Decimal = Decimal(0)
     #: Why there is no route when no single model says it (a plan's review side).
     note: str | None = None
+    #: The token limits the dispatch is priced, held and run by on the chosen model.
+    tokens: Tokens | None = None
+
+    def __post_init__(self) -> None:
+        if self.model is not None and self.tokens is None:
+            raise ValueError("a route to a model carries the limits sized to it")
 
     @property
     def attempt_usd(self) -> Decimal | None:
@@ -236,11 +267,22 @@ def limits(terms: DispatchTerms, model: str) -> Limits:
     )
 
 
-def fits(found: Limits, input_tokens: int, output_tokens: int) -> bool:
-    """Whether a dispatch's token limits fit what the model can read and write."""
-    if found.max_output_tokens is not None and output_tokens > found.max_output_tokens:
-        return False
-    return input_tokens + output_tokens <= found.context_window
+def sized(found: Limits, input_tokens: int, output_tokens: int) -> Tokens | None:
+    """A dispatch's token limits on one model, or ``None`` when the dispatch does not fit it.
+
+    What it may write is cut to the model's output limit, and what it may read
+    to what the context window leaves beside that: the limits are the most,
+    and a model is not refused for a window smaller than the most. It does
+    not fit a model whose window leaves nothing to read. Whether what the
+    router hands the model fits the cut input is asked of that text itself.
+    """
+    output = output_tokens
+    if found.max_output_tokens is not None:
+        output = min(output, found.max_output_tokens)
+    room = found.context_window - output
+    if room <= 0:
+        return None
+    return Tokens(min(input_tokens, room), output)
 
 
 def _available(signals: Signals, entry: ModelEntry, found: Limits) -> str | None:
@@ -283,7 +325,8 @@ def _consider(terms: DispatchTerms, need: Need, signals: Signals, entry: ModelEn
         return Considered(model, "lacks a capability the work needs")
     if not set(need.capabilities) <= allowed(terms.policy, need.role):
         return Considered(model, "capability not allowed for the role by policy")
-    if not fits(found, need.input_tokens, need.output_tokens):
+    tokens = sized(found, need.input_tokens, need.output_tokens)
+    if tokens is None or model in need.unfit or tokens.input < need.reads:
         return Considered(model, "the dispatch does not fit the model's limits")
     if entry.manufacturer in need.independent_of:
         return Considered(model, "of a manufacturer the work must be independent of")
@@ -294,13 +337,13 @@ def _consider(terms: DispatchTerms, need: Need, signals: Signals, entry: ModelEn
     busy = _available(signals, entry, found)
     if busy is not None:
         return Considered(model, busy)
-    usd = expected(terms, model, need.input_tokens, need.output_tokens)
+    usd = expected(terms, model, tokens.input, tokens.output)
     if usd is None:
         return Considered(model, "price per use not known")
     # The tier too is the stricter word of the pinned and the current entry.
     _, asked = entries(terms, model)
     least = min(tier(each, need.role, need.risk, need.task_class) for each in asked)
-    return Considered(model, expected_usd=usd, tier=least)
+    return Considered(model, expected_usd=usd, tier=least, tokens=tokens)
 
 
 def _cheapest(considered: Iterable[Considered], order: Mapping[str, int]) -> Considered | None:
@@ -365,6 +408,7 @@ def route(terms: DispatchTerms, need: Need, signals: Signals | None = None) -> R
                     reviewer=reviewer.model,
                     review_usd=reviewer.expected_usd,
                     tier=each.tier,
+                    tokens=each.tokens,
                 )
             )
         considered = priced_with_review
@@ -378,6 +422,7 @@ def route(terms: DispatchTerms, need: Need, signals: Signals | None = None) -> R
         expected_usd=chosen.expected_usd,
         reviewer=chosen.reviewer,
         review_usd=chosen.review_usd,
+        tokens=chosen.tokens,
     )
 
 

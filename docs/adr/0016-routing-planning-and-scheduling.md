@@ -40,8 +40,32 @@ dispatch rule (`DispatchTerms.refusal`, the rule the gate holds a run's
 records to: the data, the role at the risk, the kind of work and, for a
 fallback, a registered step the person agreed to pay for); the capabilities
 the work needs, which the model must have and the project's policy must allow
-the role's tool profile (`allowed`); the dispatch's token limits, which must
-fit the model's context window and output limit; a manufacturer the work must
+the role's tool profile (`allowed`); the model's context window and output
+limit (`route.sized`: a dispatch's token limits are the most it may read and
+write, and on each model they are cut to its output limit and to what its
+window leaves beside that. The cut limits are what the model is priced, held
+and run by. A model whose window leaves nothing to read does not fit. What the
+router hands the model is held to the cut input, every byte a token, before
+anything is held for it: a classifier's or a planner's question before its
+model is chosen, and again by its dispatch on the terms as they are then, so
+that a model its question is too large for is passed over, is no try and has
+no fallback taken from it (`Need.unfit`, `classify.UNFIT`); a worker's prompt
+when its step is decided, as it is known once the step's dependencies
+succeeded (`Schedule.reads`, `Need.reads`), so that no model it is too large
+for is chosen, and a step whose prompt cannot be made from there (its
+material, findings or change over the context's budget) is blocked before
+anything is held for it. One decision sizes, routes, holds and starts a step on
+one revision of the run branch. A worker runs by its held limits cut to what
+the registries, as they are when it starts, let its model take, never more
+than was held, and only while their price for that is within what was held.
+One the router refuses then (its model can read nothing or less than its
+prompt, its price rose, its workspace or its prompt cannot be made) is not
+started: its end reports nothing read, written or charged, and its hold goes
+back (`executor._unstarted`). A refusal for limits or price is retryable: the
+step is decided and held again, within the run's ceiling. A model was once
+excluded whenever its window was below the most, which left every 200 000-token
+model, every Claude entry of the example registry among them, without work);
+a manufacturer the work must
 be independent of (a reviewer of a writer) or the one kept for its review (a
 writer, below); what the run itself saw (a model out of quota or
 rate-limited, a model whose registry concurrency its own dispatches fill,
@@ -54,7 +78,8 @@ stricter word of the pinned entry and the operator's entry of the moment
 Of the rest the least expected cost wins; a tie goes to the higher qualified
 tier (the lower of the pinned and the current entry's), then to the registry's
 order. The expected cost is the upper estimate
-of one attempt under the dispatch's token limits (`budget.account.estimate`),
+of one attempt under the dispatch's token limits on that model
+(`budget.account.estimate`),
 priced by the worse word of the pinned registry and the operator's registry
 of the moment, plus the cheapest independent review the attempt entails when
 the policy demands one at the risk (of the manufacturer kept for it, when one

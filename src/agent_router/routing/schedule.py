@@ -117,8 +117,8 @@ from ..contracts.task import TaskContext, TaskRequest
 from ..contracts.telemetry import DispatchKind
 from ..intake.assess import digest
 from ..intake.context import bound
-from .planning import REVIEW_INSTRUCTIONS, Planned, Tokens, plan_content, reviewed
-from .route import Need, Routed, Side, Signals, route, side
+from .planning import REVIEW_INSTRUCTIONS, Planned, plan_content, reviewed
+from .route import Need, Routed, Side, Signals, Tokens, route, side
 
 #: Errors that say the model is unavailable to the run, not that the work failed.
 _UNAVAILABLE: dict[str, Literal["rate_limited", "quota_exhausted"]] = {
@@ -302,6 +302,12 @@ class Schedule:
         self._head = head or (lambda: self.base_revision)
         self.use_mode = use_mode
         self.tokens = tokens
+        #: What the prompt of a node whose dependencies succeeded takes to read, at most, when
+        #: it starts from a revision (``reads(node, revision)``): no model its dispatch's
+        #: limits leave less to read on is chosen for it. A blocker: no prompt can be made for
+        #: it from there, and the node is blocked before anything is held for it. ``None``,
+        #: or 0: not known before it starts.
+        self.reads: Callable[[str, str], int | Blocker] | None = None
         #: The terms the last decision was made on.
         self.terms: DispatchTerms = run.terms
         self.nodes = {node.id: _Node(node) for node in plan.nodes}
@@ -443,7 +449,18 @@ class Schedule:
                 found.update(dict.fromkeys(self.nodes[reviewer].plan.capabilities))
         return tuple(found)
 
-    def _need(self, node: _Node) -> Need:
+    def _prompt(self, node: _Node, revision: str | None) -> int | Blocker:
+        """What the node's prompt takes to read from ``revision`` (the run's head when ``None``)."""
+        if self.reads is None or not all(
+            self.nodes[dependency].state == "succeeded" for dependency in node.plan.depends_on
+        ):
+            return 0
+        # Its prompt is known now: the revision it starts from and what was found for it.
+        return self.reads(node.plan.id, self._head() if revision is None else revision)
+
+    def _need(self, node: _Node, revision: str | None = None) -> Need:
+        prompt = self._prompt(node, revision)
+        reads = prompt if isinstance(prompt, int) else 0
         return Need(
             role=node.role,
             risk=self.risk,
@@ -460,15 +477,16 @@ class Schedule:
             independent_of=self._writers_of(node) if node.role is Role.REVIEWER else frozenset(),
             tried=frozenset(end.model.registry_id for end in node.ends),
             review_capabilities=self._wanted(node.plan.id),
+            reads=reads,
         )
 
-    def _option(self, node: _Node, terms: DispatchTerms) -> Need:
+    def _option(self, node: _Node, terms: DispatchTerms, revision: str | None = None) -> Need:
         """What a node's next attempt asks for: a fallback, or the retry left when there is none.
 
         Asked alike for the side kept for the reviews, their reserves and the
         decision itself.
         """
-        need = self._need(node)
+        need = self._need(node, revision)
         if node.last is not None and need.replaces == node.last:
             seen = Signals(exhausted=frozenset(self.exhausted))
             if route(terms, need, seen).model is None:
@@ -530,7 +548,15 @@ class Schedule:
         for attempt in (*self.running.values(), *chosen):
             model = attempt.run.model.registry_id
             busy[model] = busy.get(model, 0) + 1
-        need = self._option(node, terms)
+        # One revision for the whole decision: the prompt it is sized by, the route, the hold
+        # and the workspace the attempt starts from. A writer's work put on the run branch
+        # meanwhile is for the next decision.
+        revision = self._head()
+        prompt = self._prompt(node, revision)
+        if isinstance(prompt, Blocker):
+            self._block_node(node, prompt.code, prompt.message)
+            return None
+        need = self._option(node, terms, revision)
         if role in WRITING_ROLES and self.demanded(terms):
             kept, reviews = self._side(terms)
             if reviews and kept is None:
@@ -593,7 +619,7 @@ class Schedule:
             mcp_profile=cast(McpProfile, PROFILE_FOR_ROLE[role]),
             workspace=AgentWorkspace(
                 kind="worktree" if role in WRITING_ROLES else "snapshot",
-                base_revision=self._head(),
+                base_revision=revision,
                 writable=role in WRITING_ROLES,
             ),
             lineage=Lineage(
@@ -1009,14 +1035,17 @@ def drive(
                     _abandon(schedule, batch[index:], "the terms changed: decided again")
                     break
             owed = schedule.owed(now, attempt)
+            # Held by the limits the route sized to the model, as it was priced by them.
+            sized = attempt.routed.tokens
+            assert sized is not None
             try:
                 held = budgets.reserve(
                     run_id,
                     attempt.run,
                     now,
                     clock(),
-                    input_tokens=schedule.tokens.input,
-                    output_tokens=schedule.tokens.output,
+                    input_tokens=sized.input,
+                    output_tokens=sized.output,
                     required=attempt.required,
                     decision=attempt.decision,
                     replaces=attempt.replaces,
