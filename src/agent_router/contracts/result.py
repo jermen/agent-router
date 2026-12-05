@@ -39,7 +39,7 @@ from .base import (
 )
 from .evidence import ArtifactRef, GateEvidence, RevisionSubject
 from .plan import ExecutionPlan
-from .review import ReviewResult
+from .review import ReviewResult, left_open
 from .risk import RiskAssessment
 from .run import AgentRun, NormalizedError
 
@@ -475,8 +475,9 @@ class TaskResult(_RunRecords):
             raise ValueError("a completed result has no blockers")
         if self.status == "blocked" and not self.blockers:
             raise ValueError("a blocked result names its blockers")
-        if self.status == "cancelled" and (self.patch or self.plan or self.gate or self.reviews):
-            raise ValueError("a cancelled run offers no plan, patch, review or gate decision")
+        # The reviews made before a cancellation stay in it: an audit, not an offer.
+        if self.status == "cancelled" and (self.patch or self.plan or self.gate):
+            raise ValueError("a cancelled run offers no plan, patch or gate decision")
         self._decision()
         self._actions()
         if self.mode is Mode.PLAN:
@@ -584,3 +585,15 @@ class TaskResult(_RunRecords):
             )
         if any(r.subject == subject and r.opinion.unresolved_blockers for r in self.reviews):
             raise ValueError("an unresolved blocker finding for this diff blocks acceptance")
+        if any(
+            r.subject == subject and r.opinion.verdict == "request_changes" for r in self.reviews
+        ):
+            raise ValueError("a review of this diff that asks for changes blocks acceptance")
+        if left_open(
+            self.reviews,
+            {run.agent_run_id: (run.node, run.attempt) for run in self.agent_runs},
+            subject,
+        ):
+            raise ValueError(
+                "an approval of this diff leaves a blocker of its review's earlier request open"
+            )

@@ -1,6 +1,6 @@
 # ADR 0005: Model output is a claim; evidence and review are bound to a revision
 
-Status: accepted (TCD-62). Consumed by TCD-67, TCD-69, TCD-71, TCD-72.
+Status: accepted (TCD-62). Consumed by TCD-67, TCD-69, TCD-71 (ADR 0018), TCD-72.
 
 ## Context
 
@@ -92,6 +92,9 @@ no representation.
   with an unresolved blocker finding is invalid.
 * Manufacturer means who made the model. A reseller or gateway is the `provider`
   in the registry and never counts as a different manufacturer.
+* A review of the diff handed over that asks for changes is not outvoted by an
+  approval of the same diff. How the router asks for a review, what it gives the
+  reviewer and how fixes are reviewed again is ADR 0018.
 
 **There is no human reviewer inside a run in v1.** A name in a document is not an
 authenticated person, and the MCP interface the router has is driven by a model. A
@@ -202,7 +205,7 @@ The gate blocks, with a named blocker, when:
 | `policy_denied` | A dispatch that `dispatch_blocker` would have refused, by the run's pins or by what the operator and the machine have taken since (the message says which), including a writer that is not qualified for the final risk; a node that changed its model without naming a failed attempt it replaces; a dispatch that is not an attempt of a plan node; contributors that differ from the writers; a repository that is not part of the project; a policy, project configuration and run that do not belong together; a risk assessment that does not follow from the policy: other review or approval requirements than the policy gives for that level, a floor that is not the policy's or not at its level, or a path floor that matches the diff and was not applied |
 | `paid_fallback_consent` | A fallback moved from a model that is not metered to one that may bill (metered, or of unknown price), and the request stated no budget |
 | `missing_independent_review` | Policy requires review at the final risk level, and no approval as described above comes from a reviewer qualified for that level that was given every requirement of the task. Any such approval counts; the order of the reviews changes nothing |
-| `unresolved_findings` | A review of this diff has an unresolved blocker |
+| `unresolved_findings` | A review of this diff has an unresolved blocker or asks for changes |
 
 Whether review is required is taken from the policy for the final risk level
 (`EffectivePolicy.controls`), never from the flag the assessment carries. One blocker

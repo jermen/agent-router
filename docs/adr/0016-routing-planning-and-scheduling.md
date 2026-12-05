@@ -25,7 +25,8 @@ What has to hold:
 * a failure, an exhausted quota or a missing reviewer never ends in work done
   by a model the policy would not have chosen, nor in work without the review
   the policy demands at the risk the run ends at;
-* no dispatch is started twice, and no node that succeeded is done again;
+* no dispatch is started twice, and no node that succeeded is done again
+  unless a review asks for changes (ADR 0018);
 * a schedule is made from what intake accepted, never from a caller's word on
   the risk, the models, the person's budget or the revision.
 
@@ -263,8 +264,8 @@ them the same.
   attempt launched blocks the run (`router_error`), and the other ends it
   came with are taken; an answer with no end of what runs leaves it
   unresolved.
-* **No duplicate side effects.** A node that succeeded is never dispatched
-  again; an attempt is launched once and listed once (`Finished.attempts`,
+* **No duplicate side effects.** A node that succeeded is dispatched again
+  only as a revision a review asked for (ADR 0018); an attempt is launched once and listed once (`Finished.attempts`,
   decisions not launched apart); an end is taken only of a launched attempt,
   as it was authorized, after it ended, once, and one refused changes
   nothing; an attempt the budget has seen before is not launched again.

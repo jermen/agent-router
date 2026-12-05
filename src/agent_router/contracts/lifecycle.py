@@ -31,9 +31,10 @@ from .api import (
     RunStatus,
     SubmitResponse,
 )
-from .base import MAX_DISPATCHES, WRITING_ROLES, Mode, Revision, Slug, accepted_part
+from .base import MAX_DISPATCHES, WRITING_ROLES, Mode, Revision, Role, Slug, accepted_part
 from .identity import ConfigVersions, Lineage, Principal, RunIdentity, WorkspaceRef
 from .result import ActionKey, Blocker, CostSummary, ExternalAction, GateDecision, TaskResult
+from .review import ReviewResult
 from .run import AgentRun, NormalizedError
 from .task import TaskRequest
 
@@ -192,12 +193,15 @@ class ReferenceLedger:
         *,
         retention: timedelta = timedelta(days=7),
         state: _State | None = None,
+        reviews: Callable[[str], Iterable[ReviewResult]] | None = None,
     ) -> None:
         self._authority = authority
         self._versions = versions
         self._resolve = resolve
         self._retention = retention
         self._state = state if state is not None else _State()
+        # The reviews kept beside a run, by run id: what a result the ledger writes keeps.
+        self._reviews = reviews or (lambda _: ())
 
     # --- task interface ----------------------------------------------------------------------
 
@@ -420,6 +424,7 @@ class ReferenceLedger:
         if "uncertain" in run.actions.values():
             stored = self._own_result(run, "blocked", now, blockers=(_UNCERTAIN,))
         elif run.state is RunState.CANCELLING:
+            # The reviews of a cancelled run are the ones on record, not the offered copies.
             stored = self._own_result(run, "cancelled", now)
         else:
             offered = {agent_run.agent_run_id: agent_run for agent_run in result.agent_runs}
@@ -648,9 +653,24 @@ class ReferenceLedger:
         """A result the ledger writes itself, from what it recorded.
 
         Work that was offered too late is not returned, but every dispatch that
-        was recorded and what it is known to have cost stays in the result.
+        was recorded and what it is known to have cost stays in the result, and
+        so does every review kept beside the run whose reviewer dispatch it
+        recorded as done, in the order of the dispatches.
         """
         recorded = tuple(run.agent_runs.values())
+        order = {key: place for place, key in enumerate(run.agent_runs)}
+        reviews = sorted(
+            (
+                review
+                for review in self._reviews(run.identity.run_id)
+                if review.run_id == run.identity.run_id
+                and (done := run.agent_runs.get(review.reviewer.agent_run_id)) is not None
+                and done.state == "succeeded"
+                and done.role is Role.REVIEWER
+                and done.model.registry_id == review.reviewer.registry_id
+            ),
+            key=lambda review: order[review.reviewer.agent_run_id],
+        )
         cost = CostSummary.parse(_cost(recorded))
         return TaskResult(
             contract_version="1",
@@ -662,6 +682,7 @@ class ReferenceLedger:
             cost=cost,
             error=error,
             blockers=blockers,
+            reviews=tuple(reviews),
             external_actions=tuple(ExternalAction.parse(a) for a in self._reported(run)),
             deployed=False,
             finished_at=now,

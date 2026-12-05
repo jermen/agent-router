@@ -360,9 +360,9 @@ end: its own, or `uncertain`.
 * A model paid by use runs nowhere until a client can be held to a
   dispatch's token limits.
 * A subscription run of Claude Code gets HTTP MCP endpoints only.
-* Until reviews (TCD-71) and checks (TCD-72) produce evidence, a project that
-  requires checks, or a risk that requires review, ends blocked with the
-  patch there and `missing_evidence` or `missing_independent_review` named.
+* Until checks (TCD-72) produce evidence, a project that requires checks
+  ends blocked with the patch there and `missing_evidence` named; its review
+  is not started without that evidence (ADR 0018).
 * A run is not resumed after a restart. It fails as interrupted, or ends
   blocked with a hand-over already recorded, and the person submits it again.
   Nothing was dispatched twice.
@@ -383,5 +383,5 @@ end: its own, or `uncertain`.
 | Separating a subscription's token renewal from the box the model works in | follow-up | The client is the only program in the box; no stdio server for a subscription run |
 | Reporting the ignored files a writer left; removing artifacts after their retention; guarding the socket by installation as well as the lock by state directory | follow-up | Ignored files are not kept and not reported to the caller; artifacts stay; a stopped supervisor before moving a state directory |
 | A Codex child inside the router's own boundary | follow-up: needs nested user namespaces or another mechanism | Codex's own permission profile, checked before every run |
-| Review results as evidence; approval | TCD-71 | `missing_independent_review`, `human_approval_required` |
+| Review results as evidence; approval | Decided in ADR 0018 (TCD-71) | |
 | Required checks; pushing the run branch for CI | TCD-72 | `missing_evidence`; nothing is pushed |

@@ -1033,12 +1033,28 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
     planned = set(roles)
     roles |= ROUTER_NODES
     done = {run.node for run in result.agent_runs if run.state == "succeeded"}
+    # Each request for changes opens a round of attempts of the plan's work it sends back, and
+    # a review has one round of attempts for each round it entered. The router's own questions
+    # have one.
+    requests = sum(1 for review in result.reviews if review.opinion.verdict == "request_changes")
+    node_of = {run.agent_run_id: run.node for run in result.agent_runs}
+    entered: dict[str, int] = {}
+    for review in result.reviews:
+        name = node_of.get(review.reviewer.agent_run_id)
+        if name is not None:
+            entered[name] = max(entered.get(name, 1), review.round)
     for run in result.agent_runs:
+        if run.node in ROUTER_NODES:
+            rounds = 1
+        elif run.role is Role.REVIEWER:
+            rounds = entered.get(run.node, 1)
+        else:
+            rounds = 1 + requests
         expect(roles.get(run.node) is run.role, f"result: dispatch '{run.node}' is a plan node")
         expect(run.lineage.root_run_id == identity.run_id, f"result: lineage of '{run.node}'")
         expect(run.use_mode is journey.use_mode, f"result: use mode of dispatch '{run.node}'")
         expect(
-            run.attempt <= policy.limits.max_retries + 1 or run.role is Role.REVIEWER,
+            run.attempt <= (policy.limits.max_retries + 1) * rounds,
             f"result: '{run.node}' was attempted more often than policy allows",
         )
     if result.risk is not None and result.risk.claim is not None:

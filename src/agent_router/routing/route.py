@@ -443,7 +443,7 @@ def _reasons(
         reasons.append("risk_requires_stronger")
     if any(each.excluded == "not eligible for the run's data" for each in considered):
         reasons.append("data_eligibility")
-    if need.independent_of:
+    if need.independent_of and need.role is Role.REVIEWER:
         reasons.append("independent_reviewer")
     if need.only is not None:
         reasons.append("retry_after_failure")

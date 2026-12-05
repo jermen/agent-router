@@ -28,6 +28,7 @@ lock decides who opens (ADR 0001); within one, this does.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -61,6 +62,7 @@ from ..contracts.lifecycle import (
     _State,
 )
 from ..contracts.result import ActionKey, GateDecision, TaskResult
+from ..contracts.review import ReviewResult
 from ..contracts.run import AgentRun
 from ..contracts.task import TaskRequest
 
@@ -165,6 +167,26 @@ class SqliteStore:
         return SqliteLedger(self._file, *self._world, generation=generation)
 
 
+log = logging.getLogger(__name__)
+
+#: The reviews a run recorded, one note each (``review/<agent_run_id>``).
+REVIEW_NOTE = "review/"
+
+
+def _reviews(db: sqlite3.Connection, run_id: str) -> tuple[ReviewResult, ...]:
+    """The reviews kept beside a run. A note that is not one is no review."""
+    found = []
+    for (body,) in db.execute(
+        "SELECT body FROM run_notes WHERE run_id = ? AND substr(name, 1, ?) = ?",
+        (run_id, len(REVIEW_NOTE), REVIEW_NOTE),
+    ).fetchall():
+        try:
+            found.append(ReviewResult.parse(str(body)))
+        except ValueError:
+            log.warning("run %s: a review note is not a review", run_id)
+    return tuple(found)
+
+
 class SqliteLedger:
     """``Ledger`` over the router's SQLite file: the reference rules on rows of the file."""
 
@@ -226,6 +248,7 @@ class SqliteLedger:
             self._resolve,
             retention=self._retention,
             state=state,
+            reviews=lambda run_id: _reviews(db, run_id),
         )
         answer = operation(reference)
         for run_id, run in state.runs.items():
@@ -433,6 +456,16 @@ class SqliteLedger:
                 "SELECT body FROM run_notes WHERE run_id = ? AND name = ?", (run_id, name)
             ).fetchone()
         return None if found is None else str(found[0])
+
+    def notes(self, run_id: str, prefix: str) -> dict[str, str]:
+        """Every note of a run whose name starts with ``prefix``, by name, in name order."""
+        with self._file.reading() as db:
+            found = db.execute(
+                "SELECT name, body FROM run_notes WHERE run_id = ? AND substr(name, 1, ?) = ? "
+                "ORDER BY name",
+                (run_id, len(prefix), prefix),
+            ).fetchall()
+        return {str(name): str(body) for name, body in found}
 
     def started(self, child: Child) -> None:
         """Keep the process of a dispatch before anything else is waited for."""

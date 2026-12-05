@@ -427,6 +427,8 @@ def run(
     budgets = Budgets(MemoryUsageStore())
     budgets.open(found.identity, found.request, found.run.policy, found.run.snapshot.registry, NOW)
     made = found.schedule()
+    # What a review's dispatch said, as the runner read it (``Schedule.opinion``).
+    made.opinion = more.pop("opinion", None)
     runner = more.pop("runner", Recorder)(dispatch)
     terms = more.pop("terms", lambda: found.run.terms)
     held = more.pop("budgets", lambda given: given)(budgets)
