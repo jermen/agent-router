@@ -21,4 +21,6 @@ def _a_home_of_its_own(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Non
     """
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+        # A front end in a test starts no supervisor unless the test says so.
+        patch.setenv("AGENT_ROUTER_START", "0")
         yield

@@ -369,6 +369,50 @@ async def assemble(
     )
 
 
+def words_only(
+    run: RunConfiguration,
+    identity: RunIdentity,
+    request: TaskRequest,
+    *,
+    use_mode: UseMode,
+    clock: Callable[[], datetime],
+) -> TaskContext:
+    """The context of a run that reads nothing: the person's words, made safe to show.
+
+    For an installation without context readers (no broker, or tool rules
+    that do not hold the readers to the grant). A request that names an issue,
+    or words that name one, needs a reader: ``Refused``, never a context
+    that leaves it out without saying so. Raises ``ValueError`` as ``assemble``.
+    """
+    bound(run, identity, request)
+    if request.task.jira_key is not None or named_issues(request):
+        raise Refused(
+            ErrorCode.INVALID_CONFIGURATION,
+            "the request names an issue, and this installation has no context readers to "
+            "read it with",
+        )
+    text = request.task.text
+    found = _Assembly(run, run.definition.config.context.token_budget, clock)
+    own = ContextSource(kind="user", uri="request:text", revision=text_digest(text or ""))
+    if text is None or not found.keep("request", "requirement", own, text):
+        raise Refused(
+            ErrorCode.INVALID_REQUEST,
+            "the request does not fit the project's context budget on its own",
+        )
+    return TaskContext(
+        contract_version="1",
+        run_id=identity.run_id,
+        tenant=found.tenant,
+        request_fingerprint=request.fingerprint(),
+        eligibility=run.eligibility(found.sensitivity, use_mode),
+        items=tuple(found.items),
+        omitted=tuple(found.omitted),
+        token_budget=found.budget,
+        tokens_used=found.used,
+        assembled_at=clock(),
+    )
+
+
 def named_issues(request: TaskRequest) -> tuple[str, ...]:
     """The issues the request is about: the one it names, and those its words name.
 

@@ -87,6 +87,9 @@ class Task:
     seconds: float
     #: The tools of other servers the run was given (TCD-66), or none.
     tools: Projected | None = None
+    #: The most the dispatch may read and write, as the budget held it.
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +140,9 @@ class Capabilities:
     cost: bool
     #: Whether a child can be given tools of MCP servers that are opened by a credential.
     credentialed_tools: bool
+    #: Whether the client can be held to a dispatch's token limits (``Task.input_tokens``,
+    #: ``Task.output_tokens``). A metered model is run only through a client that can.
+    token_limits: bool = False
 
 
 @dataclass(frozen=True)

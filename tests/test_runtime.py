@@ -9,6 +9,7 @@ themselves, with stand-ins for the two clients, are below these.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import os
 import signal
@@ -509,6 +510,13 @@ def test_claude_code_runs_a_reader_with_nothing_of_anybodys_setup(tmp_path: Path
     assert words[words.index("--model") + 1] == "claude-sonnet-5-5"
     assert words[words.index("--setting-sources") + 1] == ""
     assert "--allowedTools" not in words
+    # The file tools are kept from the login's home and from the client's own processes.
+    assert words[words.index("--disallowedTools") + 1].split(",") == [
+        "Read(//proc/**)",
+        "Edit(//proc/**)",
+        f"Read(/{home}/**)",
+        f"Edit(/{home}/**)",
+    ]
     mcp = started["files"][words[words.index("--mcp-config") + 1]]
     assert (json.loads(mcp["text"]), mcp["mode"]) == ({"mcpServers": {}}, 0o600)
     # What the run's client was given is removed once all of it has ended.
@@ -1673,10 +1681,63 @@ def test_a_key_goes_only_to_the_provider_its_model_names(tmp_path: Path) -> None
         is None
     )
     outcome = runtime_dispatch.dispatch(terms, seat, clients.task(tmp_path, seat), asked)
+    # Paid by use, and no client is held to a dispatch's token limits: nothing is started.
+    run = outcome.run
+    assert (run.state, run.error and run.error.code) == ("failed", "policy_denied")
+    assert run.error is not None and "token limits" in run.error.message
+    # The adapter, asked itself, refuses the key for another provider's model as well.
+    outcome = claude_code.ClaudeCode().execute(seat, clients.task(tmp_path, seat))
     run = outcome.run
     assert (run.state, run.error and run.error.code) == ("failed", "runtime_missing")
     assert run.error is not None and "goes to anthropic's API" in run.error.message
     assert clients.seen(program) == []
+
+
+def test_a_metered_model_runs_only_through_a_client_held_to_its_token_limits(
+    tmp_path: Path,
+) -> None:
+    keyed = clients.entry("claude-sonnet", key=True)
+    document = clients.REGISTRY.model_dump(mode="json")
+    document["models"] = [
+        keyed.model_dump(mode="json") if one["id"] == "claude-sonnet" else one
+        for one in document["models"]
+    ]
+    registry = ModelRegistry.parse(document)
+    terms = DispatchTerms(JOURNEY.policy(), registry)
+    entry = registry.get("claude-sonnet")
+    assert entry is not None and entry.cost.kind == "metered"
+    seat = Seat(entry=entry, program=tmp_path / "unused", key=Secret(clients.KEY))
+    asked = runtime_dispatch.Asked(sensitivity=Sensitivity.INTERNAL, risk=RiskLevel.LOW)
+    given: list[base.Task] = []
+
+    class Bounded:
+        name = "claude-code"
+
+        def __init__(self, limits: bool) -> None:
+            self.limits = limits
+
+        def capabilities(self) -> base.Capabilities:
+            return dataclasses.replace(
+                claude_code.ClaudeCode().capabilities(), token_limits=self.limits
+            )
+
+        def execute(self, seat: Seat, task: base.Task, **_: Any) -> base.Outcome:
+            given.append(task)
+            return base.unstarted(task, datetime.now(UTC), base.error("internal", "stand-in"))
+
+    task = dataclasses.replace(clients.task(tmp_path, seat), input_tokens=1000, output_tokens=100)
+    for limits, sent, reached in (
+        (False, task, False),
+        (True, dataclasses.replace(task, output_tokens=None), False),
+        (True, task, True),
+    ):
+        outcome = runtime_dispatch.dispatch(
+            terms, seat, sent, asked, adapters={"claude-code": functools.partial(Bounded, limits)}
+        )
+        assert bool(given) is reached, (limits, outcome.run.error)
+        if not reached:
+            assert outcome.run.error is not None and "token limits" in outcome.run.error.message
+    assert (given[0].input_tokens, given[0].output_tokens) == (1000, 100)
 
 
 def test_claude_code_runs_only_on_the_account_its_binding_admits(tmp_path: Path) -> None:

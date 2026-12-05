@@ -62,6 +62,7 @@ from .base import (
     usage,
 )
 from .base import unstarted as not_started
+from .sandbox import Sandbox, SandboxError
 
 NAME: Final = "claude-code"
 READS = ("Read", "Glob", "Grep")
@@ -82,7 +83,13 @@ OPTIONS = (
     "--mcp-config",
     "--tools",
     "--allowedTools",
+    "--disallowedTools",
     "--permission-mode",
+)
+#: Why a subscription run is given no server the client starts itself.
+BESIDE_LOGIN = (
+    "a stdio MCP server would run inside the client's boundary, beside the login's files, "
+    "and no rule of the client holds it: a subscription run is given HTTP servers only"
 )
 #: What the client calls a model it made up for an error message: no model's answer.
 SYNTHETIC = "<synthetic>"
@@ -109,6 +116,22 @@ def mode(task: Task) -> str:
 
 def tools(task: Task) -> tuple[str, ...]:
     return WRITES if task.run.workspace.writable else READS
+
+
+def denied(seat: Seat) -> tuple[str, ...]:
+    """The client's own rules against what its box must show it: its login and its processes.
+
+    A subscription's login home is in the box (the client renews its token
+    there), and ``/proc`` shows the client's environment. No shell tool is
+    given; these rules keep the file tools from both. They are the client's
+    rules, not the box's: the separation of the login from the model's process
+    is a follow-up (ADR 0017).
+    """
+    places = ["/proc"]
+    home = _home(seat)
+    if home is not None:
+        places.append(str(home))
+    return tuple(f"{tool}(/{place}/**)" for place in places for tool in ("Read", "Edit"))
 
 
 def given(task: Task) -> tuple[str, ...]:
@@ -143,9 +166,33 @@ def arguments(seat: Seat, task: Task, mcp: Path) -> list[str]:
         # Nobody answers a prompt, so a tool of a server the run was given is allowed by
         # name: the server's whole surface, which is what an endpoint is (ADR 0012).
         *(("--allowedTools", ",".join(f"mcp__{name}" for name in servers)) if servers else ()),
+        "--disallowedTools",
+        ",".join(denied(seat)),
         "--permission-mode",
         mode(task),
     ]
+
+
+def shown(task: Task, own: Mapping[str, str]) -> tuple[Path, ...]:
+    """What a boxed run is shown besides its places: stdio servers' programs, certificate files.
+
+    A program named by its whole path is shown at that path; one named by its
+    name is looked up on the child's ``PATH``, which is the system's and in the
+    box already. A certificate setting the child inherits is shown when it
+    names a file or directory outside ``/etc`` and ``/usr``.
+    """
+    found: list[Path] = []
+    if task.tools is not None:
+        for described in task.tools.expected.values():
+            if described.transport == "stdio" and described.target[0].startswith("/"):
+                found.append(Path(described.target[0]))
+    inherited = environment.child(Path("/nonexistent"), own)
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"):
+        value = inherited.get(name, "")
+        if value.startswith("/") and not value.startswith(("/etc/", "/usr/")):
+            found.append(Path(value))
+    # What is not there is not shown: the client goes without it, as it would outside.
+    return tuple(dict.fromkeys(path for path in found if path.exists()))
 
 
 def own_environment(
@@ -209,8 +256,19 @@ def seat_problems(seat: Seat) -> list[str]:
     return problems
 
 
+def _home(seat: Seat) -> Path | None:
+    """The login's home a boxed client sees: a subscription's, which it renews its token in."""
+    if seat.native and seat.account is not None and seat.account.home:
+        return Path(seat.account.home)
+    return None
+
+
 def signed_in(
-    seat: Seat, directory: Path, own: Mapping[str, str], deadline: Deadline
+    seat: Seat,
+    directory: Path,
+    own: Mapping[str, str],
+    deadline: Deadline,
+    wrap: Callable[[list[str]], list[str]] = lambda command: command,
 ) -> tuple[process.Ended, NormalizedError | None]:
     """Whether the login is the account its binding admits, signed in by its subscription.
 
@@ -221,13 +279,14 @@ def signed_in(
     an answer with (``SIGNED_OUT``). Anything else is no answer. The address
     is compared as ``AccountIdentity.admits`` says; an organization the
     binding names has to be the one the client says. The client's values are
-    not repeated in what is said.
+    not repeated in what is said. ``wrap`` starts the question inside the
+    boundary the run has (``ClaudeCode._boxed``).
     """
     assert seat.account is not None and seat.account.identity is not None
     admitted = seat.account.identity
     said: list[bytes] = []
     ended = process.run(
-        [str(seat.program), "auth", "status", "--json"],
+        wrap([str(seat.program), "auth", "status", "--json"]),
         environment=environment.child(directory, own),
         directory=directory,
         said=_nothing(directory),
@@ -603,8 +662,10 @@ class ClaudeCode:
 
     name = NAME
 
-    def __init__(self, api_base: str | None = None) -> None:
+    def __init__(self, api_base: str | None = None, sandbox: Sandbox | None = None) -> None:
         self._api_base = api_base
+        #: The boundary every run is started inside (``sandbox``), or none: a test's stand-in.
+        self._sandbox = sandbox
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -615,6 +676,22 @@ class ClaudeCode:
             cost=True,
             # No command of the client says how it would run its servers (ADR 0012).
             credentialed_tools=False,
+        )
+
+    def _boxed(self, command: list[str], seat: Seat, directory: Path) -> list[str]:
+        """A question to the client (version, help, sign-in) inside the boundary a run has.
+
+        It works in the dispatch's private directory and sees the login's home,
+        as the run does. Raises ``SandboxError`` when no boundary can be made.
+        """
+        if self._sandbox is None:
+            return command
+        return self._sandbox.wrap(
+            command,
+            workdir=directory,
+            writable=True,
+            private=directory,
+            home=_home(seat),
         )
 
     def ready(self, seat: Seat, scratch: Path) -> Readiness:
@@ -629,10 +706,13 @@ class ClaudeCode:
         started = environment.Started()
         version = ""
 
+        def boxed(command: list[str]) -> list[str]:
+            return self._boxed(command, seat, directory)
+
         def asked(*given: str) -> tuple[process.Ended, str]:
             said: list[bytes] = []
             ended = process.run(
-                [str(seat.program), *given],
+                boxed([str(seat.program), *given]),
                 environment=environment.child(directory, own),
                 directory=directory,
                 said=_nothing(directory),
@@ -648,6 +728,12 @@ class ClaudeCode:
         with environment.clearing(directory, MADE, lambda: started.all_ended):
             try:
                 (directory / "client").mkdir(mode=0o700, exist_ok=True)
+                # The client is started only inside its boundary, its questions too.
+                if self._sandbox is not None:
+                    unboxed = self._sandbox.ready(directory / "tmp")
+                    if unboxed is not None:
+                        problems.append(f"a run cannot be kept apart: {unboxed}")
+                        return Readiness(NAME, str(seat.program), problems=tuple(problems))
                 ended, said = asked("--version")
                 if not answered(ended):
                     why = ended.unstarted or how_it_ended(ended)
@@ -671,10 +757,12 @@ class ClaudeCode:
                         f"{', '.join(lacking)}: a run is not started without what keeps it apart"
                     )
                 if seat.native:
-                    ended, refused = signed_in(seat, directory, own, Deadline(_QUESTION))
+                    ended, refused = signed_in(seat, directory, own, Deadline(_QUESTION), boxed)
                     started.saw(ended.all_ended)
                     if refused is not None:
                         problems.append(refused.message)
+            except SandboxError as unboxed:
+                problems.append(f"a run cannot be kept apart: {unboxed}")
             except OSError as failed:
                 problems.append(f"the files of a question to the client: {failed.strerror}")
         return Readiness(NAME, str(seat.program), version=version or None, problems=tuple(problems))
@@ -708,6 +796,14 @@ class ClaudeCode:
             except ProjectionError as withheld:
                 return unstarted(error("policy_denied", str(withheld)))
             return unstarted(error("policy_denied", NO_READBACK))
+        if (
+            seat.native
+            and task.tools is not None
+            and any(described.transport == "stdio" for described in task.tools.expected.values())
+        ):
+            # A server the client starts runs in the client's box, where the login's files are,
+            # and is held by none of the client's rules: a subscription run is given none.
+            return unstarted(error("policy_denied", BESIDE_LOGIN))
         stopped = deadline.stop()
         if stopped is not None:
             return unstarted(stopped)
@@ -741,9 +837,20 @@ class ClaudeCode:
         try:
             (directory / "client").mkdir(mode=0o700, exist_ok=True)
             if seat.native:
-                # Asked in the run's own environment, immediately before the run, of the login
-                # the run will have: the account and the way it pays, or no task.
-                ended, refused = signed_in(seat, directory, own, deadline)
+                # Asked in the run's own environment and boundary, immediately before the run,
+                # of the login the run will have: the account and the way it pays, or no task.
+                try:
+                    ended, refused = signed_in(
+                        seat,
+                        directory,
+                        own,
+                        deadline,
+                        lambda command: self._boxed(command, seat, directory),
+                    )
+                except SandboxError as unboxed:
+                    return unstarted(
+                        error("runtime_missing", f"a run cannot be kept apart: {unboxed}")
+                    )
                 started.saw(ended.all_ended)
                 if refused is not None:
                     return unstarted(refused, ended.all_ended)
@@ -759,10 +866,23 @@ class ClaudeCode:
             return unstarted(error("internal", f"the run's files: {failed.strerror}"))
         scrub = environment.Scrub(key.values())
 
+        command = arguments(seat, task, mcp)
+        if self._sandbox is not None:
+            try:
+                command = self._sandbox.wrap(
+                    command,
+                    workdir=task.workdir,
+                    writable=task.run.workspace.writable,
+                    private=directory,
+                    home=_home(seat),
+                    also=shown(task, own),
+                )
+            except SandboxError as unboxed:
+                return unstarted(error("runtime_missing", f"a run cannot be kept apart: {unboxed}"))
         stop = threading.Event()
         reading = _Reading(seat, task, scrub, progress, stop)
         ended = process.run(
-            arguments(seat, task, mcp),
+            command,
             environment=environment.child(directory, own, key),
             directory=task.workdir,
             said=said,

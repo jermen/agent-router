@@ -234,6 +234,7 @@ CLAUDE_HELP = """Usage: claude [options] [command] [prompt]
 Options:
   --allowedTools, --allowed-tools <tools...>  Tool names to allow
   --disable-slash-commands                    Disable all skills
+  --disallowedTools, --disallowed-tools <t>   Tool names to deny
   --mcp-config <configs...>                   Load MCP servers from JSON files
   --model <model>                             Model for the session
   --no-session-persistence                    Sessions are not saved

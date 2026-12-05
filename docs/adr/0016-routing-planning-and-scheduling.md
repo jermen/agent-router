@@ -253,8 +253,8 @@ them the same.
 * A run can end blocked where a person would have improvised: a missing
   reviewer, a node no model may take, an end that is not known. The blocker
   says which.
-* One writer at a time makes a plan with independent writers slower than it
-  could be; integrating parallel writers is TCD-69's.
+* Writers run side by side only when their write scopes cannot meet, and
+  their work is put together on the run branch (ADR 0017, TCD-69).
 * A side kept for the review can route a writer to a dearer model than it
   would have had alone: that is the price of a review that can be done.
 * A planner's write scope such as `docs/**` may reach any directory under it,
@@ -273,7 +273,8 @@ them the same.
 
 | What | Ticket | Until then |
 | --- | --- | --- |
-| A runner over the runtimes and workspaces, the ledger's records of every attempt, a restart that resumes a schedule | TCD-69 | `Runner` is a protocol; `Sequential` runs replays and tests. The attempt IDs are already stable across a restart. |
-| Parallel writers and their integration | TCD-69 | One writer at a time. |
+| A runner over the runtimes and workspaces, the ledger's records of every attempt | TCD-69 (ADR 0017) | Done: `ledger.executor`. `Sequential` runs replays and tests. |
+| Parallel writers and their integration | TCD-69 (ADR 0017) | Done: writers whose scopes cannot meet run side by side. |
+| A restart that resumes a schedule | follow-up (ADR 0017) | A run under way at a restart fails as interrupted; the attempt IDs are already stable across a restart. |
 | The task class of a run or a node from its write scope | follow-up: no contract maps a class to paths yet | No task class is named: `qualified` is asked without one, so a qualification limited to classes qualifies nobody (ADR 0009). |
 | Replay fixtures of whole runs (registry, policy, scripted ends, expected decisions) | follow-up | The scheduler's decisions are covered by `tests/test_routing.py`. |

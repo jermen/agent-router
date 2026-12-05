@@ -93,6 +93,8 @@ SOCKET_FILE = "supervisor.sock"
 #: The name of the store of runs, inside the state directory it is the name of.
 IDENTITY_FILE = "router-id"
 PROTOCOL = 2
+#: ``0`` keeps every front end from starting a supervisor where none answers.
+START_ENV = "AGENT_ROUTER_START"
 #: A greeting is a version and a name.
 MAX_GREETING = 1024
 _IDENTITY = re.compile(r"[0-9a-f]{32}")
@@ -273,6 +275,26 @@ def _send(connection: socket.socket, data: bytes, until: float) -> None:
         view = view[connection.send(view) :]
 
 
+def greets(path: Path, until: float) -> bool:
+    """Whether a supervisor listens at a socket and greets in this program's protocol.
+
+    Nothing is asked: the connection is closed after the greeting. A socket
+    an ended supervisor left is there and does not answer.
+    """
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        connection.settimeout(_left(until))
+        with _address(path) as address:
+            connection.connect(address)
+        line = _read_line(connection, MAX_GREETING, until)
+        document = json.loads(line) if line is not None else None
+    except (OSError, ValueError, RecursionError):
+        return False
+    finally:
+        connection.close()
+    return isinstance(document, dict) and document.get("v") == PROTOCOL
+
+
 def _read_line(connection: socket.socket, limit: int, until: float) -> bytes | None:
     """One line, without its end, by a deadline for the whole of it.
 
@@ -291,6 +313,10 @@ def _read_line(connection: socket.socket, limit: int, until: float) -> bytes | N
             return bytes(received) if len(received) <= limit else None
         received += chunk
     return None
+
+
+class _Absent(Unsent):
+    """Nothing listens: no socket, or nobody accepts on it. A supervisor may be started."""
 
 
 class SocketTasks:
@@ -327,8 +353,12 @@ class SocketTasks:
         router: str | None = None,
         installation: Path | None = None,
         greeted: Callable[[str], None] | None = None,
+        start: Callable[[], bool] | None = None,
     ) -> None:
         self._path = path
+        #: Starts a supervisor where none is there, once (``supervise.started``): whether
+        #: one listens now. Only when no socket is there or nobody accepts on it.
+        self._start = start
         #: Told the router's name once it greeted and before a submission's
         #: first byte is sent. An ``OSError`` from it stops the submission.
         self._told = greeted
@@ -344,12 +374,29 @@ class SocketTasks:
         )
 
     def _connect(self, until: float) -> socket.socket:
-        """A connection to this user's socket, greeted by the router that is meant."""
+        """A connection to this user's socket, greeted by the router that is meant.
+
+        Where nobody is there and this object may start a supervisor, it does,
+        and asks the one it started.
+        """
+        try:
+            return self._connected(until)
+        except _Absent as absent:
+            start, self._start = self._start, None
+            if start is None or not start():
+                # Callers are told that nothing was sent, as by any other front end.
+                raise Unsent(absent.error) from None
+        try:
+            return self._connected(until)
+        except _Absent as absent:
+            raise Unsent(absent.error) from None
+
+    def _connected(self, until: float) -> socket.socket:
         try:
             found = os.lstat(self._path)
             directory = os.stat(self._path.parent)
         except OSError:
-            raise self._unsent(f"no router is running for {self._of}") from None
+            raise _Absent(self._unsent(f"no router is running for {self._of}").error) from None
         mine = os.geteuid()
         if not stat.S_ISSOCK(found.st_mode) or found.st_uid != mine:
             raise self._unsent("the router's socket is not a socket of this user")
@@ -366,7 +413,7 @@ class SocketTasks:
                     connection.connect(address)
                 peer = peer_uid(connection)
             except OSError:
-                raise self._unsent("no router answers on its socket") from None
+                raise _Absent(self._unsent("no router answers on its socket").error) from None
             if peer != mine:
                 raise self._unsent(
                     NO_PEER if peer is None else "the router's socket is served by another user"
@@ -662,6 +709,7 @@ def supervisor(
     timeout: float = 30.0,
     router: str | None = None,
     greeted: Callable[[str], None] | None = None,
+    start: bool | None = None,
 ) -> SocketTasks:
     """The supervisor of an installation, by the socket that is named after it.
 
@@ -675,13 +723,24 @@ def supervisor(
 
     ``router`` names the router a request is meant for. Another one at this
     place is not asked. ``greeted`` is told the router's name before a
-    submission is sent to it (``SocketTasks``).
+    submission is sent to it (``SocketTasks``). ``start``: where no
+    supervisor is there, one is started and asked (``supervise.started``);
+    by default unless ``AGENT_ROUTER_START`` is ``0``.
     """
     installation = directory(config_dir)
+    if start is None:
+        start = os.environ.get(START_ENV, "1") != "0"
+
+    def started() -> bool:
+        from ..ledger.supervise import started as starting
+
+        return starting(installation)
+
     return SocketTasks(
         socket_of(installation),
         timeout=timeout,
         router=router,
         installation=installation,
         greeted=greeted,
+        start=started if start else None,
     )

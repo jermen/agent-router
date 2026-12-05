@@ -404,11 +404,55 @@ def test_a_plan_runs_in_order_side_by_side_where_it_can_and_reviewed_by_another_
     assert [a.run for a in again.attempts] == [a.run for a in done.attempts]
 
 
-def test_one_writer_at_a_time() -> None:
+def test_writers_run_side_by_side_only_when_their_scopes_cannot_meet() -> None:
     executed = plan(node("one", "implementer"), node("two", "implementer"))
     done, runner, _ = run(executed, ended)
     assert done.state == "completed"
+    assert [[a.node for a in batch] for batch in runner.batches] == [["one", "two"]]
+    meeting = plan(
+        node("one", "implementer", write_scope=("docs/shared.md",)),
+        node("two", "implementer", write_scope=("docs/shared.md", "docs/two.md")),
+    )
+    done, runner, _ = run(meeting, ended)
+    assert done.state == "completed"
     assert [[a.node for a in batch] for batch in runner.batches] == [["one"], ["two"]]
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "apart"),
+    [
+        (("docs/**",), ("src/*.py",), True),
+        (("docs/a.md",), ("docs/b.md",), True),
+        (("docs/**",), ("docs/a.md",), False),
+        (("docs/a.md",), ("docs/a.md",), False),
+        (("*.md",), ("src/x.py",), False),
+        (("docs/a.md", "src/**"), ("src/b/c.py",), False),
+        (("docs/[ab].md",), ("docs/c.md",), False),
+    ],
+)
+def test_write_scopes_are_apart_only_when_no_path_can_be_in_both(
+    one: tuple[str, ...], other: tuple[str, ...], apart: bool
+) -> None:
+    assert schedule.disjoint(one, other) is apart
+    assert schedule.disjoint(other, one) is apart
+
+
+def test_an_attempt_starts_from_the_revision_the_run_has_reached() -> None:
+    executed = plan(node("one", "implementer"), node("review", "reviewer", "one"))
+    heads = iter(["a" * 40, "b" * 40])
+    found = accepted(executed)
+    made = Schedule(
+        found.planned,
+        found.run,
+        found.identity,
+        found.request,
+        found.context,
+        use_mode=USE,
+        tokens=RUN_TOKENS,
+        head=lambda: next(heads),
+    )
+    first = made.next(found.run.terms)
+    assert [a.run.workspace.base_revision for a in first] == ["a" * 40]
 
 
 def test_writers_are_routed_so_that_a_review_of_all_their_work_is_left() -> None:

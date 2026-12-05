@@ -460,6 +460,51 @@ class Configuration:
                 raise Refused(ErrorCode.INVALID_CONFIGURATION, refusal, tuple(problems))
         return run
 
+    def restore(self, identity: RunIdentity) -> RunConfiguration:
+        """The pin of a run the ledger recorded, made again from what the identity names.
+
+        For a supervisor that takes a run from its queue: the run was pinned
+        when it was accepted, maybe by an earlier process. The project is read
+        again at the identity's commit, under the registry and trusted policy
+        of the versions it names; the answer is the pin only when every version
+        comes out as the identity recorded it. Raises ``Refused`` otherwise:
+        the run was accepted under documents this process does not hold, and
+        it is not run under others (``stale_evidence`` is the gate's word for
+        that, ``invalid_configuration`` the request's).
+        """
+        versions = identity.config_versions
+        snapshot = self._store.pinned(versions)
+        if snapshot is None:
+            current = self._store.current
+            if (current.registry.version, current.trusted.version) != (
+                versions.registry,
+                versions.trusted_policy,
+            ):
+                raise Refused(
+                    ErrorCode.INVALID_CONFIGURATION,
+                    "the registry or trusted policy the run was accepted under is no longer "
+                    "at hand; submit the task again",
+                )
+            snapshot = current
+        workspace = identity.workspace
+        try:
+            run, _ = self._define(
+                snapshot, identity.principal, identity.project, identity.mode, workspace
+            )
+        except ConfigError as error:
+            raise Refused(
+                ErrorCode.INVALID_CONFIGURATION,
+                "the project's configuration at the pinned revision is refused",
+                error.problems,
+            ) from None
+        if run.versions != versions:
+            raise Refused(
+                ErrorCode.INVALID_CONFIGURATION,
+                "the configuration at hand is not the one the run was accepted under; submit "
+                "the task again",
+            )
+        return run
+
     def refresh(self, run: RunConfiguration) -> RunConfiguration | None:
         """A run on the machine and under the restrictions of this moment.
 

@@ -153,4 +153,32 @@ def dispatch(
         return unstarted(
             error("runtime_missing", f"the router has no adapter '{pinned.runtime_adapter}'")
         )
-    return make().execute(found, task, progress=progress, cancel=cancel)
+    adapter = make()
+    unbounded = unheld(pinned, adapter)
+    if (
+        unbounded is None
+        and pinned.cost.kind != "subscription"
+        and (task.input_tokens is None or task.output_tokens is None)
+    ):
+        unbounded = f"model '{model}' is paid by use, and the dispatch names no token limits"
+    if unbounded is not None:
+        return unstarted(error("policy_denied", unbounded))
+    return adapter.execute(found, task, progress=progress, cancel=cancel)
+
+
+def unheld(entry: ModelEntry, adapter: Adapter | None) -> str | None:
+    """Why a model may not be launched through an adapter for money, or ``None``.
+
+    What a metered dispatch may spend is what the budget held for its tokens: a
+    client that cannot be held to them could spend more than anybody agreed to.
+    Asked before a launch is recorded (the router's questions and ``drive``'s
+    ``refuse``), and again here.
+    """
+    if entry.cost.kind == "subscription":
+        return None
+    if adapter is None or not adapter.capabilities().token_limits:
+        return (
+            f"model '{entry.id}' is paid by use, and its client cannot be held to the "
+            "dispatch's token limits"
+        )
+    return None
