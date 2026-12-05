@@ -6,14 +6,17 @@ including the ones that close the store and open it again.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import tempfile
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import ROOT
 from pydantic import ValidationError
 
+from agent_router.budget.store import USAGE_FILE, SqliteUsageStore
 from agent_router.contracts import (
     GateDecision,
     Principal,
@@ -23,12 +26,27 @@ from agent_router.contracts import (
     harness,
 )
 from agent_router.contracts.api import ErrorCode
-from agent_router.contracts.lifecycle import Caller, LedgerError
+from agent_router.contracts.lifecycle import Caller, LedgerError, LedgerStore
 from agent_router.contracts.run import AgentRun
+from agent_router.ledger.store import SqliteStore
 
 WORLD = harness.load_world(ROOT)
 SCENARIOS = dict(harness.scenarios(ROOT))
-STORES: dict[str, harness.StoreFactory] = {"reference": harness.reference_store}
+
+
+def sqlite_store(authority: Any, versions: Any, resolve: Any, retention: timedelta) -> LedgerStore:
+    """The persistent store, in a directory of its own for each scenario."""
+    directory = Path(tempfile.mkdtemp(prefix="ledger-"))
+    directory.chmod(0o700)
+    return SqliteStore(
+        SqliteUsageStore(directory / USAGE_FILE), authority, versions, resolve, retention
+    )
+
+
+STORES: dict[str, harness.StoreFactory] = {
+    "reference": harness.reference_store,
+    "sqlite": sqlite_store,
+}
 ALICE = Caller(Principal.parse(WORLD["callers"]["alice"]["principal"]), 0)
 NOW = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
 
@@ -70,7 +88,8 @@ def test_runner_reports_a_wrong_expectation() -> None:
     assert "unexpected error 'not_found'" in problems[1]
 
 
-def test_restart_cuts_off_the_old_process() -> None:
+@pytest.mark.parametrize("store", STORES)
+def test_restart_cuts_off_the_old_process(store: str) -> None:
     """After a restart only the new ledger sees later writes: the store is reopened, not reused."""
     scenario: dict[str, Any] = {
         "steps": [
@@ -94,7 +113,7 @@ def test_restart_cuts_off_the_old_process() -> None:
             },
         ]
     }
-    assert harness.run_scenario(scenario, WORLD) == []
+    assert harness.run_scenario(scenario, WORLD, STORES[store]) == []
 
 
 def test_results_offered_to_the_ledger_are_typed() -> None:
@@ -127,9 +146,9 @@ def test_run_ids_do_not_repeat_across_stores() -> None:
     assert all(run_branch(run_id) == f"autoroute/{run_id}" for run_id in issued)
 
 
-def _running(request: str = "execute-ops") -> tuple[Any, Any, str]:
+def _running(kind: str, request: str = "execute-ops") -> tuple[Any, Any, str]:
     """A fresh store with one running run: the store, its ledger and the run ID."""
-    store = harness.world_store(WORLD)
+    store = harness.world_store(WORLD, STORES[kind])
     ledger = store.open()
     run_id = ledger.submit(ALICE, TaskRequest.parse(WORLD["requests"][request]), NOW).run_id
     ledger.start(run_id, NOW)
@@ -153,9 +172,10 @@ def _failed(run_id: str, attempts: list[dict[str, Any]], **fields: Any) -> TaskR
     return TaskResult.parse({**failed, "agent_runs": attempts, **fields})
 
 
-def test_a_result_is_priced_by_the_ledger() -> None:
+@pytest.mark.parametrize("kind", STORES)
+def test_a_result_is_priced_by_the_ledger(kind: str) -> None:
     """The stored cost is that of the recorded dispatches, whatever the offered result says."""
-    _store, ledger, run_id = _running()
+    _store, ledger, run_id = _running(kind)
     attempts = _attempts(run_id)
     _work(ledger, run_id, attempts)
     free = {"measured": {"basis": "measured", "usd": "0"}, "estimated": {"basis": "unknown"}}
@@ -167,10 +187,11 @@ def test_a_result_is_priced_by_the_ledger() -> None:
     assert stored.cost.unknown_usage_runs == 1
 
 
+@pytest.mark.parametrize("kind", STORES)
 @pytest.mark.parametrize("ending", ["finish", "restart"])
-def test_what_the_ledger_accepted_it_can_always_report(ending: str) -> None:
+def test_what_the_ledger_accepted_it_can_always_report(ending: str, kind: str) -> None:
     """Two receipts, each the largest amount one dispatch can report, still add up."""
-    store, ledger, run_id = _running()
+    store, ledger, run_id = _running(kind)
     attempts = _attempts(run_id)
     for document in attempts:
         document["usage"] = {**document["usage"], "cost": {"basis": "estimated", "usd": "999999"}}
@@ -185,9 +206,10 @@ def test_what_the_ledger_accepted_it_can_always_report(ending: str) -> None:
     assert stored.cost.estimated.usd == Decimal("1999998")
 
 
-def test_a_receipt_ends_the_dispatch_that_was_authorized() -> None:
+@pytest.mark.parametrize("kind", STORES)
+def test_a_receipt_ends_the_dispatch_that_was_authorized(kind: str) -> None:
     """The end reports state, usage and the answering model. It does not change what was asked."""
-    store, ledger, run_id = _running()
+    store, ledger, run_id = _running(kind)
     first, second = _attempts(run_id)
     ledger.authorize_dispatch(run_id, AgentRun.parse(harness.opened(second)))
     renamed = {**second["model"], "requested_model": "other", "actual_model": "other"}
@@ -209,7 +231,8 @@ def test_a_receipt_ends_the_dispatch_that_was_authorized() -> None:
     assert [run.use_mode.value for run in stored.agent_runs] == ["personal_interactive"]
 
 
-def test_a_refusal_under_another_policy_is_still_the_run_s_decision() -> None:
+@pytest.mark.parametrize("kind", STORES)
+def test_a_refusal_under_another_policy_is_still_the_run_s_decision(kind: str) -> None:
     """The policy changed while the run was in flight: the gate refuses, and that is recorded."""
     journeys = dict(harness.journeys(ROOT))
     later = harness.load_journey(
@@ -224,7 +247,7 @@ def test_a_refusal_under_another_policy_is_still_the_run_s_decision() -> None:
     assert {blocker.code for blocker in refusal.blockers} == {"stale_evidence"}
     assert refusal.foreign_inputs == ("trusted_policy",)
 
-    _store, ledger, run_id = _running()
+    _store, ledger, run_id = _running(kind)
 
     def mine(decision: GateDecision, **subject: str) -> GateDecision:
         document = harness.rebind(decision.model_dump(mode="json"), run_id)

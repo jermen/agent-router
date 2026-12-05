@@ -968,6 +968,17 @@ def _task_cancel(args: argparse.Namespace) -> int:
     return _asked(lambda: supervisor(args.dir).cancel(args.run_id, args.reason))
 
 
+def _supervise(args: argparse.Namespace) -> int:
+    import logging
+
+    from .ledger.supervise import Supervisor
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    return Supervisor(_config_dir(args), idle=args.idle).run()
+
+
 def _mcp_serve(args: argparse.Namespace) -> int:
     # Loaded here: no other command needs the MCP library.
     from .interface.server import serve
@@ -1297,6 +1308,16 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "cancel":
             command.add_argument("--reason", help="a note for whoever serves the interface")
         command.set_defaults(run=run)
+
+    supervise = commands.add_parser(
+        "supervise",
+        help="keep and carry out the runs of an installation (front ends start it on demand)",
+    )
+    supervise.add_argument("--dir", help=directory)
+    supervise.add_argument(
+        "--idle", type=float, default=900.0, help="seconds with nothing to do before it ends"
+    )
+    supervise.set_defaults(run=_supervise)
 
     mcp = commands.add_parser("mcp", help="the task interface as an MCP server")
     actions = mcp.add_subparsers(dest="action", required=True)

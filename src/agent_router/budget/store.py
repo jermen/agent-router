@@ -369,7 +369,9 @@ USAGE_FILE = "usage.sqlite3"
 #:
 #: 3: a timestamp is digested as its instant in UTC (in 2, as it was spelled),
 #: and the file states whose it is (``APPLICATION``).
-FORMAT = 3
+#: 4: the file also holds the ledger of runs (``agent_router.ledger``), so that a
+#: dispatch's place in the budget and its record in the ledger are one transaction.
+FORMAT = 4
 
 #: What a usage store says it is, in SQLite's ``application_id``: "ARTU". A new
 #: file is given it with its format. A file that names another application is
@@ -391,6 +393,29 @@ _SCHEMA = (
     "CREATE TABLE series ("
     " name TEXT NOT NULL, labels TEXT NOT NULL, tenant TEXT NOT NULL, project TEXT NOT NULL,"
     " value TEXT NOT NULL, measures TEXT, PRIMARY KEY (name, labels))",
+    # The ledger of runs (``agent_router.ledger.store``): one row per run with
+    # everything a later supervisor needs, and what the router keeps beside it.
+    "CREATE TABLE runs ("
+    " run_id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, tenant TEXT NOT NULL,"
+    " principal TEXT NOT NULL, idempotency_key TEXT NOT NULL, state TEXT NOT NULL,"
+    " body TEXT NOT NULL, UNIQUE (tenant, principal, idempotency_key))",
+    "CREATE INDEX runs_by_state ON runs (state, seq)",
+    "CREATE TABLE run_notes ("
+    " run_id TEXT NOT NULL REFERENCES runs (run_id), name TEXT NOT NULL, body TEXT NOT NULL,"
+    " PRIMARY KEY (run_id, name))",
+    "CREATE TABLE children ("
+    " run_id TEXT NOT NULL REFERENCES runs (run_id), agent_run_id TEXT NOT NULL,"
+    " pid INTEGER NOT NULL, started TEXT NOT NULL, PRIMARY KEY (run_id, agent_run_id))",
+    "CREATE TABLE artifacts ("
+    " run_id TEXT NOT NULL REFERENCES runs (run_id), name TEXT NOT NULL, kind TEXT NOT NULL,"
+    " digest TEXT NOT NULL, size INTEGER NOT NULL, base_revision TEXT, head_revision TEXT,"
+    " PRIMARY KEY (run_id, name))",
+    "CREATE TABLE documents ("
+    " document TEXT NOT NULL, version TEXT NOT NULL, digest TEXT NOT NULL, body BLOB NOT NULL,"
+    " PRIMARY KEY (document, version))",
+    # Which opening of the ledger may write: the last one (``LedgerStore.open``).
+    "CREATE TABLE holder (one INTEGER PRIMARY KEY CHECK (one = 1), generation INTEGER NOT NULL)",
+    "INSERT INTO holder (one, generation) VALUES (1, 0)",
 )
 
 
@@ -414,6 +439,8 @@ class SqliteUsageStore:
 
     def __init__(self, path: Path) -> None:
         self._path = path
+        #: The transaction this thread is in, if any (``transaction``).
+        self._active = threading.local()
         # Before SQLite sees the file. It brings a database up to date as it
         # opens it (a write-ahead log is replayed and removed, a journal a
         # crash left is rolled back), which is a change to a file that is then
@@ -564,12 +591,40 @@ class SqliteUsageStore:
     def _writing(self) -> Iterator[sqlite3.Connection]:
         with self._open() as db:
             db.execute("BEGIN IMMEDIATE")
+            self._active.db = db
             try:
                 yield db
             except BaseException:
                 db.execute("ROLLBACK")
                 raise
+            finally:
+                self._active.db = None
             db.execute("COMMIT")
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction of the file, or the one this thread is already in.
+
+        For the ledger, which keeps its tables in this file: what it records
+        inside a step of an account (``Budgets.reserve`` and ``settle`` with
+        ``joined``) commits or rolls back with the step.
+        """
+        db: sqlite3.Connection | None = getattr(self._active, "db", None)
+        if db is not None:
+            yield db
+            return
+        with self._writing() as db:
+            yield db
+
+    @contextlib.contextmanager
+    def reading(self) -> Iterator[sqlite3.Connection]:
+        """A connection for reading, or the transaction this thread is in."""
+        db: sqlite3.Connection | None = getattr(self._active, "db", None)
+        if db is not None:
+            yield db
+            return
+        with self._open() as db:
+            yield db
 
     @staticmethod
     def _record(db: sqlite3.Connection, events: Sequence[UsageEvent]) -> None:

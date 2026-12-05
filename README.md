@@ -10,10 +10,18 @@ without changing anything. Ordinary prompts are not routed. The router never dep
 
 ## Status
 
-Contracts and architecture (TCD-62), configuration (TCD-63), budgets and usage
-(TCD-73), and the client side with the task interface (TCD-70). No run is carried
-out yet: the supervisor, the runtime adapters and routing follow, and until then
-the task interface answers `router_unavailable`.
+Contracts and architecture (TCD-62), configuration (TCD-63), the runtime adapters
+(TCD-64), tools and the gateway (TCD-66), context and risk (TCD-67), routing
+(TCD-68), the supervisor and the run's workspaces (TCD-69), the client side with
+the task interface (TCD-70), budgets and usage (TCD-73) and the evaluation (TCD-74).
+
+A run is carried out to a patch on a local `autoroute/<run>` branch, which the gate
+judges. Reviews (TCD-71) and checks (TCD-72) produce no evidence yet. A project that
+requires them, or a risk that needs a review, therefore ends `blocked` with the patch
+there and the missing evidence named. Nothing is pushed. The context is the request's
+own words: a request that names a Jira issue is refused for now (ADR 0017). Models are
+run by subscription: a model paid by use is refused until a client can be held to a
+dispatch's token limits.
 
 ## Documentation
 
@@ -36,6 +44,12 @@ src/agent_router/budget/      a run's account, the usage store
 src/agent_router/telemetry/   metrics and reports from the usage log
 src/agent_router/interface/   submit, status, result, cancel: the socket and the MCP front end
 src/agent_router/client/      the activation hook, the client entries, the autoroute-client bundle
+src/agent_router/intake/      context, redaction, classification, risk
+src/agent_router/routing/     routes, plans, the schedule
+src/agent_router/runtime/     Claude Code and Codex for one dispatch, the process supervisor, bubblewrap
+src/agent_router/tools/       tool rules, endpoints, the broker, GridCTL
+src/agent_router/ledger/      the supervisor, the run executor, workspaces, artifacts, the SQLite ledger
+src/agent_router/evaluation/  the corpus, asking a model, reports, qualification
 examples/                     a configuration directory and a project to start from
 schemas/v1/                   generated JSON Schemas (committed)
 fixtures/v1/valid|invalid/    example documents per contract
@@ -61,6 +75,24 @@ of a file is refused. The router makes its state directory (`state_dir` in the
 bindings) and nothing above it. `examples/project/.agent-router/` is what a
 repository commits to opt in, and `examples/project/.ai-rulez/` what it adds for
 the `autoroute` command in Claude Code and Codex ([docs/clients.md](docs/clients.md)).
+
+## Running a task
+
+```sh
+agent-router task submit --cwd ~/src/example -- 'autoroute fix the typo in docs/README.md'
+agent-router task status <run>
+agent-router task result <run>
+```
+
+The first request starts the installation's supervisor (`agent-router supervise`),
+which ends after 15 minutes with nothing to do. Its log is `supervisor.log` beside
+its socket. Claude Code children run inside bubblewrap (`/usr/bin/bwrap`), and
+where it cannot make a box they are not run. The person's checkout is never
+touched and no program the repository configures runs: git works for a run in a
+repository of its own in the state directory. At the end the work is handed over as
+a new branch `autoroute/<run>`, against the commit that was checked out at the
+submission, also when the run is blocked after some of it was done
+([ADR 0017](docs/adr/0017-supervisor-workspaces-and-the-run-boundary.md)).
 
 ## Development
 

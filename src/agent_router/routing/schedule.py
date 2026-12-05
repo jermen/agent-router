@@ -25,8 +25,12 @@ What it holds to:
   assessed again. A lowered budget binds from the next dispatch on.
 * **Order and bounds.** A node starts when every node it depends on has
   succeeded, at most ``max_parallel`` at once, within each model's registry
-  concurrency, and one writer at a time (a writer's worktree is one, and
-  integrating two is TCD-69's). Independent read-only nodes run side by side.
+  concurrency. Writers run side by side only when no path can be in the
+  write scopes of two of them (``disjoint``), each in a worktree of its own;
+  their work is put together after them, and work that clashes all the same
+  is the integrator's to report (TCD-69). Independent read-only nodes run side
+  by side. An attempt starts from the revision the run has reached when it is
+  decided (``head``): a reviewer after writers is shown their work.
   A node whose model is busy with the run's own work waits for an end, also
   when a dearer model is free: the run's own occupancy never makes it pay
   more. The bounds are the stricter of the plan's and the policy's of the
@@ -190,6 +194,35 @@ class Finished:
     unresolved: tuple[Attempt, ...] = ()
 
 
+_GLOB = frozenset("*?[")
+
+
+def _fixed(pattern: str) -> tuple[str, ...]:
+    """The directories a pattern stays below: its parts before the first that can match more."""
+    parts = pattern.split("/")
+    for index, part in enumerate(parts):
+        if _GLOB & set(part):
+            return tuple(parts[:index])
+    return tuple(parts)
+
+
+def disjoint(one: Sequence[str], other: Sequence[str]) -> bool:
+    """Whether no path can be in both write scopes.
+
+    Judged by what each pattern stays below: two patterns can meet only when
+    the fixed part of one leads into the other's. ``docs/**`` and ``src/*.py``
+    cannot; ``docs/**`` and ``docs/a.md`` can, and so can a pattern that
+    starts with a wildcard and any other.
+    """
+    for left in one:
+        for right in other:
+            a, b = _fixed(left), _fixed(right)
+            shorter = min(len(a), len(b))
+            if a[:shorter] == b[:shorter]:
+                return False
+    return True
+
+
 def attempt_id(run_id: str, node: str, number: int) -> str:
     """The one ID of a node's attempt: the same after a restart, never another's."""
     digest_ = hashlib.sha256(f"{run_id}\x00{node}\x00{number}".encode()).hexdigest()
@@ -209,8 +242,13 @@ class Schedule:
         *,
         use_mode: UseMode,
         tokens: Tokens,
+        head: Callable[[], str] | None = None,
     ) -> None:
         """A schedule of a plan as ``make_plan`` gave it, for the run it was made for.
+
+        ``head`` gives the revision the run has reached, which a new attempt
+        starts from: the run branch's head, which moves as writers' work is
+        put on it. Without it every attempt starts from the pinned base.
 
         Raises ``ValueError`` when the pin, identity, request and context are
         not of one run, or the plan or its assessment are of another.
@@ -261,6 +299,7 @@ class Schedule:
         self.eligible = frozenset(context.eligibility.eligible_models)
         self.consent = request.budget is not None and request.budget.max_cost_usd > 0
         self.base_revision = identity.workspace.base_revision
+        self._head = head or (lambda: self.base_revision)
         self.use_mode = use_mode
         self.tokens = tokens
         #: The terms the last decision was made on.
@@ -357,7 +396,7 @@ class Schedule:
             if len(self.running) + len(chosen) >= self._parallel(terms):
                 break
             node = self.nodes[node_id]
-            if node.role in WRITING_ROLES and self._writing(chosen):
+            if node.role in WRITING_ROLES and self._writing(node, chosen):
                 continue
             decided = self._decide(terms, node, chosen)
             if decided is None:
@@ -379,9 +418,12 @@ class Schedule:
             and all(self.nodes[dep].state == "succeeded" for dep in node.plan.depends_on)
         ]
 
-    def _writing(self, chosen: list[Attempt]) -> bool:
+    def _writing(self, node: _Node, chosen: list[Attempt]) -> bool:
+        """Whether a writer running or chosen may write a path this one may."""
         return any(
-            attempt.run.role in WRITING_ROLES for attempt in (*self.running.values(), *chosen)
+            attempt.run.role in WRITING_ROLES
+            and not disjoint(node.plan.write_scope, self.nodes[attempt.node].plan.write_scope)
+            for attempt in (*self.running.values(), *chosen)
         )
 
     def _writers_of(self, node: _Node) -> frozenset[str]:
@@ -551,7 +593,7 @@ class Schedule:
             mcp_profile=cast(McpProfile, PROFILE_FOR_ROLE[role]),
             workspace=AgentWorkspace(
                 kind="worktree" if role in WRITING_ROLES else "snapshot",
-                base_revision=self.base_revision,
+                base_revision=self._head(),
                 writable=role in WRITING_ROLES,
             ),
             lineage=Lineage(
@@ -899,6 +941,7 @@ def drive(
     clock: Callable[[], datetime],
     cancelled: Callable[[], bool] = lambda: False,
     reassess: Callable[[AgentRun], RiskLevel | None] | None = None,
+    refuse: Callable[[Attempt], Blocker | None] | None = None,
 ) -> Finished:
     """Carry a schedule out: refresh, decide, hold the budget, launch, take the ends.
 
@@ -920,7 +963,10 @@ def drive(
     attempt launched blocks the run, and the others of its batch are taken. A
     runner that cannot give ends, or gives none, leaves what runs unresolved:
     its holds stay. ``reassess`` gives the risk of the work of an attempt once
-    it has ended, if it was assessed again: it is kept at once.
+    it has ended, if it was assessed again: it is kept at once. ``refuse``
+    says why a held attempt may not be launched (a client that cannot be held
+    to what the budget holds): its hold goes back unlaunched and the run blocks
+    with that reason.
     """
     run_id = schedule.identity.run_id
     kept: dict[str, tuple[Decimal, str]] = {}
@@ -1020,6 +1066,12 @@ def drive(
                 )
                 _abandon(schedule, batch[index:], "the terms changed before it was launched")
                 break
+            refused = None if refuse is None else refuse(attempt)
+            if refused is not None:
+                _release(budgets, attempt, clock, refused)
+                schedule.block(refused)
+                _abandon(schedule, batch[index:], "it was refused before it was launched")
+                break
             # Its own reserve became its hold.
             kept.pop(attempt.node, None)
             budgets.launch(run_id, attempt.run.agent_run_id, clock())
@@ -1107,16 +1159,24 @@ def _keep(
         )
 
 
-def _release(budgets: Budgets, attempt: Attempt, clock: Callable[[], datetime]) -> None:
-    """Give back the hold of an attempt that was never launched: it ended cancelled, untouched."""
+def _release(
+    budgets: Budgets,
+    attempt: Attempt,
+    clock: Callable[[], datetime],
+    refused: Blocker | None = None,
+) -> None:
+    """Give back the hold of an attempt that was never launched: cancelled or refused, untouched."""
     at = clock()
     ended = AgentRun.model_validate(
         {
             **attempt.run.model_dump(),
+            # Cancelled either way: never launched, so its hold goes back (``Budgets.settle``).
             "state": "cancelled",
             "error": NormalizedError(
                 code="cancelled", message="cancelled before it was launched", retryable=False
-            ),
+            )
+            if refused is None
+            else NormalizedError(code="policy_denied", message=refused.message, retryable=False),
             "finished_at": at,
         }
     )

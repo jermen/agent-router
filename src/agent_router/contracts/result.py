@@ -58,6 +58,7 @@ BlockerCode = Literal[
     "uncertain_external_action",
     "context_unavailable",
     "router_error",
+    "no_change",
 ]
 
 #: The only effects a run has outside the router.

@@ -223,6 +223,7 @@ class Budgets:
         risk: RiskLevel | None = None,
         task_class: str | None = None,
         owed: int = 0,
+        joined: Callable[[], None] | None = None,
     ) -> Reservation:
         """Give a dispatch its place in the budget before it happens.
 
@@ -239,6 +240,11 @@ class Budgets:
 
         ``owed`` places are left for other required steps (``rules.reserve``).
 
+        ``joined`` is done in the step's own transaction when the dispatch is
+        given a new place, and only then: the ledger records the dispatch
+        there, so neither is kept without the other. What it raises undoes the
+        step.
+
         A dispatch id has one place, under the terms it was first asked with.
         Asking again with the same terms returns that place and says so
         (``Reservation.outcome``); other terms raise ``BudgetError``.
@@ -249,7 +255,7 @@ class Budgets:
 
         def rule(account: Account, _: datetime) -> tuple[Account, object | None]:
             seen.append(account.hold(agent_run.agent_run_id) is not None)
-            return rules.reserve(
+            after, made = rules.reserve(
                 account,
                 agent_run,
                 terms,
@@ -263,6 +269,9 @@ class Budgets:
                 kind_of_work=task_class,
                 owed=owed,
             )
+            if joined is not None and not seen[-1] and not isinstance(made, DispatchRefused):
+                joined()
+            return after, made
 
         account = self._step(run_id, now, rule, terms.policy).account
         hold = account.hold(agent_run.agent_run_id)
@@ -289,21 +298,25 @@ class Budgets:
         *,
         quota: QuotaObservation | None = None,
         runtime_version: str | None = None,
+        joined: Callable[[], None] | None = None,
     ) -> Account:
         """Record how a dispatch ended and what is known about what it cost.
 
         The record must be of the dispatch the place was given to. What the
         log says about the dispatch is what was fixed at its reservation.
+        ``joined`` is done in the same transaction once the end is taken (the
+        ledger's record of the end); what it raises undoes the step.
         """
         if agent_run.run_id != run_id:
             raise BudgetError("the dispatch is of another run")
-        return self._step(
-            run_id,
-            now,
-            lambda account, _: rules.settle(
-                account, agent_run, quota=quota, runtime_version=runtime_version
-            ),
-        ).account
+
+        def rule(account: Account, _: datetime) -> tuple[Account, object | None]:
+            settled = rules.settle(account, agent_run, quota=quota, runtime_version=runtime_version)
+            if joined is not None:
+                joined()
+            return settled
+
+        return self._step(run_id, now, rule).account
 
     def reconcile(self, run_id: str, agent_run_id: str, charged: Cost, now: datetime) -> Account:
         """Record a charge that became known after its dispatch, or its run, ended.

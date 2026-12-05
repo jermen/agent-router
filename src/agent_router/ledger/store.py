@@ -1,0 +1,566 @@
+"""The ledger of runs, kept in the router's SQLite file.
+
+The rules are the reference ledger's (``contracts.lifecycle.ReferenceLedger``),
+not a second copy of them: every operation loads the runs it is about from the
+file, inside one ``BEGIN IMMEDIATE`` transaction, lets the reference ledger do
+the operation on them, and writes back what changed. A refusal raises before
+anything is written, and the transaction is rolled back, so it writes nothing.
+The scenarios of the contracts (``fixtures/v1/scenarios``) run against this
+store as well, the ones that close and reopen it included.
+
+The file is the usage store's (``budget.store``, format 4). A dispatch is
+recorded in the ledger in the transaction that gives it its place in the
+budget, and its end in the one that settles it (``Recorded``): after a crash
+there is never a hold without its dispatch, or a dispatch without its hold.
+
+Beside each run the store keeps what the supervisor needs and the contracts do
+not carry: notes (the pin a run was accepted under, its workspace), the
+process of each dispatch that was started (so a supervisor that took over can
+end what its predecessor left), the artifacts by digest, and the documents of
+the configuration versions runs were pinned to.
+
+Only the last opening may write. ``open`` takes the store over: the ledger an
+earlier opening returned is refused from then on, as the reference store cuts
+off the ledger of a process that is gone. Between processes the supervisor's
+lock decides who opens (ADR 0001); within one, this does.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from ..budget.account import Account
+from ..budget.service import Budgets, Reservation
+from ..budget.store import SqliteUsageStore
+from ..contracts.api import (
+    TERMINAL_STATES,
+    CancelResponse,
+    ErrorCode,
+    ProgressEvent,
+    RunState,
+    RunStatus,
+    SubmitResponse,
+)
+from ..contracts.identity import ConfigVersions, RunIdentity
+from ..contracts.lifecycle import (
+    ActionState,
+    Authority,
+    Caller,
+    LedgerError,
+    Probe,
+    ProbeResult,
+    ReferenceLedger,
+    Resolver,
+    _Run,
+    _State,
+)
+from ..contracts.result import ActionKey, GateDecision, TaskResult
+from ..contracts.run import AgentRun
+from ..contracts.task import TaskRequest
+
+#: The versions new runs are recorded with: fixed, or asked at each submission.
+Versions = ConfigVersions | Callable[[], ConfigVersions]
+
+
+def _encode(run: _Run) -> str:
+    """One run as the text of its row. Every field the reference ledger keeps, in order."""
+    return json.dumps(
+        {
+            "identity": run.identity.model_dump(mode="json"),
+            "request": run.request.model_dump(mode="json"),
+            "state": run.state.value,
+            "updated_at": run.updated_at.isoformat(),
+            "cancel_requested": run.cancel_requested,
+            "result": None if run.result is None else run.result.model_dump(mode="json"),
+            "result_expires_at": (
+                None if run.result_expires_at is None else run.result_expires_at.isoformat()
+            ),
+            "progress": [event.model_dump(mode="json") for event in run.progress],
+            "actions": [[key, revision, state] for (key, revision), state in run.actions.items()],
+            "agent_runs": [
+                agent_run.model_dump(mode="json") for agent_run in run.agent_runs.values()
+            ],
+            "gate": None if run.gate is None else run.gate.model_dump(mode="json"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+
+
+def _decode(body: str) -> _Run:
+    data: dict[str, Any] = json.loads(body)
+    expires = data["result_expires_at"]
+    return _Run(
+        identity=RunIdentity.parse(data["identity"]),
+        request=TaskRequest.parse(data["request"]),
+        state=RunState(data["state"]),
+        updated_at=datetime.fromisoformat(data["updated_at"]),
+        cancel_requested=data["cancel_requested"],
+        result=None if data["result"] is None else TaskResult.parse(data["result"]),
+        result_expires_at=None if expires is None else datetime.fromisoformat(expires),
+        progress=[ProgressEvent.parse(event) for event in data["progress"]],
+        actions={(key, revision): state for key, revision, state in data["actions"]},
+        agent_runs={
+            agent_run["agent_run_id"]: AgentRun.parse(agent_run) for agent_run in data["agent_runs"]
+        },
+        gate=None if data["gate"] is None else GateDecision.parse(data["gate"]),
+    )
+
+
+@dataclass(frozen=True)
+class Child:
+    """The process of a dispatch that was started: what a supervisor that took over ends."""
+
+    run_id: str
+    agent_run_id: str
+    pid: int
+    #: When the process started, as the system counts (``/proc/<pid>/stat``, field 22):
+    #: a number that was reused for another process does not have it.
+    started: str
+
+
+@dataclass(frozen=True)
+class Artifact:
+    """Something a run produced, by digest, bound to the run and the revisions it is about."""
+
+    run_id: str
+    name: str
+    kind: str
+    digest: str
+    size: int
+    base_revision: str | None = None
+    head_revision: str | None = None
+
+
+class SqliteStore:
+    """``LedgerStore`` over the router's SQLite file."""
+
+    def __init__(
+        self,
+        file: SqliteUsageStore,
+        authority: Authority,
+        versions: Versions,
+        resolve: Resolver,
+        retention: timedelta = timedelta(days=7),
+    ) -> None:
+        self._file = file
+        self._world = (authority, versions, resolve, retention)
+
+    @property
+    def file(self) -> SqliteUsageStore:
+        return self._file
+
+    def open(self) -> SqliteLedger:
+        """Take the store over. A ledger an earlier ``open`` returned may not write any more."""
+        with self._file.transaction() as db:
+            db.execute("UPDATE holder SET generation = generation + 1 WHERE one = 1")
+            (generation,) = db.execute("SELECT generation FROM holder WHERE one = 1").fetchone()
+        return SqliteLedger(self._file, *self._world, generation=generation)
+
+
+class SqliteLedger:
+    """``Ledger`` over the router's SQLite file: the reference rules on rows of the file."""
+
+    def __init__(
+        self,
+        file: SqliteUsageStore,
+        authority: Authority,
+        versions: Versions,
+        resolve: Resolver,
+        retention: timedelta,
+        *,
+        generation: int,
+    ) -> None:
+        self._file = file
+        self._authority = authority
+        self._versions = versions
+        self._resolve = resolve
+        self._retention = retention
+        self._generation = generation
+
+    # --- the transaction and the rows -------------------------------------------------------
+
+    @contextmanager
+    def _writing(self) -> Iterator[sqlite3.Connection]:
+        with self._file.transaction() as db:
+            row = db.execute("SELECT generation FROM holder WHERE one = 1").fetchone()
+            if row is None or row[0] != self._generation:
+                raise LedgerError(
+                    ErrorCode.INTERNAL, "another opening of the store has taken it over"
+                )
+            yield db
+
+    @staticmethod
+    def _load(db: sqlite3.Connection, query: str, values: tuple[object, ...]) -> dict[str, str]:
+        return {run_id: body for run_id, body in db.execute(query, values)}
+
+    def _versions_now(self) -> ConfigVersions:
+        versions = self._versions
+        return versions if isinstance(versions, ConfigVersions) else versions()
+
+    def _apply[T](
+        self,
+        db: sqlite3.Connection,
+        loaded: Mapping[str, str],
+        operation: Callable[[ReferenceLedger], T],
+        *,
+        keys: Mapping[tuple[str, str, str], str] | None = None,
+        versions: ConfigVersions | None = None,
+        authority: Authority | None = None,
+    ) -> T:
+        """Do one operation of the reference ledger on the given rows and write back the changes."""
+        state = _State(
+            runs={run_id: _decode(body) for run_id, body in loaded.items()},
+            keys=dict(keys or {}),
+        )
+        reference = ReferenceLedger(
+            self._authority if authority is None else authority,
+            versions if versions is not None else self._versions_now(),
+            self._resolve,
+            retention=self._retention,
+            state=state,
+        )
+        answer = operation(reference)
+        for run_id, run in state.runs.items():
+            body = _encode(run)
+            if run_id not in loaded:
+                principal = run.identity.principal
+                (seq,) = db.execute("SELECT coalesce(max(seq), 0) + 1 FROM runs").fetchone()
+                db.execute(
+                    "INSERT INTO runs"
+                    " (run_id, seq, tenant, principal, idempotency_key, state, body)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        seq,
+                        principal.tenant,
+                        principal.id,
+                        run.identity.idempotency_key,
+                        run.state.value,
+                        body,
+                    ),
+                )
+            elif body != loaded[run_id]:
+                db.execute(
+                    "UPDATE runs SET state = ?, body = ? WHERE run_id = ?",
+                    (run.state.value, body, run_id),
+                )
+        return answer
+
+    def _one[T](self, run_id: str, operation: Callable[[ReferenceLedger], T]) -> T:
+        """An operation on one run, which must be in the store."""
+        with self._writing() as db:
+            loaded = self._load(db, "SELECT run_id, body FROM runs WHERE run_id = ?", (run_id,))
+            if not loaded:
+                raise LedgerError(ErrorCode.NOT_FOUND, "no such run")
+            return self._apply(db, loaded, operation)
+
+    def _asked[T](
+        self, caller: Caller, run_id: str, operation: Callable[[ReferenceLedger], T]
+    ) -> T:
+        """An operation of the task interface: a missing run is the caller's ``not_found``."""
+        with self._writing() as db:
+            loaded = self._load(db, "SELECT run_id, body FROM runs WHERE run_id = ?", (run_id,))
+            return self._apply(db, loaded, operation)
+
+    # --- the task interface ----------------------------------------------------------------------
+
+    def submit(
+        self,
+        caller: Caller,
+        request: TaskRequest,
+        now: datetime,
+        *,
+        versions: ConfigVersions | None = None,
+        authority: Authority | None = None,
+    ) -> SubmitResponse:
+        """Accept a request, or answer with the run its key already has.
+
+        ``versions`` and ``authority`` are those of the configuration the
+        request was authorized under (``RunConfiguration.versions`` and
+        ``authority``), when the caller pinned it itself: a supervisor serves
+        every project of its principal. Otherwise the store's.
+        """
+        principal = caller.principal
+        key = (principal.tenant, principal.id, request.idempotency_key)
+        with self._writing() as db:
+            loaded = self._load(
+                db,
+                "SELECT run_id, body FROM runs"
+                " WHERE tenant = ? AND principal = ? AND idempotency_key = ?",
+                key,
+            )
+            keys = dict.fromkeys([key], next(iter(loaded))) if loaded else {}
+            return self._apply(
+                db,
+                loaded,
+                lambda ledger: ledger.submit(caller, request, now),
+                keys=keys,
+                versions=versions,
+                authority=authority,
+            )
+
+    def status(self, caller: Caller, run_id: str, now: datetime) -> RunStatus:
+        return self._asked(caller, run_id, lambda ledger: ledger.status(caller, run_id, now))
+
+    def result(self, caller: Caller, run_id: str, now: datetime) -> TaskResult:
+        return self._asked(caller, run_id, lambda ledger: ledger.result(caller, run_id, now))
+
+    def cancel(self, caller: Caller, run_id: str, now: datetime) -> CancelResponse:
+        return self._asked(caller, run_id, lambda ledger: ledger.cancel(caller, run_id, now))
+
+    # --- router-internal transitions ---------------------------------------------------------
+
+    def queued(self) -> tuple[str, ...]:
+        with self._writing() as db:
+            found = db.execute(
+                "SELECT run_id FROM runs WHERE state = ? ORDER BY seq", (RunState.ACCEPTED.value,)
+            )
+            return tuple(run_id for (run_id,) in found)
+
+    def under_way(self) -> tuple[str, ...]:
+        """Every run started and not ended, in the order they were submitted."""
+        states = (RunState.ACCEPTED.value, *sorted(state.value for state in TERMINAL_STATES))
+        marks = ", ".join("?" for _ in states)
+        with self._file.reading() as db:
+            found = db.execute(
+                f"SELECT run_id FROM runs WHERE state NOT IN ({marks}) ORDER BY seq",  # noqa: S608
+                tuple(states),
+            )
+            return tuple(run_id for (run_id,) in found)
+
+    def recover_run(self, run_id: str, now: datetime, probe: Probe) -> None:
+        """Recover one run as a restart would: its open dispatches uncertain, the run ended."""
+        self._one(run_id, lambda ledger: ledger.recover(now, probe))
+
+    def ended(self) -> tuple[str, ...]:
+        """Every run that has ended, in the order they were submitted."""
+        states = sorted(state.value for state in TERMINAL_STATES)
+        marks = ", ".join("?" for _ in states)
+        with self._file.reading() as db:
+            found = db.execute(
+                f"SELECT run_id FROM runs WHERE state IN ({marks}) ORDER BY seq",  # noqa: S608
+                tuple(states),
+            )
+            return tuple(run_id for (run_id,) in found)
+
+    def request(self, run_id: str) -> TaskRequest:
+        return self.run(run_id).request
+
+    def identity(self, run_id: str) -> RunIdentity:
+        return self.run(run_id).identity
+
+    def run(self, run_id: str) -> _Run:
+        """Everything the ledger holds of one run, as it is now."""
+        with self._file.reading() as db:
+            row = db.execute("SELECT body FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise LedgerError(ErrorCode.NOT_FOUND, "no such run")
+        return _decode(row[0])
+
+    def start(self, run_id: str, now: datetime) -> RunState:
+        return self._one(run_id, lambda ledger: ledger.start(run_id, now))
+
+    def authorize_dispatch(self, run_id: str, agent_run: AgentRun) -> None:
+        self._one(run_id, lambda ledger: ledger.authorize_dispatch(run_id, agent_run))
+
+    def record_agent_run(self, run_id: str, agent_run: AgentRun) -> None:
+        self._one(run_id, lambda ledger: ledger.record_agent_run(run_id, agent_run))
+
+    def record_gate(self, run_id: str, decision: GateDecision) -> None:
+        self._one(run_id, lambda ledger: ledger.record_gate(run_id, decision))
+
+    def finish(self, run_id: str, result: TaskResult, now: datetime) -> RunState:
+        return self._one(run_id, lambda ledger: ledger.finish(run_id, result, now))
+
+    def begin_action(self, run_id: str, key: ActionKey, revision: str | None = None) -> ActionState:
+        return self._one(run_id, lambda ledger: ledger.begin_action(run_id, key, revision))
+
+    def resolve_action(
+        self, run_id: str, key: ActionKey, outcome: ProbeResult, revision: str | None = None
+    ) -> ActionState:
+        return self._one(
+            run_id, lambda ledger: ledger.resolve_action(run_id, key, outcome, revision)
+        )
+
+    def progress(self, run_id: str, now: datetime, phase: str, message: str) -> None:
+        """Tell the run's watchers what it is doing. Nothing is decided by it."""
+
+        def told(ledger: ReferenceLedger) -> None:
+            run = ledger._state.runs[run_id]
+            if run.state in TERMINAL_STATES:
+                return
+            ledger._progress(run, now, phase, message)
+
+        self._one(run_id, told)
+
+    def recover(self, now: datetime, probe: Probe) -> None:
+        """Reconcile after a restart: the reference rules on every run that was under way."""
+        settled = (RunState.ACCEPTED.value, *sorted(state.value for state in TERMINAL_STATES))
+        marks = ", ".join("?" for _ in settled)
+        with self._writing() as db:
+            loaded = self._load(
+                db, f"SELECT run_id, body FROM runs WHERE state NOT IN ({marks})", settled
+            )
+            self._apply(db, loaded, lambda ledger: ledger.recover(now, probe))
+
+    # --- what the supervisor keeps beside a run --------------------------------------------------
+
+    def note(self, run_id: str, name: str, body: str) -> None:
+        """Keep a note with a run (its pin, its workspace). A note is written once."""
+        with self._writing() as db:
+            found = db.execute(
+                "SELECT body FROM run_notes WHERE run_id = ? AND name = ?", (run_id, name)
+            ).fetchone()
+            if found is not None:
+                if found[0] != body:
+                    raise LedgerError(ErrorCode.INTERNAL, f"the run's note '{name}' was written")
+                return
+            db.execute(
+                "INSERT INTO run_notes (run_id, name, body) VALUES (?, ?, ?)", (run_id, name, body)
+            )
+
+    def read_note(self, run_id: str, name: str) -> str | None:
+        with self._file.reading() as db:
+            found = db.execute(
+                "SELECT body FROM run_notes WHERE run_id = ? AND name = ?", (run_id, name)
+            ).fetchone()
+        return None if found is None else str(found[0])
+
+    def started(self, child: Child) -> None:
+        """Keep the process of a dispatch before anything else is waited for."""
+        with self._writing() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO children (run_id, agent_run_id, pid, started)"
+                " VALUES (?, ?, ?, ?)",
+                (child.run_id, child.agent_run_id, child.pid, child.started),
+            )
+
+    def gone(self, run_id: str, agent_run_id: str) -> None:
+        """The process of a dispatch has ended and everything it started with it."""
+        with self._writing() as db:
+            db.execute(
+                "DELETE FROM children WHERE run_id = ? AND agent_run_id = ?",
+                (run_id, agent_run_id),
+            )
+
+    def children(self) -> list[Child]:
+        """Every process the store says may still be running, oldest first."""
+        with self._file.reading() as db:
+            return [
+                Child(*row)
+                for row in db.execute(
+                    "SELECT run_id, agent_run_id, pid, started FROM children ORDER BY rowid"
+                )
+            ]
+
+    def keep_artifact(self, artifact: Artifact) -> None:
+        """Bind an artifact to its run and revisions. A name is bound once, to one digest."""
+        with self._writing() as db:
+            found = db.execute(
+                "SELECT digest FROM artifacts WHERE run_id = ? AND name = ?",
+                (artifact.run_id, artifact.name),
+            ).fetchone()
+            if found is not None:
+                if found[0] != artifact.digest:
+                    raise LedgerError(
+                        ErrorCode.INTERNAL, f"the run's artifact '{artifact.name}' is another"
+                    )
+                return
+            db.execute(
+                "INSERT INTO artifacts"
+                " (run_id, name, kind, digest, size, base_revision, head_revision)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    artifact.run_id,
+                    artifact.name,
+                    artifact.kind,
+                    artifact.digest,
+                    artifact.size,
+                    artifact.base_revision,
+                    artifact.head_revision,
+                ),
+            )
+
+    def artifacts(self, run_id: str) -> list[Artifact]:
+        with self._file.reading() as db:
+            return [
+                Artifact(*row)
+                for row in db.execute(
+                    "SELECT run_id, name, kind, digest, size, base_revision, head_revision"
+                    " FROM artifacts WHERE run_id = ? ORDER BY rowid",
+                    (run_id,),
+                )
+            ]
+
+    def keep_document(self, document: str, version: str, digest: str, body: bytes) -> None:
+        """Keep the content of a configuration version runs are pinned to, across restarts."""
+        with self._writing() as db:
+            found = db.execute(
+                "SELECT digest FROM documents WHERE document = ? AND version = ?",
+                (document, version),
+            ).fetchone()
+            if found is not None:
+                if found[0] != digest:
+                    raise LedgerError(
+                        ErrorCode.INTERNAL,
+                        f"version '{version}' of {document} was kept with other content",
+                    )
+                return
+            db.execute(
+                "INSERT INTO documents (document, version, digest, body) VALUES (?, ?, ?, ?)",
+                (document, version, digest, body),
+            )
+
+    def document(self, document: str, version: str) -> tuple[str, bytes] | None:
+        with self._file.reading() as db:
+            found = db.execute(
+                "SELECT digest, body FROM documents WHERE document = ? AND version = ?",
+                (document, version),
+            ).fetchone()
+        return None if found is None else (str(found[0]), bytes(found[1]))
+
+
+class Recorded(Budgets):
+    """The budget of runs the ledger records: a dispatch's place and its record are one step.
+
+    ``reserve`` authorizes the dispatch in the ledger in the transaction that
+    gives it its new place, and ``settle`` records its end in the one that
+    settles it. What the ledger refuses undoes the step of the budget.
+    """
+
+    def __init__(self, file: SqliteUsageStore, ledger: SqliteLedger) -> None:
+        super().__init__(file)
+        self._ledger = ledger
+
+    def reserve(self, run_id: str, agent_run: AgentRun, *args: Any, **kwargs: Any) -> Reservation:
+        return super().reserve(
+            run_id,
+            agent_run,
+            *args,
+            joined=lambda: self._ledger.authorize_dispatch(run_id, agent_run),
+            **kwargs,
+        )
+
+    def settle(self, run_id: str, agent_run: AgentRun, now: datetime, **kwargs: Any) -> Account:
+        return super().settle(
+            run_id,
+            agent_run,
+            now,
+            joined=lambda: self._ledger.record_agent_run(run_id, agent_run),
+            **kwargs,
+        )
+
+    def settle_recorded(self, run_id: str, agent_run: AgentRun, now: datetime) -> Account:
+        """Settle a dispatch with the end the ledger recorded for it already (its recovery)."""
+        recorded = self._ledger.run(run_id).agent_runs.get(agent_run.agent_run_id)
+        if recorded is None or recorded.state in ("queued", "running"):
+            return self.settle(run_id, agent_run, now)
+        return super().settle(run_id, recorded, now)

@@ -117,7 +117,13 @@ def main() -> int:
         if rule.get("signal"):
             os.kill(os.getpid(), getattr(signal, rule["signal"]))
         return int(rule.get("exit", 0))
-    for line in rule.get("out", ()):
+    out = rule.get("out", ())
+    for choice in rule.get("out_if", ()):
+        # What it says when its task says something: one reader of several.
+        if choice["seen"] in (seen["input"] or ""):
+            out = choice["out"]
+            break
+    for line in out:
         if isinstance(line, dict) and "pause" in line:
             time.sleep(line["pause"])
             continue
@@ -144,6 +150,13 @@ def main() -> int:
         subprocess.Popen(command, start_new_session=True)
     for path, text in rule.get("writes", {}).items():
         Path(path).write_text(text, encoding="utf-8")
+    for choice in rule.get("writes_if", ()):
+        # What it writes when its task says something: one writer of several.
+        if choice["seen"] in (seen["input"] or ""):
+            for path, text in choice.get("writes", {}).items():
+                Path(path).write_text(text, encoding="utf-8")
+            if "exit" in choice:
+                return int(choice["exit"])
     if rule.get("stays"):
         time.sleep(rule["stays"])
     if rule.get("signal"):

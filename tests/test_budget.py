@@ -79,7 +79,8 @@ OWNER = FALLBACK.identity.principal
 #: The limits every synthetic dispatch runs under, and what a metered one can cost then.
 LIMITS = {"input_tokens": 20000, "output_tokens": 4000}
 HELD = Decimal("0.022")
-#: The digests an account keeps of the bench's run with one paid dispatch, under ``FORMAT`` 3:
+#: The digests an account keeps of the bench's run with one paid dispatch, since ``FORMAT`` 3
+#: (format 4 added the ledger's tables and changed no digest):
 #: of the identity, of what was authorized, of the settled record and of the result.
 GOLDEN = (
     "sha256:8eb65d51c690befb02e8f8c8f40a32e1868d44ac0c7205569a834974f808f479",
@@ -1963,7 +1964,8 @@ def test_a_store_of_the_release_before_is_refused_with_its_money(tmp_path: Path)
     os.chmod(path, 0o600)
     content = hashlib.sha256(path.read_bytes()).hexdigest()
 
-    with pytest.raises(UsageStoreError, match="format 2 and this release reads format 3") as no:
+    refused = f"format 2 and this release reads format {FORMAT}"
+    with pytest.raises(UsageStoreError, match=refused) as no:
         SqliteUsageStore(path)
     assert "the release that wrote it" in str(no.value)
     assert hashlib.sha256(path.read_bytes()).hexdigest() == content
@@ -2065,7 +2067,7 @@ def test_a_refused_database_keeps_its_write_ahead_log(tmp_path: Path) -> None:
     # itself is a database with nothing in it, which read alone is a new one.
     legacy = logged("legacy", nothing, *create, "PRAGMA user_version = 2")
     assert states(legacy)[:2] == [State(0, 2, True), State(0, 0, False)]
-    _refused_as_found(legacy, "format 2 and this release reads format 3")
+    _refused_as_found(legacy, f"format 2 and this release reads format {FORMAT}")
     log = Path(f"{legacy}-wal").read_bytes()
     # It is the database it was: the release that wrote it finds its money.
     db = sqlite3.connect(legacy)
@@ -2091,7 +2093,7 @@ def test_a_refused_database_keeps_its_write_ahead_log(tmp_path: Path) -> None:
     assert sqlite3.connect(other).execute("SELECT text FROM notes").fetchall() == [("kept",)]
 
     # This release's store, which a later release has since made its own: the
-    # file still says format 3 and the log says 4.
+    # file still says this release's format and the log says the next one.
     upgraded = logged("upgraded", ours, f"PRAGMA user_version = {FORMAT + 1}")
     assert states(upgraded)[:2] == [
         State(APPLICATION, FORMAT + 1, True),
@@ -2180,7 +2182,7 @@ def test_a_refused_database_keeps_its_rollback_journal(tmp_path: Path) -> None:
         bench.settle(run)
 
     # The store of the release before, relabelled as this release's by a
-    # transaction that did not finish: read alone, the file is format 3.
+    # transaction that did not finish: read alone, the file is this release's format.
     relabelled = crashed(
         "relabelled",
         _format_2,
@@ -2188,7 +2190,7 @@ def test_a_refused_database_keeps_its_rollback_journal(tmp_path: Path) -> None:
         f"PRAGMA user_version = {FORMAT}",
     )
     assert states(relabelled) == [State(APPLICATION, FORMAT, True), State(0, 2, True)]
-    _refused_as_found(relabelled, "format 2 and this release reads format 3")
+    _refused_as_found(relabelled, f"format 2 and this release reads format {FORMAT}")
 
     # This release's store, and a later release that died while making it its own.
     upgrading = crashed("upgrading", ours, f"PRAGMA user_version = {FORMAT + 1}")
@@ -2393,7 +2395,7 @@ def test_the_format_covers_what_the_receipts_are_digests_of() -> None:
     """
     bench = Bench(MemoryUsageStore())
     record = _metered(1, cost=_measured("0.004"))
-    assert FORMAT == 3
+    assert FORMAT == 4
     assert (
         bench.identity.content_digest(),
         record.authorization(),
@@ -2465,7 +2467,7 @@ def test_a_store_that_cannot_be_written_is_refused_when_it_is_opened(tmp_path: P
     db.commit()
     db.close()
     for backup, message in (
-        (legacy, "format 2 and this release reads format 3"),
+        (legacy, f"format 2 and this release reads format {FORMAT}"),
         (other, "not a usage store: it states SQLite application id 17391"),
     ):
         os.chmod(backup, 0o400)

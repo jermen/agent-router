@@ -40,7 +40,9 @@ Rules that follow:
 The mechanism for the filesystem boundary (the runtime's own sandbox, bubblewrap, a
 container) is chosen in TCD-69 after testing what both native CLIs tolerate. The
 requirement is fixed here: tests must show a child cannot read the bindings, another
-run's artifacts or the parent's client configuration.
+run's artifacts or the parent's client configuration. TCD-69 chose bubblewrap around
+Claude Code and Codex's own checked permission profile (ADR 0017);
+`tests/test_sandbox.py` shows what a boxed child can and cannot see.
 
 ## Consequences
 

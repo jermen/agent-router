@@ -309,7 +309,8 @@
             "policy_denied",
             "uncertain_external_action",
             "context_unavailable",
-            "router_error"
+            "router_error",
+            "no_change"
           ],
           "title": "Code",
           "type": "string"

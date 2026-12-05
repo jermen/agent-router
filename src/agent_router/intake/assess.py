@@ -306,6 +306,7 @@ def reassess(
     content: bytes,
     paths: Iterable[str] = (),
     judged: Judged | None = None,
+    unjudged: bool = False,
     destructive: int = 0,
     clock: Callable[[], datetime],
 ) -> RiskAssessment:
@@ -325,6 +326,9 @@ def reassess(
     Its claim can raise the risk; without one the claim is missing, and the
     risk is at least high. A reassessment that asked nobody keeps the earlier
     claim for complexity, as a claim about the subject it was given about.
+    ``unjudged``: a classifier had to be asked about this subject and could
+    not be (it could not be shown the subject): as a classifier that gave no
+    claim, the risk is at least high.
 
     ``destructive`` is the number of resources the subject's own evidence
     says are removed or replaced (a Terraform plan's ``destructive_changes``);
@@ -343,7 +347,9 @@ def reassess(
         or judged.subject.text != subject_shown(content)
     ):
         raise ValueError("the classifier's word is about another subject than these bytes")
-    asked = judged is not None
+    if judged is not None and unjudged:
+        raise ValueError("a subject is either judged or could not be")
+    asked = judged is not None or unjudged
     claim = judged.claim if judged is not None else None
     text = content.decode("utf-8", "replace")
     try:
