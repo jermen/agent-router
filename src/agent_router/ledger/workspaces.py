@@ -50,6 +50,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from ..config.repository import GitDirectory, git_path, open_git_directory
 from ..contracts.base import glob_matches
 from ..contracts.result import run_branch
 
@@ -163,8 +164,12 @@ def git(
     index: Path | None = None,
     stdin: bytes | None = None,
     timeout: float = 120.0,
+    pass_fds: tuple[int, ...] = (),
 ) -> bytes:
-    """Run git on one repository with nothing inherited that could redirect it."""
+    """Run git on one repository with nothing inherited that could redirect it.
+
+    ``pass_fds``: descriptors git is given, as ``/proc/self/fd/<n>`` in ``git_dir``.
+    """
     environment = _environment()
     environment["GIT_DIR"] = os.fspath(git_dir)
     if work_tree is not None:
@@ -184,6 +189,7 @@ def git(
             timeout=timeout,
             check=False,
             cwd=os.fspath(work_tree) if work_tree is not None else "/",
+            pass_fds=pass_fds,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise WorkspaceError(f"git {arguments[0]} did not run ({type(error).__name__})") from None
@@ -193,7 +199,7 @@ def git(
 
 
 def common_dir(root: Path) -> Path:
-    """The git directory of a repository's main worktree, as git resolves it."""
+    """The git directory of a repository's main worktree, as git resolves it, links resolved."""
     try:
         done = subprocess.run(  # noqa: S603 - fixed program
             [
@@ -215,7 +221,11 @@ def common_dir(root: Path) -> Path:
         raise WorkspaceError(f"git rev-parse did not run ({type(error).__name__})") from None
     if done.returncode != 0:
         raise WorkspaceError("the workspace is not a git repository")
-    return Path(done.stdout.decode().strip())
+    # Read as the resolver reads it (``git_path``): both name one directory for one answer.
+    found = git_path(done.stdout)
+    if found is None:
+        raise WorkspaceError("where the workspace's repository keeps its commits cannot be told")
+    return Path(found)
 
 
 def _text(raw: bytes) -> str:
@@ -753,8 +763,14 @@ class Workspaces:
 
     # --- the hand-over ---------------------------------------------------------------------------
 
-    def publish(self, head: str) -> str:
-        """Give the person's repository the run branch at ``head``, and the objects it needs.
+    def publish(self, head: str, into: GitDirectory) -> str:
+        """Give the run's repository the run branch at ``head``, and the objects it needs.
+
+        ``into`` is the repository the run was accepted for: the directory is
+        opened, must be that very one (``open_git_directory``), and stays open
+        until the branch is there. Every git that reads or writes it is given
+        that directory (``/proc/self/fd/<n>``), never its name, so a directory
+        put under the name meanwhile is not written to.
 
         The objects go as git sends them (``pack-objects``, ``unpack-objects``,
         which writes only objects the repository does not have), packed ones
@@ -765,26 +781,46 @@ class Workspaces:
         head = self._revision(head)
         ref = f"refs/heads/{self.branch}"
         with self._publishing:
-            pack = self._git(
-                "pack-objects", "--revs", "--stdout", "-q",
-                stdin=f"{head}\n^{self.base}\n".encode(), timeout=600,
-            )  # fmt: skip
-            self._person("unpack-objects", "-q", stdin=pack, timeout=600)
-            # Raises when an object the branch reaches is missing there.
-            self._person("rev-list", "--objects", "--quiet", head, "--not", self.base, timeout=600)
+            handle = open_git_directory(into)
+            if handle is None:
+                raise WorkspaceError(
+                    "the directory under the repository's name is not the one the run was "
+                    "accepted for"
+                )
             try:
-                self._person("symbolic-ref", "-q", ref)
-            except WorkspaceError:
-                pass
-            else:
-                raise WorkspaceError("the run branch's name is a symbolic ref in the repository")
-            found = _ref(self._person, ref)
-            there = None if found is None else self._revision(found)
-            if there == head:
-                return ref
-            if there is not None:
-                raise WorkspaceError("the person's repository has another run branch of that name")
-            self._person("update-ref", "--no-deref", ref, head, self._zero)
+                held = Path(f"/proc/self/fd/{handle}")
+                if not held.is_dir():
+                    raise WorkspaceError("an open directory cannot be named to git here")
+
+                def person(*arguments: str, **options: object) -> bytes:
+                    return git(arguments, git_dir=held, pass_fds=(handle,), **options)  # type: ignore[arg-type]
+
+                pack = self._git(
+                    "pack-objects", "--revs", "--stdout", "-q",
+                    stdin=f"{head}\n^{self.base}\n".encode(), timeout=600,
+                )  # fmt: skip
+                person("unpack-objects", "-q", stdin=pack, timeout=600)
+                # Raises when an object the branch reaches is missing there.
+                person("rev-list", "--objects", "--quiet", head, "--not", self.base, timeout=600)
+                try:
+                    person("symbolic-ref", "-q", ref)
+                except WorkspaceError:
+                    pass
+                else:
+                    raise WorkspaceError(
+                        "the run branch's name is a symbolic ref in the repository"
+                    )
+                found = _ref(person, ref)
+                there = None if found is None else self._revision(found)
+                if there == head:
+                    return ref
+                if there is not None:
+                    raise WorkspaceError(
+                        "the person's repository has another run branch of that name"
+                    )
+                person("update-ref", "--no-deref", ref, head, self._zero)
+            finally:
+                os.close(handle)
         return ref
 
     # --- a reader's snapshot -----------------------------------------------------------------

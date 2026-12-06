@@ -1,0 +1,12 @@
+{
+  "why": "Every repository of the machine is not a workspace: the root directory is not bound.",
+  "base": "laptop-every-repository.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/projects/0/workspaces/0/under",
+      "value": "/"
+    }
+  ],
+  "error": "a workspace binding is not the root directory"
+}

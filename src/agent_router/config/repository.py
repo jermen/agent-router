@@ -7,14 +7,32 @@ edits do not exist for this module: it asks git for objects.
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import hashlib
+import json
 import os
 import re
+import secrets
+import stat
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..contracts import ProjectConfig, ProjectPolicy
-from .documents import MAX_BYTES, ConfigError, Problem, content_digest, decode, parse
+from .documents import (
+    MAX_BYTES,
+    ConfigError,
+    Problem,
+    close,
+    content_digest,
+    decode,
+    open_directory,
+    ownership_problem,
+    parse,
+    read_at,
+)
 
 PROJECT_FILE = ".agent-router/project.yaml"
 POLICY_FILE = ".agent-router/policy.yaml"
@@ -143,6 +161,9 @@ class ProjectDefinition:
     policy: ProjectPolicy
     config_digest: str
     policy_digest: str
+    #: The bytes both documents were read from, the project's first, where the router
+    #: keeps what it read (the operator's documents, ADR 0019).
+    sources: tuple[bytes, bytes] | None = field(default=None, compare=False, repr=False)
 
 
 def files(root: str, revision: str) -> frozenset[str]:
@@ -177,6 +198,484 @@ def read_definition(root: str | Path, revision: str) -> ProjectDefinition:
             problems.extend(error.problems)
     if problems:
         raise ConfigError(problems)
+    return _definition(revision, documents)
+
+
+#: Where the operator keeps the documents of a project bound by a directory.
+DEFINITION_DIRECTORY = ".agent-router"
+#: How often the operator's two documents are read again when they changed while being read.
+_READS = 3
+#: A directory opened only to be walked through and judged, never listed.
+_WALK = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+#: What makes a directory a git directory of its own (a bare repository, a ``.git``): a
+#: ``HEAD`` that is a file or a link, and ``objects`` and ``refs`` that are directories or
+#: links (git follows a link to its object or ref storage; where it leads is not asked).
+_GIT_DIRECTORY = (
+    ("HEAD", (stat.S_ISREG, stat.S_ISLNK)),
+    ("objects", (stat.S_ISDIR, stat.S_ISLNK)),
+    ("refs", (stat.S_ISDIR, stat.S_ISLNK)),
+)
+
+
+class _NotOperators(Exception):
+    """The operator's directory is not shown to be theirs alone and outside every repository."""
+
+
+def git_path(answer: bytes) -> str | None:
+    """A path git printed on a line of its own, exactly, links resolved; ``None`` if it is none.
+
+    Only the newline git ends the line with is taken off: a name may end in a
+    space. Every component must be there and searchable (strict resolution).
+    The resolver and the writer of a run read git's answer through this one
+    function, so they cannot name two directories for one answer.
+    """
+    path = answer.decode("utf-8", "surrogateescape").removesuffix("\n")
+    if not path or "\n" in path or not os.path.isabs(path):
+        return None
+    try:
+        return os.path.realpath(path, strict=True)
+    except (OSError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class GitDirectory:
+    """The directory git keeps a checkout's commits in: its real path, and which directory
+    it was (device and inode) when it was found there. Another directory put under the same
+    name is another one."""
+
+    path: str
+    device: int
+    inode: int
+
+    def to_json(self) -> str:
+        return json.dumps({"path": self.path, "device": self.device, "inode": self.inode})
+
+    @classmethod
+    def from_json(cls, text: str | None) -> GitDirectory | None:
+        """The directory a note recorded; ``None`` for no note, or one that says no such thing."""
+        try:
+            found = json.loads(text) if text is not None else None
+            if not isinstance(found, dict) or set(found) != {"path", "device", "inode"}:
+                return None
+            path, device, inode = found["path"], found["device"], found["inode"]
+        except ValueError:
+            return None
+        if not isinstance(path, str) or not os.path.isabs(path):
+            return None
+        if not all(isinstance(one, int) and not isinstance(one, bool) for one in (device, inode)):
+            return None
+        return cls(path, device, inode)
+
+
+def git_directory(path: str) -> GitDirectory | None:
+    """Which directory is at a real path now, or ``None`` when none is."""
+    try:
+        status = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(status.st_mode):
+        return None
+    return GitDirectory(path, status.st_dev, status.st_ino)
+
+
+def open_git_directory(recorded: GitDirectory) -> int | None:
+    """The recorded directory, opened: a descriptor of exactly that directory, or ``None``.
+
+    Whatever is under its name is opened and compared by device and inode, so a
+    directory put in its place is not taken for it. The caller closes the
+    descriptor, and writes through it, not through the name (``workspaces.git``).
+    """
+    try:
+        handle = os.open(recorded.path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    status = os.fstat(handle)
+    if (status.st_dev, status.st_ino) != (recorded.device, recorded.inode):
+        close(handle)
+        return None
+    return handle
+
+
+def common_directory(root: str) -> str | None:
+    """Where a checkout's repository keeps its objects and refs, links resolved, or ``None``.
+
+    The run's commits are handed over there (``Workspaces.publish``): for a
+    linked worktree or a submodule it is not below the checkout.
+    """
+    try:
+        answer = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    except GitError:
+        return None
+    return git_path(answer)
+
+
+def _no_repository(handle: int) -> None:
+    """Refuse a directory that is the top of a work tree or a git directory itself.
+
+    Asked of every directory from the root down: git finds a repository by a
+    ``.git`` in the directory it is asked about or one above it, so a walk that
+    finds none anywhere has shown that git finds none. It is conservative: a
+    ``.git`` of any kind counts, and so do a ``HEAD`` file beside ``objects``
+    and ``refs`` that are directories or links, whether git would take them or
+    not. A work tree
+    attached from elsewhere (``GIT_DIR``, ``core.worktree``) is not found, as
+    git's own discovery does not find it. A question this cannot answer
+    (anything but "not there") is no answer, and refuses too.
+    """
+    for names in (((".git", ()),), _GIT_DIRECTORY):
+        found = 0
+        for name, kinds in names:
+            try:
+                status = os.stat(name, dir_fd=handle, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raise _NotOperators("whether it lies in a repository cannot be told") from None
+            if not kinds or any(kind(status.st_mode) for kind in kinds):
+                found += 1
+        if found == len(names):
+            raise _NotOperators("it lies in a repository")
+
+
+def _walked(path: str) -> int:
+    """The directory a canonical path names, opened from the root one name at a time.
+
+    No name is followed as a link. Every directory on the way belongs to the
+    router's user or root and is writable by nobody else, unless it is sticky,
+    where nobody else can replace a name that is not theirs (``/tmp``), and none
+    of them is in a repository. The caller closes the descriptor.
+    """
+    if not os.path.isabs(path) or os.path.normpath(path) != path or path == "/":
+        raise _NotOperators("not a canonical absolute path below the root")
+    handle = os.open("/", _WALK)
+    try:
+        for name in ["", *path.strip("/").split("/")]:
+            if name:
+                try:
+                    inner = os.open(name, _WALK, dir_fd=handle)
+                except OSError as error:
+                    if error.errno == errno.ELOOP or _is_link(handle, name):
+                        raise _NotOperators(f"'{name}' on the way there is a link") from None
+                    raise _NotOperators("missing or unreadable") from None
+                close(handle)
+                handle = inner
+            status = os.fstat(handle)
+            if status.st_uid not in (0, os.geteuid()):
+                raise _NotOperators("a directory on the way is another user's")
+            writable = status.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            if writable and not status.st_mode & stat.S_ISVTX:
+                raise _NotOperators("a directory on the way is writable by group or others")
+            _no_repository(handle)
+        return handle
+    except BaseException:
+        close(handle)
+        raise
+
+
+def _is_link(directory: int, name: str) -> bool:
+    try:
+        return stat.S_ISLNK(os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def read_operator_definition(under: str, revision: str) -> ProjectDefinition:
+    """Both project documents as the operator keeps them in ``<under>/.agent-router/``.
+
+    For a project bound by a directory (``WorkspaceBinding.under``, named by
+    its real path): the run starts from ``revision`` of a repository below it,
+    and the documents are the operator's, not the repository's. The directory
+    is opened from the root one name at a time, never through a link, and it
+    is shown that no directory on the way is in a repository or another
+    account's to change (``_walked``); ``.agent-router`` is opened inside it,
+    and judged the same way; each file is opened inside that, without
+    following a link, and must be a regular file of the same owners.
+
+    A release of the documents is both files with one ``version``: the
+    operator writes both, under a version neither had, each replaced whole, and
+    a version names one content (the version log holds it to that). Both are read twice, in the
+    same order, and taken only when each read the same both times and both
+    name the same version. A pair of two versions is half a release or none,
+    and is read again; one that does not settle is refused, to be asked again.
+    Raises ``ConfigError``.
+    """
+    names = (PROJECT_FILE, POLICY_FILE)
+
+    def refused(message: str) -> ConfigError:
+        return ConfigError([Problem(name, "(directory)", message) for name in names])
+
+    try:
+        top = _walked(under)
+    except _NotOperators as why:
+        raise refused(str(why)) from None
+    except OSError:
+        raise refused("missing or unreadable") from None
+    try:
+        reason = _not_operators(top)
+        if reason is not None:
+            raise refused(reason)
+        try:
+            inner = os.open(DEFINITION_DIRECTORY, _WALK, dir_fd=top)
+        except OSError:
+            raise refused(f"no directory {DEFINITION_DIRECTORY} of its own there") from None
+        try:
+            reason = _not_operators(inner)
+            if reason is not None:
+                raise refused(reason)
+            try:
+                _no_repository(inner)
+            except _NotOperators as why:
+                raise refused(str(why)) from None
+            unsettled = "the documents changed while they were read; ask again"
+            for _ in range(_READS):
+                first = _read_pair(inner)
+                if first != _read_pair(inner):
+                    continue
+                definition = operator_definition(revision, first)
+                if definition.config.version == definition.policy.version:
+                    return definition
+                unsettled = (
+                    f"{PROJECT_FILE} has version '{definition.config.version}' and "
+                    f"{POLICY_FILE} '{definition.policy.version}': a release names one "
+                    "version in both"
+                )
+            raise refused(unsettled)
+        finally:
+            close(inner)
+    finally:
+        close(top)
+
+
+def _read_pair(directory: int) -> tuple[bytes, bytes]:
+    """The bytes of both documents, the project's first. Every problem of either is named."""
+    problems: list[Problem] = []
+    read: list[bytes] = []
+    for name in (PROJECT_FILE, POLICY_FILE):
+        try:
+            read.append(read_at(directory, name.removeprefix(DEFINITION_DIRECTORY + "/"), name))
+        except ConfigError as error:
+            problems.extend(error.problems)
+    if problems:
+        raise ConfigError(problems)
+    return read[0], read[1]
+
+
+def operator_definition(revision: str, sources: tuple[bytes, bytes]) -> ProjectDefinition:
+    """The operator's documents made of the bytes they were read from. Raises ``ConfigError``."""
+    problems: list[Problem] = []
+    documents: dict[str, object] = {}
+    for name, contract, data in (
+        (PROJECT_FILE, ProjectConfig, sources[0]),
+        (POLICY_FILE, ProjectPolicy, sources[1]),
+    ):
+        try:
+            documents[name] = parse(contract, decode(data, name), name)
+        except ConfigError as error:
+            problems.extend(error.problems)
+    if problems:
+        raise ConfigError(problems)
+    return replace(_definition(revision, documents), sources=sources)
+
+
+def _not_operators(handle: int) -> str | None:
+    try:
+        return ownership_problem(os.fstat(handle))
+    except OSError:
+        return "missing or unreadable"
+
+
+# --- the documents a run was accepted under ---------------------------------------------------
+
+#: Where the operator's documents of every accepted run are kept, in the state directory.
+KEPT_DIRECTORY = "project-documents"
+#: The first line of a kept pair. The second gives both sizes; the bytes follow, the project's
+#: first, exactly as they were read.
+_KEPT_HEADER = b"agent-router kept project documents 1\n"
+#: A kept pair is at most both documents at their largest, and its two header lines.
+_KEPT_LIMIT = 2 * MAX_BYTES + len(_KEPT_HEADER) + 64
+
+
+def _kept_name(config_digest: str, policy_digest: str) -> str:
+    pair = f"{config_digest}\n{policy_digest}".encode()
+    return hashlib.sha256(pair).hexdigest() + ".pair"
+
+
+def _state(state_dir: str, *, make: bool) -> int:
+    """The directory of kept documents, opened and judged. Raises ``ConfigError``."""
+
+    def refused(reason: str = "missing or unreadable") -> ConfigError:
+        return ConfigError([Problem(KEPT_DIRECTORY, "(directory)", reason)])
+
+    try:
+        if make:
+            # As the version log does: the router makes its state directory, nothing above it.
+            with contextlib.suppress(FileExistsError, FileNotFoundError):
+                os.mkdir(state_dir, 0o700)
+        state = open_directory(state_dir)
+    except OSError:
+        raise refused() from None
+    try:
+        reason = _not_operators(state)
+        if reason is not None:
+            raise refused(reason)
+        try:
+            if make:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(KEPT_DIRECTORY, 0o700, dir_fd=state)
+            kept = os.open(KEPT_DIRECTORY, _WALK & ~getattr(os, "O_PATH", 0), dir_fd=state)
+        except OSError:
+            raise refused("could not be made or opened") from None
+        reason = _not_operators(kept)
+        if reason is not None:
+            close(kept)
+            raise refused(reason)
+        return kept
+    finally:
+        close(state)
+
+
+def _framed(sources: tuple[bytes, bytes]) -> bytes:
+    sizes = f"{len(sources[0])} {len(sources[1])}\n".encode()
+    return _KEPT_HEADER + sizes + sources[0] + sources[1]
+
+
+def _unframed(data: bytes) -> tuple[bytes, bytes] | None:
+    if len(data) > _KEPT_LIMIT or not data.startswith(_KEPT_HEADER):
+        return None
+    sizes, _, rest = data[len(_KEPT_HEADER) :].partition(b"\n")
+    try:
+        first, second = (int(size) for size in sizes.split(b" "))
+    except ValueError:
+        return None
+    if first < 0 or second < 0 or first + second != len(rest):
+        return None
+    return rest[:first], rest[first:]
+
+
+def _kept(
+    kept: int, name: str, config_digest: str, policy_digest: str, revision: str
+) -> ProjectDefinition:
+    """The pair kept under a name, held to both digests. Raises ``ConfigError``."""
+    unlike = ConfigError([Problem(KEPT_DIRECTORY, "(file)", "not what was kept")])
+    sources = _unframed(read_at(kept, name, KEPT_DIRECTORY, _KEPT_LIMIT))
+    if sources is None:
+        raise unlike
+    try:
+        definition = operator_definition(revision, sources)
+    except ConfigError:
+        raise unlike from None
+    if (definition.config_digest, definition.policy_digest) != (config_digest, policy_digest):
+        raise unlike
+    return definition
+
+
+def _write_all(handle: int, data: bytes) -> None:
+    """Every byte, or ``OSError``: a write that takes part of them is asked for the rest."""
+    view = memoryview(data)
+    while view:
+        written = os.write(handle, view)
+        if written <= 0:
+            raise OSError(errno.EIO, "a write took no bytes")
+        view = view[written:]
+
+
+def keep_operator_definition(state_dir: str, definition: ProjectDefinition) -> None:
+    """Keep an accepted pair of the operator's documents, by its digests, durably.
+
+    Before a run is accepted under them: the run is restored from what was kept
+    (``kept_operator_definition``), never from the files as they are later. The
+    bytes are kept as they were read, so every pair that was read can be read
+    back. A pair already kept, and still what its digests say, is not written
+    again, but flushed with its name before it is taken: it may be left by a
+    write whose flush failed. One that is not is replaced whole, or left as it
+    was when the new copy cannot be written. Raises ``ConfigError``.
+    """
+    if definition.sources is None:
+        raise ValueError("only documents with the bytes they were read from can be kept")
+    name = _kept_name(definition.config_digest, definition.policy_digest)
+    refused = ConfigError([Problem(KEPT_DIRECTORY, "(file)", "could not be written")])
+    kept = _state(state_dir, make=True)
+    try:
+        reused = False
+        with contextlib.suppress(ConfigError):
+            _kept(kept, name, definition.config_digest, definition.policy_digest, "")
+            reused = True
+        if reused:
+            # Seen is not kept: a copy left by a write whose flush failed is only taken once
+            # it and its name are flushed now.
+            try:
+                handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=kept)
+                try:
+                    os.fsync(handle)
+                finally:
+                    close(handle)
+                os.fsync(kept)
+            except OSError:
+                raise refused from None
+            return
+        partial, handle = _temporary(kept, name)
+        try:
+            try:
+                _write_all(handle, _framed(definition.sources))
+                os.fsync(handle)
+            finally:
+                close(handle)
+            os.replace(partial, name, src_dir_fd=kept, dst_dir_fd=kept)
+            os.fsync(kept)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(partial, dir_fd=kept)
+            raise refused from None
+    finally:
+        close(kept)
+
+
+def _temporary(directory: int, name: str, attempts: int = 8) -> tuple[str, int]:
+    """A new file of this call's own beside ``name``: its name and an open descriptor.
+
+    A name that is taken is somebody else's file and is left alone; another is
+    tried. Raises ``ConfigError`` when none can be made.
+    """
+    for _ in range(attempts):
+        partial = f".{name}.{_nonce()}"
+        try:
+            handle = os.open(
+                partial,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=directory,
+            )
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+        return partial, handle
+    raise ConfigError([Problem(KEPT_DIRECTORY, "(file)", "could not be written")])
+
+
+def _nonce() -> str:
+    return secrets.token_hex(4)
+
+
+def kept_operator_definition(
+    state_dir: str, config_digest: str, policy_digest: str, revision: str
+) -> ProjectDefinition:
+    """The pair of the operator's documents kept under these digests. Raises ``ConfigError``.
+
+    What is read must still be what its digests say: a kept file that was
+    changed is refused, never taken for the documents a run was accepted under.
+    """
+    kept = _state(state_dir, make=False)
+    try:
+        return _kept(
+            kept, _kept_name(config_digest, policy_digest), config_digest, policy_digest, revision
+        )
+    finally:
+        close(kept)
+
+
+def _definition(revision: str, documents: Mapping[str, object]) -> ProjectDefinition:
     config, policy = documents[PROJECT_FILE], documents[POLICY_FILE]
     assert isinstance(config, ProjectConfig)
     assert isinstance(policy, ProjectPolicy)

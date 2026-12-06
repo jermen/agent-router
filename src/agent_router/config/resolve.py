@@ -10,6 +10,7 @@ again for every model a run falls back to.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
@@ -43,10 +44,17 @@ from .documents import ConfigError, Problem
 from .repository import (
     POLICY_FILE,
     PROJECT_FILE,
+    GitDirectory,
     GitError,
     ProjectDefinition,
+    blob,
+    common_directory,
+    git_directory,
     head,
+    keep_operator_definition,
+    kept_operator_definition,
     read_definition,
+    read_operator_definition,
     toplevel,
 )
 from .snapshot import Snapshot
@@ -89,6 +97,13 @@ class RunConfiguration:
     #: The operator's documents as they are now, once the run was refreshed.
     #: They can take from the run and never give.
     today: Snapshot | None = None
+    #: Whether the project's documents are the operator's (a workspace bound by a
+    #: directory, ADR 0019) rather than the repository's own at the pinned commit.
+    operators: bool = False
+    #: Where git keeps the checkout's commits (its common git directory, links
+    #: resolved, and which directory it was) as the run was accepted: the run's
+    #: commits go there and nowhere else. Kept with the run (``REPOSITORY_NOTE``).
+    repository: GitDirectory | None = None
 
     @property
     def terms(self) -> DispatchTerms:
@@ -288,18 +303,131 @@ def _admitted(snapshot: Snapshot, principal: Principal, project: str) -> bool:
     )
 
 
-def _bound(snapshot: Snapshot, project: str, root: str, repository: str | None) -> str | None:
-    """The repository a directory is bound as for a project, or ``None``."""
-    return next(
-        (
-            workspace.repository
-            for binding in snapshot.bindings.projects
-            if binding.project == project
-            for workspace in binding.workspaces
-            if workspace.path == root and repository in (None, workspace.repository)
-        ),
-        None,
-    )
+@dataclass(frozen=True)
+class _Bound:
+    """How a repository is a workspace of a project here.
+
+    ``under`` is the operator's directory, named by its real path, when the
+    repository is bound by one: then the project's documents are the
+    operator's, in ``<under>/.agent-router/``. ``common`` is where git keeps the
+    checkout's commits, links resolved, and which directory it is.
+    """
+
+    repository: str
+    common: GitDirectory
+    under: str | None = None
+
+
+def _bound(
+    snapshot: Snapshot, project: str, root: str, repository: str | None, revision: str | None
+) -> _Bound | None:
+    """How a checkout is bound for a project, or ``None``. One rule for pin, restore and refresh.
+
+    ``root`` must still be the top level of a checkout, links resolved: a
+    checkout that moved away from it is not the one that was bound. Neither
+    the checkout nor the repository its commits are handed to (its common git
+    directory: a linked worktree's or a submodule's lies elsewhere) is in the
+    router's state directory, whatever binds it. A checkout bound by its path
+    is the workspace of that project, which also names the repository it
+    belongs to, wherever that is kept. A checkout below a directory of the
+    operator's (``under``) is a workspace of that directory's project when its
+    repository is kept below the directory too, no project binds the checkout
+    by its path, and it does not commit project documents of its own at
+    ``revision`` (its HEAD when ``None``): such a repository speaks for itself
+    and is a project of its own, bound by its path or not at all. Anything that
+    cannot be told is no binding.
+    """
+    # A state directory not made yet holds no repository; its name still counts, links resolved.
+    state = _resolved(snapshot.bindings.state_dir)
+    if state is None or not _outside(root, state) or toplevel(root) != root:
+        return None
+    found = common_directory(root)
+    common = None if found is None else git_directory(found)
+    if common is None or not _outside(common.path, state):
+        return None
+    workspaces = [
+        workspace
+        for binding in snapshot.bindings.projects
+        if binding.project == project
+        for workspace in binding.workspaces
+        if repository in (None, workspace.repository)
+    ]
+    for workspace in workspaces:
+        if workspace.path == root:
+            return _Bound(workspace.repository, common)
+    if any(w.path == root for b in snapshot.bindings.projects for w in b.workspaces):
+        return None
+    for workspace in workspaces:
+        under = workspace.under
+        # Named by its real path: who controls a link's name and the directories above
+        # it is not shown by the walk to the directory it leads to.
+        if under is None or under == "/" or _real(under) != under:
+            continue
+        if not (_below(root, under) and _below(common.path, under)):
+            continue
+        try:
+            own = blob(root, revision or head(root), PROJECT_FILE)
+        except GitError:
+            return None
+        return None if own is not None else _Bound(workspace.repository, common, under)
+    return None
+
+
+def _aliased(snapshot: Snapshot, project: str, root: str) -> str | None:
+    """A directory the project would bind ``root`` by that is named through a link."""
+    for binding in snapshot.bindings.projects:
+        for workspace in binding.workspaces if binding.project == project else ():
+            if workspace.under is None:
+                continue
+            real = _real(workspace.under)
+            if real is not None and real != workspace.under and _below(root, real):
+                return workspace.under
+    return None
+
+
+def _real(path: str) -> str | None:
+    """A directory with every link resolved, as a repository's top level is; ``None`` when
+    it is not there or cannot be resolved."""
+    try:
+        return os.path.realpath(path, strict=True)
+    except (OSError, ValueError):
+        return None
+
+
+def _resolved(path: str) -> str | None:
+    """A directory that may not be made yet, with every link resolved.
+
+    The part that is there is resolved strictly; only names missing at its end
+    may follow it. A name that cannot be searched, a link that leads nowhere
+    yet, a loop or an error of the file system leaves it unknown: ``None``,
+    never the spelling as written.
+    """
+    missing: list[str] = []
+    here = os.path.abspath(path)
+    while True:
+        try:
+            real = os.path.realpath(here, strict=True)
+        except FileNotFoundError:
+            parent, name = os.path.split(here)
+            if parent == here or os.path.lexists(here):
+                # A link whose target is not there yet: where it leads is not known.
+                return None
+            missing.append(name)
+            here = parent
+            continue
+        except (OSError, ValueError):
+            return None
+        return os.path.join(real, *reversed(missing))
+
+
+def _below(root: str, directory: str) -> bool:
+    """Whether a path lies below a directory, the directory itself not."""
+    return root.startswith(directory.rstrip("/") + "/")
+
+
+def _outside(path: str, directory: str) -> bool:
+    """Whether a path is neither a directory nor below it."""
+    return path != directory and not _below(path, directory)
 
 
 class Configuration:
@@ -327,13 +455,18 @@ class Configuration:
         project: str,
         mode: Mode,
         workspace: WorkspaceRef,
+        definition: ProjectDefinition,
+        *,
+        operators: bool,
     ) -> tuple[RunConfiguration, tuple[Entry, ...]]:
-        """The project as committed at a revision, narrowed, with the versions it would use.
+        """A project's documents, narrowed, with the versions they would be recorded under.
 
-        Raises ``ConfigError``. Nothing is recorded: the versions get their
-        meaning only when the request is accepted.
+        ``definition`` is the project as committed at the workspace's revision,
+        or, for a repository bound by a directory (``operators``), the
+        operator's documents, the revision then being only where the run
+        starts. Raises ``ConfigError``. Nothing is recorded: the versions get
+        their meaning only when the request is accepted.
         """
-        definition = read_definition(workspace.root, workspace.base_revision)
         problems = [
             Problem(document, "project", f"names another project than '{project}', bound here")
             for document, named in (
@@ -383,6 +516,7 @@ class Configuration:
                 client_bundle=self._client_bundle,
             ),
             snapshot=snapshot,
+            operators=operators,
         )
         return run, entries
 
@@ -424,35 +558,64 @@ class Configuration:
         if mode not in snapshot.trusted.allowed_modes:
             raise Refused(ErrorCode.MODE_NOT_ALLOWED, f"mode '{mode}' is not allowed")
 
-        # 2. The workspace: the repository that really contains the directory.
+        # 2. The workspace: the repository that really contains the directory, bound as
+        #    its commit is (read once: the binding and the pin are of the same commit).
         root = toplevel(cwd)
-        bound = None if root is None else _bound(snapshot, project, root, repository)
-        if root is None or bound is None:
-            raise Refused(
-                ErrorCode.WORKSPACE_NOT_AUTHORIZED, "workspace is not bound to the project"
-            )
         try:
-            revision = head(root)
+            revision = None if root is None else head(root)
         except GitError:
+            revision = None
+        bound = None if root is None else _bound(snapshot, project, root, repository, revision)
+        if root is None or bound is None:
+            aliased = None if root is None else _aliased(snapshot, project, root)
+            raise Refused(
+                ErrorCode.WORKSPACE_NOT_AUTHORIZED,
+                "workspace is not bound to the project"
+                + (
+                    ""
+                    if aliased is None
+                    else f": the directory {aliased} is named through a link; bind it by its "
+                    "real path"
+                ),
+            )
+        if revision is None:
             raise Refused(
                 ErrorCode.WORKSPACE_NOT_AUTHORIZED,
                 "the workspace has no commit a run can start from",
-            ) from None
-        workspace = WorkspaceRef(repository=bound, root=root, base_revision=revision)
+            )
+        workspace = WorkspaceRef(repository=bound.repository, root=root, base_revision=revision)
 
-        # 3. What the repository says about itself at that commit, narrowing only.
+        # 3. What the repository says about itself at that commit, narrowing only. For
+        #    a repository bound by a directory, what the operator says about the project.
         refusal = "the project's configuration at the pinned revision is refused"
         try:
-            run, entries = self._define(snapshot, principal, project, mode, workspace)
+            definition = (
+                read_definition(root, revision)
+                if bound.under is None
+                else read_operator_definition(bound.under, revision)
+            )
+            run, entries = self._define(
+                snapshot,
+                principal,
+                project,
+                mode,
+                workspace,
+                definition,
+                operators=bound.under is not None,
+            )
+            run = replace(run, repository=bound.common)
         except ConfigError as error:
             raise Refused(ErrorCode.INVALID_CONFIGURATION, refusal, error.problems) from None
         if mode not in run.policy.allowed_modes:
             raise Refused(ErrorCode.MODE_NOT_ALLOWED, f"mode '{mode}' is not allowed")
 
         # 4. The request is accepted. Only now do the project's versions mean this
-        #    commit's content, compared again and recorded as one step.
+        #    commit's content, compared again and recorded as one step. The operator's
+        #    documents are kept first: a run is restored from them, not from the files.
         if record:
             try:
+                if run.operators:
+                    keep_operator_definition(snapshot.bindings.state_dir, definition)
                 problems = self._store.log.admit(entries, record=True)
             except ConfigError as error:
                 problems = list(error.problems)
@@ -460,14 +623,18 @@ class Configuration:
                 raise Refused(ErrorCode.INVALID_CONFIGURATION, refusal, tuple(problems))
         return run
 
-    def restore(self, identity: RunIdentity) -> RunConfiguration:
+    def restore(self, identity: RunIdentity, repository: GitDirectory | None) -> RunConfiguration:
         """The pin of a run the ledger recorded, made again from what the identity names.
 
         For a supervisor that takes a run from its queue: the run was pinned
         when it was accepted, maybe by an earlier process. The project is read
         again at the identity's commit, under the registry and trusted policy
         of the versions it names; the answer is the pin only when every version
-        comes out as the identity recorded it. Raises ``Refused`` otherwise:
+        comes out as the identity recorded it. ``repository`` is where the
+        run's commits go as it was accepted, kept with the run
+        (``REPOSITORY_NOTE``): the checkout must keep its commits in that very
+        directory still, and a run without one is not restored. Raises
+        ``Refused`` otherwise:
         the run was accepted under documents this process does not hold, and
         it is not run under others (``stale_evidence`` is the gate's word for
         that, ``invalid_configuration`` the request's).
@@ -487,16 +654,65 @@ class Configuration:
                 )
             snapshot = current
         workspace = identity.workspace
-        try:
-            run, _ = self._define(
-                snapshot, identity.principal, identity.project, identity.mode, workspace
-            )
-        except ConfigError as error:
+        today = self._store.current
+        # The workspace must still be bound today, by the same rule as when it was pinned.
+        bound = _bound(
+            today, identity.project, workspace.root, workspace.repository, workspace.base_revision
+        )
+        if bound is None:
             raise Refused(
-                ErrorCode.INVALID_CONFIGURATION,
-                "the project's configuration at the pinned revision is refused",
-                error.problems,
-            ) from None
+                ErrorCode.WORKSPACE_NOT_AUTHORIZED,
+                "the workspace is no longer bound to the project; submit the task again",
+            )
+        if repository is None or bound.common != repository:
+            raise Refused(
+                ErrorCode.WORKSPACE_NOT_AUTHORIZED,
+                "the repository the run's commits go to is not the one it was accepted for"
+                + (" (none was kept with it)" if repository is None else "")
+                + "; submit the task again",
+            )
+        # What the run was accepted under was recorded before it was accepted: the digests
+        # its versions stood for then. Without them nothing is known of it.
+        refusal = "the project's configuration the run was accepted under is refused"
+        project = identity.project
+        try:
+            digests = (
+                self._store.log.digest_of(f"{project}:{PROJECT_FILE}", versions.project_config),
+                self._store.log.digest_of(f"{project}:{POLICY_FILE}", versions.project_policy),
+            )
+            config_digest, policy_digest = digests
+            if config_digest is None or policy_digest is None:
+                raise ConfigError(
+                    [Problem(PROJECT_FILE, "version", "not recorded as accepted by this router")]
+                )
+            # The operator's documents as they were kept when the run was accepted, never
+            # the files as they are now; a repository's at the pinned commit.
+            definition = (
+                read_definition(workspace.root, workspace.base_revision)
+                if bound.under is None
+                else kept_operator_definition(
+                    today.bindings.state_dir,
+                    config_digest,
+                    policy_digest,
+                    workspace.base_revision,
+                )
+            )
+            if (definition.config_digest, definition.policy_digest) != digests:
+                raise ConfigError(
+                    [Problem(PROJECT_FILE, "version", "not the content the run was accepted under")]
+                )
+            run, _ = self._define(
+                snapshot,
+                identity.principal,
+                project,
+                identity.mode,
+                workspace,
+                definition,
+                operators=bound.under is not None,
+            )
+            run = replace(run, repository=repository)
+        except ConfigError as error:
+            raise Refused(ErrorCode.INVALID_CONFIGURATION, refusal, error.problems) from None
         if run.versions != versions:
             raise Refused(
                 ErrorCode.INVALID_CONFIGURATION,
@@ -543,7 +759,17 @@ class Configuration:
             or policy is None
             or run.mode not in policy.allowed_modes
             or not _admitted(today, run.principal, project)
-            or _bound(today, project, run.workspace.root, run.workspace.repository) is None
+        ):
+            return None
+        # Bound today by the same rule, with its documents from the same source.
+        workspace = run.workspace
+        bound = _bound(
+            today, project, workspace.root, workspace.repository, workspace.base_revision
+        )
+        if (
+            bound is None
+            or (bound.under is not None) != run.operators
+            or (run.repository is not None and bound.common != run.repository)
         ):
             return None
         return replace(run, snapshot=pinned, today=today, policy=policy)

@@ -443,6 +443,32 @@ never writes an MCP entry at user scope, and `agent-router client install`
 does not write a client's own file either: each client rewrites that file
 while it runs, so the entry is added with the client's command.
 
+To route in every repository of the machine without committing anything to
+them, the operator keeps one project in a directory of their own and binds the
+directory ([ADR 0019](adr/0019-a-project-the-operator-holds.md)):
+
+```yaml
+# bindings.local.yaml
+projects:
+- project: anywhere
+  workspaces:
+  - repository: local
+    under: /home/me          # every repository below it; its real path, no link
+```
+
+`/home/me/.agent-router/project.yaml` (project `anywhere`, repository `local`,
+no checks) and `policy.yaml` are then the project's documents, and the hook
+finds that `project.yaml` from every directory below (by the working
+directory's real path). The trusted policy needs a grant of project `anywhere`
+to the person, as for any project. Both files, the directory and every
+directory above it must be the operator's alone to write, and none of them may
+be in a repository: `/home/me` itself must not be a checkout. The two files are
+one release: change both, under a new `version` in both, replace each whole
+(write it beside the old one and rename it over), and the second right after
+the first (a pair of two versions is refused). A repository
+below that commits its own `.agent-router/` is its own project, needs its own
+binding by its path, and is never routed as `anywhere`.
+
 ### Upgrade, removal, drift
 
 | | Do | What tells you |

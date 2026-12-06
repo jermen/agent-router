@@ -249,6 +249,25 @@
     },
     "ProjectBinding": {
       "additionalProperties": false,
+      "if": {
+        "properties": {
+          "workspaces": {
+            "contains": {
+              "properties": {
+                "under": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "under"
+              ]
+            }
+          }
+        },
+        "required": [
+          "workspaces"
+        ]
+      },
       "properties": {
         "project": {
           "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
@@ -268,6 +287,13 @@
         "project",
         "workspaces"
       ],
+      "then": {
+        "properties": {
+          "workspaces": {
+            "maxItems": 1
+          }
+        }
+      },
       "title": "ProjectBinding",
       "type": "object"
     },
@@ -294,20 +320,86 @@
     },
     "WorkspaceBinding": {
       "additionalProperties": false,
+      "description": "Where a project's repository is here: one checkout, or every one below a directory.\n\n``path`` is the top level of one repository, which commits the project's\ndocuments itself. ``under`` is a directory of the operator's: every\nrepository whose top level lies below it is a workspace of the project, and\nthe project's documents are the operator's files in ``<under>/.agent-router/``,\nread like the router's own configuration and never from a commit (ADR 0019).",
+      "not": {
+        "anyOf": [
+          {
+            "properties": {
+              "path": {
+                "const": "/"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          },
+          {
+            "properties": {
+              "under": {
+                "const": "/"
+              }
+            },
+            "required": [
+              "under"
+            ]
+          }
+        ]
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        },
+        {
+          "properties": {
+            "under": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "under"
+          ]
+        }
+      ],
       "properties": {
         "path": {
-          "title": "Path",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
         },
         "repository": {
           "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
           "title": "Repository",
           "type": "string"
+        },
+        "under": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Under"
         }
       },
       "required": [
-        "repository",
-        "path"
+        "repository"
       ],
       "title": "WorkspaceBinding",
       "type": "object"

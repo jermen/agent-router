@@ -77,6 +77,15 @@ class VersionLog(Protocol):
         """
         ...
 
+    def digest_of(self, document: str, version: str) -> str | None:
+        """The digest a version of a document was recorded for, or ``None`` when it was not.
+
+        For a run restored: what it was accepted under was recorded before it was
+        accepted, so a version the log does not hold is no evidence of it.
+        Raises ``ConfigError`` when the log cannot be read.
+        """
+        ...
+
 
 class MemoryVersionLog:
     """A log for one process: tests, and commands that only check a configuration."""
@@ -92,6 +101,10 @@ class MemoryVersionLog:
                 for document, version, digest in entries:
                     self._seen.setdefault(document, {})[version] = digest
             return problems
+
+    def digest_of(self, document: str, version: str) -> str | None:
+        with self._lock:
+            return self._seen.get(document, {}).get(version)
 
 
 #: The version log of an installation, inside the state directory its bindings name.
@@ -296,6 +309,12 @@ class FileVersionLog:
                     ) from None
                 return []
 
+    def digest_of(self, document: str, version: str) -> str | None:
+        with self._directory(record=False) as directory:
+            if directory is None:
+                return None
+            return self._read(directory).get(document, {}).get(version)
+
 
 class PreviewVersionLog:
     """Reads a log and writes nothing to it: for checking a candidate configuration.
@@ -311,6 +330,9 @@ class PreviewVersionLog:
     def admit(self, entries: Sequence[Entry], *, record: bool) -> list[Problem]:
         problems = self._base.admit(entries, record=False)
         return problems or self._own.admit(entries, record=record)
+
+    def digest_of(self, document: str, version: str) -> str | None:
+        return self._base.digest_of(document, version) or self._own.digest_of(document, version)
 
 
 def _versioned(snapshot: Snapshot) -> tuple[Entry, ...]:

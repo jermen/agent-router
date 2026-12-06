@@ -26,7 +26,7 @@ import yaml
 
 from agent_router.budget.store import USAGE_FILE, SqliteUsageStore
 from agent_router.config import ConfigStore, Configuration
-from agent_router.config.repository import POLICY_FILE, PROJECT_FILE, toplevel
+from agent_router.config.repository import POLICY_FILE, PROJECT_FILE, GitDirectory, toplevel
 from agent_router.config.snapshot import BINDINGS_FILE, REGISTRY_FILE, TRUSTED_POLICY_FILE
 from agent_router.contracts import Principal
 from agent_router.contracts.api import ErrorCode, RunState
@@ -37,7 +37,7 @@ from agent_router.contracts.run import NormalizedError
 from agent_router.contracts.task import TaskRequest
 from agent_router.interface import Refused
 from agent_router.ledger.executor import Executor, answer_document
-from agent_router.ledger.store import Recorded, SqliteLedger, SqliteStore
+from agent_router.ledger.store import REPOSITORY_NOTE, Recorded, SqliteLedger, SqliteStore
 from agent_router.ledger.supervise import Served
 from agent_router.routing.route import Tokens
 from agent_router.routing.schedule import attempt_id
@@ -1134,7 +1134,9 @@ def test_a_reviewer_is_shown_the_change_made_safe_and_whole_or_not_at_all(
 
     submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
     identity = here.ledger.identity(submitted.run_id)
-    pinned = here.configuration.restore(identity)
+    pinned = here.configuration.restore(
+        identity, GitDirectory.from_json(here.ledger.read_note(submitted.run_id, REPOSITORY_NOTE))
+    )
     refreshed = here.configuration.refresh(pinned)
     assert refreshed is not None
     context = contexts.words_only(
@@ -1398,6 +1400,200 @@ def test_a_patch_whose_branch_cannot_be_made_is_handed_over_all_the_same(
     assert kept.digest == result.patch.subject.diff_digest
 
 
+def test_commits_go_to_no_repository_that_is_no_longer_bound_when_they_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The destination is bound again right before the commits are given to it."""
+    from agent_router.ledger import workspaces
+
+    contains_base = workspaces.Workspaces.contains_base
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    def unbound_now(self: Any) -> bool:
+        bindings = yaml.safe_load((here.directory / BINDINGS_FILE).read_text())
+        bindings["projects"][0]["workspaces"][0]["path"] = str(elsewhere)
+        _yaml(here.directory / BINDINGS_FILE, bindings)
+        return contains_base(self)
+
+    here = machine(tmp_path)
+    monkeypatch.setattr(workspaces.Workspaces, "contains_base", unbound_now)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is not None
+    assert any("no longer bound" in one.message for one in result.blockers), result.blockers
+    branches = _git(here.repository, "branch", "--list", "autoroute/*")
+    assert branches.strip() == ""
+
+
+def _swapped(here: Machine, tmp_path: Path) -> Path:
+    """Put another repository under the name of the person's: where the original went."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(exist_ok=True)
+    _git(elsewhere, "init", "-q", "-b", "master")
+    aside = tmp_path / "aside.git"
+    (here.repository / ".git").rename(aside)
+    (elsewhere / ".git").rename(here.repository / ".git")
+    return aside
+
+
+def _refs(git_dir: Path) -> str:
+    return subprocess.run(
+        ["git", "--git-dir", str(git_dir), "for-each-ref", "--format=%(refname)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def _loose_objects(git_dir: Path) -> int:
+    return sum(1 for one in (git_dir / "objects").glob("??/*"))
+
+
+def test_commits_go_only_to_the_repository_the_run_was_accepted_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another directory under the same name once the patch is formed: refresh says no."""
+    from agent_router.ledger import workspaces
+    from agent_router.ledger.executor import HANDOVER_PATCH
+
+    note = SqliteLedger.note
+    here: Machine | None = None
+
+    def swapped_after(self: Any, run_id: str, name: str, body: str) -> None:
+        note(self, run_id, name, body)
+        if name == HANDOVER_PATCH:
+            assert here is not None
+            _swapped(here, tmp_path)
+
+    published: list[str] = []
+    publish = workspaces.Workspaces.publish
+
+    def recorded(self: Any, head: str, into: Any) -> str:
+        published.append(head)
+        return publish(self, head, into)
+
+    monkeypatch.setattr(SqliteLedger, "note", swapped_after)
+    monkeypatch.setattr(workspaces.Workspaces, "publish", recorded)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert published == []
+    assert result.status == "blocked" and result.patch is not None
+    assert any("no longer bound" in one.message for one in result.blockers), result.blockers
+    assert _refs(here.repository / ".git") == ""
+
+
+def test_a_directory_put_under_the_name_right_before_the_hand_over_is_not_written_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import workspaces
+
+    publish = workspaces.Workspaces.publish
+    here: Machine | None = None
+
+    def swapped_first(self: Any, head: str, into: Any) -> str:
+        assert here is not None
+        _swapped(here, tmp_path)
+        return publish(self, head, into)
+
+    monkeypatch.setattr(workspaces.Workspaces, "publish", swapped_first)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is not None
+    assert any("not the one the run was accepted for" in one.message for one in result.blockers)
+    substitute = here.repository / ".git"
+    assert _refs(substitute) == "" and _loose_objects(substitute) == 0
+
+
+def test_objects_and_branch_go_to_the_directory_that_was_opened_whatever_its_name_becomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The directory is swapped between the objects' import and the branch: both go to one."""
+    from agent_router.ledger import workspaces
+
+    git = workspaces.git
+    here: Machine | None = None
+    moved: list[Path] = []
+
+    def swapping(arguments: Any, **options: Any) -> bytes:
+        answer = git(arguments, **options)
+        if arguments[0] == "unpack-objects":
+            assert here is not None
+            moved.append(_swapped(here, tmp_path))
+        return answer
+
+    monkeypatch.setattr(workspaces, "git", swapping)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    [aside] = moved
+    branch = f"refs/heads/autoroute/{submitted.run_id}"
+    assert branch in _refs(aside)
+    substitute = here.repository / ".git"
+    assert _refs(substitute) == "" and _loose_objects(substitute) == 0
+
+
+def _restarted(here: Machine) -> Executor:
+    """A supervisor's executor after a restart: its configuration read again from disk."""
+    return Executor(
+        ledger=here.ledger,
+        budgets=here.budgets,
+        configuration=Configuration(ConfigStore(here.directory)),
+        state_dir=here.state,
+        adapters={"claude-code": ClaudeCode},
+        question_seconds=60,
+        work_seconds=60,
+        reload=here.store.reload,
+    )
+
+
+def test_a_queued_run_goes_only_to_the_repository_it_was_accepted_for(tmp_path: Path) -> None:
+    """The checkout and its commit stay; git keeps them elsewhere since the run was accepted."""
+    here = machine(tmp_path)
+    request = here.request("Fix the typo in docs/README.md.")
+    submitted = here.served.submit(request)
+    kept = here.ledger.read_note(submitted.run_id, REPOSITORY_NOTE)
+    accepted = GitDirectory.from_json(kept)
+    assert accepted is not None and accepted.path == str(here.repository / ".git")
+    moved = tmp_path / "moved-git"
+    (here.repository / ".git").rename(moved)
+    (here.repository / ".git").write_text(f"gitdir: {moved}\n")
+    # Asked again under the same key, the run keeps what it was accepted with.
+    again = here.served.submit(request)
+    assert (again.run_id, again.created) == (submitted.run_id, False)
+    assert here.ledger.read_note(submitted.run_id, REPOSITORY_NOTE) == kept
+    _restarted(here).execute(submitted.run_id, threading.Event())
+    result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    assert "not the one it was accepted for" in result.error.message
+    assert _refs(moved).splitlines() == ["refs/heads/master"]
+
+
+def test_a_queued_run_without_its_repository_kept_is_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run an earlier router accepted without keeping where its commits go."""
+    submit = SqliteLedger.submit
+
+    def unkept(self: Any, *arguments: Any, notes: Any = None, **named: Any) -> Any:
+        return submit(self, *arguments, **named)
+
+    monkeypatch.setattr(SqliteLedger, "submit", unkept)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    assert here.ledger.read_note(submitted.run_id, REPOSITORY_NOTE) is None
+    _restarted(here).execute(submitted.run_id, threading.Event())
+    result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    assert "none was kept with it" in result.error.message
+    assert _refs(here.repository / ".git").splitlines() == ["refs/heads/master"]
+
+
 def test_work_whose_diff_is_too_large_to_keep_is_on_its_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1430,8 +1626,8 @@ def test_a_run_stopped_after_its_hand_over_ends_with_it_on_the_next_start(
 
     publish = workspaces.Workspaces.publish
 
-    def stopped(self: Any, head: str) -> str:
-        publish(self, head)
+    def stopped(self: Any, head: str, into: Any) -> str:
+        publish(self, head, into)
         raise _Stopped
 
     monkeypatch.setattr(workspaces.Workspaces, "publish", stopped)
@@ -1703,8 +1899,8 @@ def test_a_restart_after_a_partial_hand_over_keeps_what_blocked_the_work(
 
     publish = workspaces.Workspaces.publish
 
-    def stopped(self: Any, head: str) -> str:
-        publish(self, head)
+    def stopped(self: Any, head: str, into: Any) -> str:
+        publish(self, head, into)
         raise _Stopped
 
     monkeypatch.setattr(workspaces.Workspaces, "publish", stopped)
@@ -1739,8 +1935,8 @@ def test_a_restart_that_cannot_look_for_the_branch_keeps_the_patch(
 
     publish = workspaces.Workspaces.publish
 
-    def stopped(self: Any, head: str) -> str:
-        publish(self, head)
+    def stopped(self: Any, head: str, into: Any) -> str:
+        publish(self, head, into)
         raise _Stopped
 
     monkeypatch.setattr(workspaces.Workspaces, "publish", stopped)

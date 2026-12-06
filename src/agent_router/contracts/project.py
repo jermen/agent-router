@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
 from .base import (
     CheckKind,
@@ -725,19 +725,79 @@ class IdentityBinding(Contract):
 
 
 class WorkspaceBinding(Contract):
+    """Where a project's repository is here: one checkout, or every one below a directory.
+
+    ``path`` is the top level of one repository, which commits the project's
+    documents itself. ``under`` is a directory of the operator's: every
+    repository whose top level lies below it is a workspace of the project, and
+    the project's documents are the operator's files in ``<under>/.agent-router/``,
+    read like the router's own configuration and never from a commit (ADR 0019).
+    """
+
+    # The rules below, as far as a schema can say them: one of the two, never the root.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "oneOf": [
+                {"properties": {"path": {"type": "string"}}, "required": ["path"]},
+                {"properties": {"under": {"type": "string"}}, "required": ["under"]},
+            ],
+            "not": {
+                "anyOf": [
+                    {"properties": {"path": {"const": "/"}}, "required": ["path"]},
+                    {"properties": {"under": {"const": "/"}}, "required": ["under"]},
+                ]
+            },
+        }
+    )
+
     repository: Slug
-    path: str
+    path: str | None = None
+    under: str | None = None
 
     @model_validator(mode="after")
     def _canonical(self) -> Self:
-        if not is_canonical_path(self.path):
+        if (self.path is None) == (self.under is None):
+            raise ValueError("a workspace binding has a path or an under, not both and not neither")
+        where = self.path if self.path is not None else self.under
+        if where is None or not is_canonical_path(where):
             raise ValueError("a workspace binding is a canonical absolute path")
+        if where == "/":
+            raise ValueError("a workspace binding is not the root directory")
         return self
 
 
 class ProjectBinding(Contract):
+    # A project bound by a directory has that one workspace, in the schema too.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "if": {
+                "properties": {
+                    "workspaces": {
+                        "contains": {
+                            "properties": {"under": {"type": "string"}},
+                            "required": ["under"],
+                        }
+                    }
+                },
+                "required": ["workspaces"],
+            },
+            "then": {"properties": {"workspaces": {"maxItems": 1}}},
+        }
+    )
+
     project: Slug
     workspaces: tuple[WorkspaceBinding, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_source(self) -> Self:
+        # A project's documents come from one place. Commits of several repositories
+        # and the operator's own files would name the same versions for other content.
+        if len(self.workspaces) > 1 and any(w.under is not None for w in self.workspaces):
+            raise ValueError(
+                "a project whose documents the operator holds is bound by one 'under' and "
+                "nothing else"
+            )
+        return self
 
 
 #: Who may be handed an endpoint: the router itself (context reads), or the child

@@ -1,0 +1,12 @@
+{
+  "why": "A workspace is one repository or every one below a directory, never both.",
+  "base": "gateway.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/projects/0/workspaces/0/under",
+      "value": "/srv/work"
+    }
+  ],
+  "error": "a workspace binding has a path or an under, not both and not neither"
+}

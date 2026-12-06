@@ -171,6 +171,9 @@ log = logging.getLogger(__name__)
 
 #: The reviews a run recorded, one note each (``review/<agent_run_id>``).
 REVIEW_NOTE = "review/"
+#: Where the run's commits go, as it was accepted (``config.repository.GitDirectory``): kept
+#: with the run when it is made, in the same transaction, and never changed.
+REPOSITORY_NOTE = "repository"
 
 
 def _reviews(db: sqlite3.Connection, run_id: str) -> tuple[ReviewResult, ...]:
@@ -303,13 +306,16 @@ class SqliteLedger:
         *,
         versions: ConfigVersions | None = None,
         authority: Authority | None = None,
+        notes: Mapping[str, str] | None = None,
     ) -> SubmitResponse:
         """Accept a request, or answer with the run its key already has.
 
         ``versions`` and ``authority`` are those of the configuration the
         request was authorized under (``RunConfiguration.versions`` and
         ``authority``), when the caller pinned it itself: a supervisor serves
-        every project of its principal. Otherwise the store's.
+        every project of its principal. Otherwise the store's. ``notes`` are
+        kept with a run this call makes, in the same transaction; a run the key
+        already has keeps the notes it was made with.
         """
         principal = caller.principal
         key = (principal.tenant, principal.id, request.idempotency_key)
@@ -321,7 +327,7 @@ class SqliteLedger:
                 key,
             )
             keys = dict.fromkeys([key], next(iter(loaded))) if loaded else {}
-            return self._apply(
+            answer = self._apply(
                 db,
                 loaded,
                 lambda ledger: ledger.submit(caller, request, now),
@@ -329,6 +335,12 @@ class SqliteLedger:
                 versions=versions,
                 authority=authority,
             )
+            if answer.created:
+                db.executemany(
+                    "INSERT INTO run_notes (run_id, name, body) VALUES (?, ?, ?)",
+                    [(answer.run_id, name, body) for name, body in (notes or {}).items()],
+                )
+            return answer
 
     def status(self, caller: Caller, run_id: str, now: datetime) -> RunStatus:
         return self._asked(caller, run_id, lambda ledger: ledger.status(caller, run_id, now))

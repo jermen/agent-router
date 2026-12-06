@@ -63,10 +63,17 @@ def project_of(cwd: str) -> str:
     """The project a working directory lies in: the nearest ``.agent-router/project.yaml``.
 
     It only selects. The router reads the project's documents itself, from the
-    commit the run starts from, and decides whether this caller may use the
-    project and the directory (``Configuration.pin``). Raises ``Refused``.
+    commit the run starts from or the operator's directory, and decides whether
+    this caller may use the project and the directory (``Configuration.pin``).
+    The directories looked in are those of the working directory's real path,
+    links resolved, as the router resolves it: a link to a checkout finds the
+    checkout's project, not one above the link. Raises ``Refused``.
     """
-    for directory in (Path(cwd), *Path(cwd).parents):
+    try:
+        start = Path(os.path.realpath(cwd))
+    except OSError:
+        start = Path(cwd)
+    for directory in (start, *start.parents):
         definition = directory / PROJECT_FILE
         try:
             with open(definition, "rb") as handle:

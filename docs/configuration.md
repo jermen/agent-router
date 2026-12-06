@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- |
 | Model registry | `ModelRegistry` | Operator | Router configuration directory | Yes, apart from account names |
 | Trusted policy | `TrustedPolicy` | Operator, per tenant | Router configuration directory | Yes |
-| Project configuration and policy | `ProjectConfig`, `ProjectPolicy` | Repository maintainers | `.agent-router/` in the repository | Yes: no paths, endpoints or secrets |
+| Project configuration and policy | `ProjectConfig`, `ProjectPolicy` | Repository maintainers; the operator for a project bound by a directory ([ADR 0019](adr/0019-a-project-the-operator-holds.md)) | `.agent-router/` in the repository; `<directory>/.agent-router/` for a project bound by one | Yes: no paths, endpoints or secrets |
 | Local bindings | `LocalBindings` | Operator of the machine | Router configuration directory, never committed | No, by design |
 
 The same project definition runs on two machines with two different bindings
@@ -35,6 +35,9 @@ The same project definition runs on two machines with two different bindings
 
 Project configuration and policy are read from the run's pinned **base revision**,
 not from a worker's worktree, so a patch cannot change the rules it is judged by.
+For a project bound by a directory of the operator's they are the operator's files
+in `<directory>/.agent-router/` instead, kept by the router when a run is accepted
+and restored from that copy ([ADR 0019](adr/0019-a-project-the-operator-holds.md)).
 Trusted policy, registry and bindings are read only from operator-owned paths.
 
 A check is either an argument vector the trusted runner executes, or a job of the
@@ -56,8 +59,8 @@ document is under `examples/`.
 | Model registry | `registry.yaml` | The router configuration directory: `$AGENT_ROUTER_CONFIG_DIR`, by default `~/.config/agent-router` |
 | Trusted policy | `trusted-policy.yaml` | The same directory |
 | Local bindings | `bindings.local.yaml` | The same directory |
-| Project configuration | `.agent-router/project.yaml` | The commit a run is pinned to |
-| Project policy | `.agent-router/policy.yaml` | The commit a run is pinned to |
+| Project configuration | `.agent-router/project.yaml` | The commit a run is pinned to; for a project bound by a directory, that directory's `.agent-router/`, read like the files above |
+| Project policy | `.agent-router/policy.yaml` | The same |
 
 * **A document is plain YAML.** Mappings, lists and scalars; no anchors, aliases
   or explicit tags, no merge keys, no key written twice, at most one megabyte. A
@@ -169,6 +172,10 @@ configuration, and its order is the order of trust:
    directory, links resolved, must be a bound workspace of that project. A
    repository nested in a workspace, a linked worktree and a repository that
    declares the workspace as its work tree are not that workspace.
+   A project bound by a directory (`under`, its real path) has every repository
+   below it as a workspace whose repository is kept below it too and that
+   commits no project of its own, except the router's own in its state directory
+   ([ADR 0019](adr/0019-a-project-the-operator-holds.md)).
 3. **The commit**: the workspace's `HEAD` becomes the run's base revision.
 4. **The project's own documents at that commit**, read from git objects and
    never from the worktree; a symbolic link is not a document, replacement refs
@@ -177,7 +184,10 @@ configuration, and its order is the order of trust:
    file is a refusal). They can only narrow the ceiling. A document that does not
    validate, asks for more, names another project, does not define the
    repository the workspace is bound as, or reuses a version is
-   `invalid_configuration`, with every violation listed.
+   `invalid_configuration`, with every violation listed. For a project bound by
+   a directory these are the operator's files in `<directory>/.agent-router/`
+   instead, opened and judged like the operator's configuration, and nothing the
+   repository commits of the router is read ([ADR 0019](adr/0019-a-project-the-operator-holds.md)).
 
 The result (`RunConfiguration`) carries the caller, the mode, the workspace with
 its commit, the effective policy and the versions. A ledger records a run from
@@ -324,7 +334,7 @@ above.
 | Binding | Purpose | Notes |
 | --- | --- | --- |
 | `identities` | Maps a presented credential, or the local process, to a principal and tenant | One credential, one principal |
-| `projects[].workspaces` | Canonical absolute path of each repository of a project | The repository that really contains a request's working directory, links resolved, must be one of them |
+| `projects[].workspaces` | Canonical absolute path of each repository of a project (`path`), or one directory of the operator's, by its real path, below which every repository is one (`under`) | The repository that really contains a request's working directory, links resolved, must be one of them. A project bound by `under` has that one binding, and its documents are the operator's files in `<under>/.agent-router/` ([ADR 0019](adr/0019-a-project-the-operator-holds.md)) |
 | `endpoints` | MCP servers the router and its child runtimes may reach: stdio command (its program by its whole path, with `cwd` for the directory it is started in, `/` when none is named) or HTTP URL, and the tool profiles that get each one (`router`, `planner`, `reviewer`, `worker`) | One credential per endpoint, never an identity credential; behind GridCTL one gateway instance per tool surface (ADR 0007) |
 | `accounts` | Native runtime logins (`native:<name>`), their home, and the account the home is signed in to (`identity`: an address, optionally an organization or workspace) | The login stays inside the runtime. A subscription model of the registry is eligible only where its account is bound here for the same runtime and tenant; a binding without `identity` is used by no dispatch, since the client is asked whom it is signed in as before each one ([runtime.md](runtime.md)) |
 | `runtimes` | The program of each runtime adapter's client, by its whole path | One per adapter, never looked up on a `PATH`; an adapter without one runs nothing here ([runtime.md](runtime.md)) |

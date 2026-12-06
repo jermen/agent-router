@@ -1,0 +1,11 @@
+{
+  "why": "A workspace binding that names no place binds nothing.",
+  "base": "gateway.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/projects/0/workspaces/0/path"
+    }
+  ],
+  "error": "a workspace binding has a path or an under, not both and not neither"
+}

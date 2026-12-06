@@ -1,6 +1,6 @@
 # ADR 0009: Configuration loading, versions and reload
 
-Status: accepted (TCD-63)
+Status: accepted (TCD-63); a project bound by a directory is read from the operator's files instead ([ADR 0019](0019-a-project-the-operator-holds.md))
 
 ## Context
 

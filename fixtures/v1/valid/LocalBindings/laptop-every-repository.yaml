@@ -1,0 +1,30 @@
+contract_version: '1'
+identities:
+- principal: bob
+  tenant: acme
+projects:
+- project: anywhere
+  workspaces:
+  - repository: local
+    under: /home/bob
+accounts:
+- name: bob-claude
+  runtime_adapter: claude-code
+  tenant: acme
+  credential: native:bob-claude
+  home: /home/bob/.local/share/agent-router/logins/claude
+  identity:
+    email: bob@example.com
+- name: bob-codex
+  runtime_adapter: codex
+  tenant: acme
+  credential: native:bob-codex
+  home: /home/bob/.local/share/agent-router/logins/codex
+  identity:
+    email: bob@example.com
+runtimes:
+- runtime_adapter: claude-code
+  program: /home/bob/.local/share/claude/versions/2.1.336
+- runtime_adapter: codex
+  program: /opt/codex/0.173.0/bin/codex
+state_dir: /home/bob/.local/state/agent-router

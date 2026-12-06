@@ -68,7 +68,7 @@ from agent_router.contracts import (
     restricted,
     source_allowed,
 )
-from agent_router.contracts.identity import ConfigVersions
+from agent_router.contracts.identity import ConfigVersions, Lineage, RunIdentity
 from agent_router.contracts.lifecycle import Caller, LedgerError, ReferenceStore
 from agent_router.contracts.registry import ModelEntry
 
@@ -2447,3 +2447,818 @@ def test_config_directory_comes_from_the_environment(
     assert cli.main(["config", "check"]) == 1
     assert "missing or unreadable" in capsys.readouterr().err
     assert os.environ["AGENT_ROUTER_CONFIG_DIR"].endswith("missing")
+
+
+# --- a project the operator keeps: every repository below a directory (ADR 0019) --------------
+
+
+def _every_repository(base: Path) -> tuple[Installation, Path]:
+    """An installation whose project is bound by a directory of the operator's.
+
+    The repository below it commits nothing of the router; the project's documents
+    are the operator's files in ``<tree>/.agent-router/``.
+    """
+    tree = base / "tree"
+    repository = tree / "src" / "infra-live"
+    repository.mkdir(parents=True)
+    tree.chmod(0o755)
+    _git(repository, "init", "-q", "-b", "master")
+    _commit(repository, {"README.md": "nothing of the router here\n"}, "start")
+    installation = _install(base, "gateway.yaml", "alice", repository)
+    installation.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["projects"][0].update(
+            workspaces=[{"repository": "infra-live", "under": str(tree)}]
+        ),
+    )
+    for name, document in _project_files().items():
+        _write(tree / name, document)
+    return installation, tree
+
+
+def _head(repository: Path) -> str:
+    return _git(repository, "rev-parse", "HEAD")
+
+
+def test_a_directory_of_the_operators_binds_every_repository_below_it(tmp_path: Path) -> None:
+    installation, tree = _every_repository(tmp_path)
+    other = tree / "customers" / "dns"
+    other.mkdir(parents=True)
+    _git(other, "init", "-q", "-b", "main")
+    _commit(other, {"zone.txt": "example\n"})
+    (other / "deep").mkdir()
+
+    configuration = installation.configuration()
+    for repository, cwd in (
+        (installation.repository, installation.repository),
+        (other, other / "deep"),
+    ):
+        run = configuration.pin(
+            installation.principal, installation.request(workspace={"cwd": str(cwd)})
+        )
+        assert run.workspace.model_dump() == {
+            "repository": "infra-live",
+            "root": str(repository),
+            "base_revision": _head(repository),
+        }
+        assert (run.versions.project_config, run.versions.project_policy) == ("1", "1")
+        assert run.policy.max_sensitivity is Sensitivity.INTERNAL
+
+
+def test_a_repository_below_the_directory_that_commits_its_own_project_is_not_its_workspace(
+    tmp_path: Path,
+) -> None:
+    installation, _ = _every_repository(tmp_path)
+    assert installation.configuration().pin(installation.principal, installation.request())
+    # A repository that commits documents of its own speaks for itself: it is a project of its
+    # own, never a workspace of the operator's project whose checks would replace its own.
+    _commit(
+        installation.repository,
+        {
+            PROJECT_FILE: {**_fixture("ProjectConfig", "infra.yaml"), "project": "payroll"},
+            POLICY_FILE: {**_fixture("ProjectPolicy", "infra-inherit.yaml"), "version": "9"},
+        },
+    )
+    assert _refused(installation).code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_a_commit_that_adds_the_repository_s_own_project_while_it_is_pinned_is_not_pinned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit judged to have no documents of its own is the commit the run starts from."""
+    from agent_router.config import resolve
+
+    installation, _ = _every_repository(tmp_path)
+    head_of = resolve.head
+    before = _head(installation.repository)
+
+    def committed_after(root: str) -> str:
+        found = head_of(root)
+        _commit(
+            installation.repository,
+            {PROJECT_FILE: {**_fixture("ProjectConfig", "infra.yaml"), "project": "payroll"}},
+        )
+        return found
+
+    monkeypatch.setattr(resolve, "head", committed_after)
+    run = installation.configuration().pin(installation.principal, installation.request())
+    assert run.workspace.base_revision == before
+
+
+def test_a_checkout_another_project_binds_by_its_path_is_that_project_s(tmp_path: Path) -> None:
+    """Two projects over one checkout: the one that binds it by its path has it, for every
+    caller, whatever project a request names."""
+    installation, _ = _every_repository(tmp_path)
+    installation.rewrite(
+        TRUSTED_POLICY_FILE,
+        lambda trusted: trusted["grants"].append(
+            {**copy.deepcopy(trusted["grants"][0]), "project": "payroll"}
+        ),
+    )
+    installation.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["projects"].append(
+            {
+                "project": "payroll",
+                "workspaces": [{"repository": "infra-live", "path": str(installation.repository)}],
+            }
+        ),
+    )
+    assert _refused(installation).code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    # A checkout beside it, which no project binds by its path, is still the operator's.
+    beside = installation.repository.parent / "beside"
+    beside.mkdir()
+    _git(beside, "init", "-q", "-b", "master")
+    _commit(beside, {"README.md": "x\n"})
+    run = installation.configuration().pin(
+        installation.principal, installation.request(workspace={"cwd": str(beside)})
+    )
+    assert run.operators and run.workspace.root == str(beside)
+
+
+def _group_writable_policy(tree: Path) -> None:
+    (tree / POLICY_FILE).chmod(0o664)
+
+
+def _group_writable_directory(tree: Path) -> None:
+    (tree / ".agent-router").chmod(0o775)
+
+
+def _policy_by_link(tree: Path) -> None:
+    policy = tree / POLICY_FILE
+    copy_of = tree / "policy-copy.yaml"
+    copy_of.write_bytes(policy.read_bytes())
+    policy.unlink()
+    policy.symlink_to(copy_of)
+
+
+def _directory_by_link(tree: Path) -> None:
+    real = tree / "elsewhere"
+    (tree / ".agent-router").rename(real)
+    (tree / ".agent-router").symlink_to(real)
+
+
+def _no_policy(tree: Path) -> None:
+    (tree / POLICY_FILE).unlink()
+
+
+def _directory_in_a_repository(tree: Path) -> None:
+    _git(tree.parent, "init", "-q", "-b", "master")
+
+
+def _documents_in_a_repository(tree: Path) -> None:
+    # The usual dotfiles layout: the directory above is in no repository, the documents are.
+    _git(tree / ".agent-router", "init", "-q", "-b", "master")
+
+
+def test_a_repository_that_cannot_be_asked_about_is_no_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether ``.git`` is there cannot be asked: no answer is not "no", for root too."""
+    installation, _ = _every_repository(tmp_path)
+    asked = os.stat
+
+    def unsearchable(path: Any, *more: Any, **named: Any) -> os.stat_result:
+        if path == ".git" and named.get("dir_fd") is not None:
+            raise PermissionError(13, "Permission denied")
+        return asked(path, *more, **named)
+
+    monkeypatch.setattr(git_reader.os, "stat", unsearchable)
+    refused = _refused(installation)
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert "whether it lies in a repository cannot be told" in " ".join(
+        str(one) for one in refused.problems
+    )
+
+
+def test_files_that_only_share_git_s_names_are_no_repository(tmp_path: Path) -> None:
+    installation, tree = _every_repository(tmp_path)
+    for name in ("HEAD", "objects", "refs"):
+        (tree / name).write_text("inventory\n")
+    assert installation.configuration().pin(installation.principal, installation.request())
+    (tree / "objects").unlink()
+    (tree / "refs").unlink()
+    (tree / "objects").mkdir()
+    (tree / "refs").mkdir()
+    refused = _refused(installation)
+    assert "it lies in a repository" in " ".join(str(one) for one in refused.problems)
+
+
+@pytest.mark.parametrize("linked", ["objects", "refs"])
+def test_a_git_directory_whose_storage_is_a_link_is_one(tmp_path: Path, linked: str) -> None:
+    """Git follows a link to its object or ref storage, so the check does too."""
+    installation, tree = _every_repository(tmp_path)
+    storage = tmp_path / "storage"
+    (tree / "HEAD").write_text("ref: refs/heads/master\n")
+    for name in ("objects", "refs"):
+        (storage / name).mkdir(parents=True)
+        if name == linked:
+            (tree / name).symlink_to(storage / name)
+        else:
+            (tree / name).mkdir()
+    found = subprocess.run(
+        ["git", "rev-parse", "--absolute-git-dir"],
+        cwd=tree / "src",
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"},
+    )
+    assert found.stdout.strip() == str(tree), found.stderr
+    refused = _refused(installation)
+    assert "it lies in a repository" in " ".join(str(one) for one in refused.problems)
+
+
+def test_both_missing_documents_are_named(tmp_path: Path) -> None:
+    installation, tree = _every_repository(tmp_path)
+    (tree / PROJECT_FILE).unlink()
+    (tree / POLICY_FILE).unlink()
+    problems = " ".join(str(one) for one in _refused(installation).problems)
+    assert f"{PROJECT_FILE}: (file): missing" in problems
+    assert f"{POLICY_FILE}: (file): missing" in problems
+
+
+@pytest.mark.parametrize(
+    ("spoil", "message"),
+    [
+        (_group_writable_policy, ".agent-router/policy.yaml: (file): writable by group or others"),
+        (_group_writable_directory, "(directory): writable by group or others"),
+        (_policy_by_link, ".agent-router/policy.yaml: (file): a symbolic link"),
+        (_directory_by_link, "(directory): no directory .agent-router of its own there"),
+        (_no_policy, ".agent-router/policy.yaml: (file): missing or unreadable"),
+        (_directory_in_a_repository, "(directory): it lies in a repository"),
+        (_documents_in_a_repository, "(directory): it lies in a repository"),
+    ],
+)
+def test_the_documents_of_an_operators_project_are_the_operators_own(
+    tmp_path: Path, spoil: Callable[[Path], None], message: str
+) -> None:
+    installation, tree = _every_repository(tmp_path)
+    spoil(tree)
+    refused = _refused(installation)
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert message in " ".join(str(problem) for problem in refused.problems)
+
+
+def test_only_a_repository_below_the_directory_is_a_workspace_of_it(tmp_path: Path) -> None:
+    installation, tree = _every_repository(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    _git(outside, "init", "-q", "-b", "master")
+    _commit(outside, {"README.md": "x\n"})
+    # A run's own repository, in the router's state directory below the operator's directory.
+    state = tree / "state"
+    installation.rewrite(BINDINGS_FILE, lambda bindings: bindings.update(state_dir=str(state)))
+    owned = state / "runs" / "run_x"
+    owned.mkdir(parents=True)
+    _git(owned, "init", "-q", "-b", "master")
+    _commit(owned, {"README.md": "x\n"})
+    # The directory itself, outside of every repository.
+    for cwd in (outside, owned, tree):
+        refused = _refused(installation, workspace={"cwd": str(cwd)})
+        assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    # A state directory named through a link is the same directory.
+    (tmp_path / "state-link").symlink_to(state)
+    installation.rewrite(
+        BINDINGS_FILE, lambda bindings: bindings.update(state_dir=str(tmp_path / "state-link"))
+    )
+    refused = _refused(installation, workspace={"cwd": str(owned)})
+    assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_a_directory_named_through_a_link_binds_nothing_and_says_why(tmp_path: Path) -> None:
+    """Who controls a link's name, and the directories above it, is not shown by the walk to
+    the directory it leads to: a directory is bound by its real path."""
+    installation, tree = _every_repository(tmp_path)
+    store = installation.store()
+    configuration = Configuration(store)
+    run = configuration.pin(installation.principal, installation.request())
+    (tmp_path / "tree-link").symlink_to(tree)
+    installation.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["projects"][0].update(
+            workspaces=[{"repository": "infra-live", "under": str(tmp_path / "tree-link")}]
+        ),
+    )
+    refused = _refused(installation)
+    assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    assert f"{tmp_path / 'tree-link'} is named through a link" in str(refused)
+    assert store.reload().applied
+    assert configuration.refresh(run) is None
+
+
+def _identity_of(run: Any, request: TaskRequest, number: int = 0) -> RunIdentity:
+    run_id = f"run_{number:032x}"
+    return RunIdentity(
+        contract_version="1",
+        run_id=run_id,
+        principal=run.principal,
+        project=run.accepted.project,
+        workspace=run.workspace,
+        mode=run.mode,
+        config_versions=run.versions,
+        request_fingerprint="sha256:" + "0" * 64,
+        idempotency_key=request.idempotency_key,
+        lineage=Lineage(root_run_id=run_id, depth=0),
+        created_at=NOW,
+    )
+
+
+def _versioned(tree: Path, version: str, budget: str = "0.50") -> None:
+    _write(tree / PROJECT_FILE, {**_fixture("ProjectConfig", "infra.yaml"), "version": version})
+    _write(
+        tree / POLICY_FILE,
+        {
+            **_fixture("ProjectPolicy", "infra-narrowing.yaml"),
+            "version": version,
+            "budget": {"max_cost_usd": budget, "max_agent_runs": 2, "max_parallel": 1},
+        },
+    )
+
+
+def test_a_run_of_an_operators_project_keeps_the_documents_it_was_accepted_under(
+    tmp_path: Path,
+) -> None:
+    installation, tree = _every_repository(tmp_path)
+    configuration = Configuration(installation.store())
+    request = installation.request()
+    first = configuration.pin(installation.principal, request)
+    accepted = _identity_of(first, request, 1)
+    assert configuration.restore(accepted, first.repository).definition == first.definition
+
+    # The operator raises the version while the run waits in the queue: the run is restored
+    # under what it was accepted under, a new run under the new documents.
+    _versioned(tree, "2")
+    second = configuration.pin(installation.principal, request)
+    assert (second.versions.project_config, second.versions.project_policy) == ("2", "2")
+    again = configuration.restore(accepted, first.repository)
+    assert again.definition == first.definition and again.versions == first.versions
+    assert configuration.restore(
+        _identity_of(second, request, 2), second.repository
+    ).definition == (second.definition)
+    assert configuration.refresh(again) is not None
+
+    # What was kept is held to its digests: changed, it is not the run's any more.
+    for kept in (installation.state / "project-documents").glob("*.pair"):
+        header, sizes, rest = kept.read_bytes().split(b"\n", 2)
+        size = int(sizes.split()[0])
+        policy = yaml.safe_load(rest[size:])
+        policy["budget"] = {"max_cost_usd": "99.00", "max_agent_runs": 2, "max_parallel": 1}
+        changed = yaml.safe_dump(policy).encode()
+        kept.write_bytes(b"%s\n%d %d\n%s%s" % (header, size, len(changed), rest[:size], changed))
+    with pytest.raises(Refused) as refused:
+        configuration.restore(accepted, first.repository)
+    assert refused.value.code is ErrorCode.INVALID_CONFIGURATION
+
+
+def test_a_run_whose_versions_this_router_never_recorded_is_not_restored(tmp_path: Path) -> None:
+    installation, _ = _every_repository(tmp_path)
+    request = installation.request()
+    run = installation.configuration().pin(installation.principal, request)
+    # Another router's log: the versions are not known to stand for anything here.
+    with pytest.raises(Refused) as refused:
+        installation.configuration().restore(_identity_of(run, request), run.repository)
+    assert refused.value.code is ErrorCode.INVALID_CONFIGURATION
+    assert "not recorded as accepted" in " ".join(str(one) for one in refused.value.problems)
+
+
+def test_a_workspace_no_longer_bound_is_refused_before_anything_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.config import resolve
+
+    installation, _ = _every_repository(tmp_path)
+    store = installation.store()
+    configuration = Configuration(store)
+    request = installation.request()
+    run = configuration.pin(installation.principal, request)
+    installation.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["projects"][0].update(
+            workspaces=[{"repository": "infra-live", "under": str(tmp_path / "other")}]
+        ),
+    )
+    assert store.reload().applied
+
+    def unread(*_: object) -> None:
+        raise AssertionError("no reader is asked for an unbound workspace")
+
+    for reader in ("read_definition", "read_operator_definition", "kept_operator_definition"):
+        monkeypatch.setattr(resolve, reader, unread)
+    assert configuration.refresh(run) is None
+    with pytest.raises(Refused) as refused:
+        configuration.restore(_identity_of(run, request), run.repository)
+    assert refused.value.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_a_checkout_that_moved_after_it_was_accepted_is_not_the_one_bound(
+    tmp_path: Path,
+) -> None:
+    installation, tree = _every_repository(tmp_path)
+    configuration = Configuration(installation.store())
+    request = installation.request()
+    run = configuration.pin(installation.principal, request)
+    installation.repository.rename(tree / "src" / "moved")
+    assert configuration.refresh(run) is None
+    with pytest.raises(Refused) as refused:
+        configuration.restore(_identity_of(run, request), run.repository)
+    assert refused.value.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_a_run_does_not_change_where_its_documents_come_from(tmp_path: Path) -> None:
+    installation, _ = _every_repository(tmp_path)
+    store = installation.store()
+    configuration = Configuration(store)
+    request = installation.request()
+    run = configuration.pin(installation.principal, request)
+    # The same checkout, now bound by its path: its documents would be its own commits.
+    installation.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["projects"][0].update(
+            workspaces=[{"repository": "infra-live", "path": str(installation.repository)}]
+        ),
+    )
+    assert store.reload().applied
+    assert configuration.refresh(run) is None
+    with pytest.raises(Refused):
+        configuration.restore(_identity_of(run, request), run.repository)
+
+
+def test_a_pin_takes_a_pair_of_documents_that_held_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation, tree = _every_repository(tmp_path)
+    read_at = git_reader.read_at
+    reads: list[str] = []
+
+    def updated_between(directory: int, name: str, document: str, *more: Any) -> bytes:
+        data = read_at(directory, name, document, *more)
+        reads.append(name)
+        if reads == ["project.yaml"]:
+            # The operator's update lands between the two files: (1, 1) to (2, 1) to (2, 2).
+            _versioned(tree, "2")
+        return data
+
+    monkeypatch.setattr(git_reader, "read_at", updated_between)
+    run = installation.configuration().pin(installation.principal, installation.request())
+    assert (run.versions.project_config, run.versions.project_policy) == ("2", "2")
+
+
+def test_documents_that_keep_changing_are_refused_to_be_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation, tree = _every_repository(tmp_path)
+    read_at = git_reader.read_at
+    versions = iter(range(2, 100))
+
+    def always_moving(directory: int, name: str, document: str, *more: Any) -> bytes:
+        data = read_at(directory, name, document, *more)
+        if name == "policy.yaml":
+            _versioned(tree, str(next(versions)))
+        return data
+
+    monkeypatch.setattr(git_reader, "read_at", always_moving)
+    refused = _refused(installation)
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert "changed while they were read" in " ".join(str(one) for one in refused.problems)
+
+
+def test_a_link_on_the_way_to_the_documents_is_not_followed(tmp_path: Path) -> None:
+    _, tree = _every_repository(tmp_path)
+    (tmp_path / "tree-link").symlink_to(tree)
+    with pytest.raises(ConfigError) as refused:
+        git_reader.read_operator_definition(str(tmp_path / "tree-link"), "a" * 40)
+    assert "on the way there is a link" in " ".join(_problems(refused.value))
+
+
+def test_a_directory_that_resolves_to_the_root_binds_nothing(tmp_path: Path) -> None:
+    installation, _ = _every_repository(tmp_path)
+    (tmp_path / "everything").symlink_to("/")
+    installation.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["projects"][0].update(
+            workspaces=[{"repository": "infra-live", "under": str(tmp_path / "everything")}]
+        ),
+    )
+    assert _refused(installation).code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_a_checkout_in_the_state_directory_is_nobody_s_by_its_path_either(
+    gateway: Installation, tmp_path: Path
+) -> None:
+    # Its checkout there, the repository it keeps its commits in elsewhere.
+    state = tmp_path / "state"
+    linked = state / "runs" / "run_x"
+    linked.parent.mkdir(parents=True)
+    _git(gateway.repository, "worktree", "add", "-q", "-b", "linked", str(linked))
+    gateway.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: (
+            bindings["projects"][0]["workspaces"][0].update(path=str(linked)),
+            bindings.update(state_dir=str(state)),
+        ),
+    )
+    assert _refused(gateway, workspace={"cwd": str(linked)}).code is (
+        ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    )
+    # Both there.
+    gateway.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: (
+            bindings["projects"][0]["workspaces"][0].update(path=str(gateway.repository)),
+            bindings.update(state_dir=str(gateway.repository.parent)),
+        ),
+    )
+    assert _refused(gateway).code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_a_linked_worktree_is_a_workspace_only_with_its_repository_below_the_directory(
+    tmp_path: Path,
+) -> None:
+    installation, tree = _every_repository(tmp_path)
+    inside = tree / "src" / "linked"
+    _git(installation.repository, "worktree", "add", "-q", "-b", "inside", str(inside))
+    run = installation.configuration().pin(
+        installation.principal, installation.request(workspace={"cwd": str(inside)})
+    )
+    assert run.workspace.root == str(inside)
+    # A checkout below the directory whose commits would go to a repository outside it.
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    _git(outside, "init", "-q", "-b", "master")
+    _commit(outside, {"README.md": "x\n"})
+    visiting = tree / "src" / "visiting"
+    _git(outside, "worktree", "add", "-q", "-b", "visiting", str(visiting))
+    refused = _refused(installation, workspace={"cwd": str(visiting)})
+    assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_a_checkout_whose_repository_is_kept_in_the_state_directory_is_nobody_s(
+    gateway: Installation, tmp_path: Path
+) -> None:
+    state = tmp_path / "state"
+    kept = state / "runs" / "run_x"
+    kept.mkdir(parents=True)
+    _git(kept, "init", "-q", "-b", "master")
+    _commit(kept, _project_files())
+    linked = tmp_path / "linked"
+    _git(kept, "worktree", "add", "-q", "-b", "linked", str(linked))
+    gateway.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: (
+            bindings["projects"][0]["workspaces"][0].update(path=str(linked)),
+            bindings.update(state_dir=str(state)),
+        ),
+    )
+    refused = _refused(gateway, workspace={"cwd": str(linked)})
+    assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+
+
+def test_the_hook_finds_the_project_of_a_checkout_named_through_a_link(tmp_path: Path) -> None:
+    from agent_router.client.routing import project_of
+
+    checkout = tmp_path / "checkout"
+    _write(checkout / PROJECT_FILE, {"project": "infra"})
+    (checkout / "src").mkdir()
+    shortcuts = tmp_path / "shortcuts"
+    _write(shortcuts / PROJECT_FILE, {"project": "payroll"})
+    (shortcuts / "infra").symlink_to(checkout / "src")
+    assert project_of(str(shortcuts / "infra")) == "infra"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "workspace-with-a-path-and-an-under.json",
+        "workspace-without-a-place.json",
+        "workspace-under-the-root.json",
+        "operator-project-with-another-workspace.json",
+    ],
+)
+def test_a_workspace_binding_the_router_refuses_fails_the_schema_too(name: str) -> None:
+    from jsonschema import Draft202012Validator
+
+    from agent_router.contracts import harness
+
+    [fixture] = [
+        one
+        for one in harness.fixtures(ROOT)
+        if one.contract == "LocalBindings" and one.id.endswith(name)
+    ]
+    schema = harness.json_schemas()["LocalBindings"]
+    document = json.loads(json.dumps(fixture.document, default=str))
+    assert not Draft202012Validator(schema).is_valid(document)
+
+
+def _on_disk(installation: Installation) -> Configuration:
+    """A configuration whose version log is the one on disk, as a supervisor's is."""
+    log = FileVersionLog(installation.state / VERSION_LOG_FILE)
+    return Configuration(ConfigStore(installation.directory, log))
+
+
+def test_every_pair_that_was_read_is_read_back_after_a_restart(tmp_path: Path) -> None:
+    """Both documents within their own limit; the two together over it, as a pair is kept."""
+    installation, tree = _every_repository(tmp_path)
+    padding = "#" + "x" * 1000 + "\n"
+    for name, size in ((PROJECT_FILE, 1_000_000), (POLICY_FILE, 300_000)):
+        text = (tree / name).read_text()
+        _write(tree / name, text + padding * (size // len(padding)))
+    assert (tree / PROJECT_FILE).stat().st_size + (tree / POLICY_FILE).stat().st_size > MAX_BYTES
+    request = installation.request()
+    run = _on_disk(installation).pin(installation.principal, request)
+    restored = _on_disk(installation).restore(_identity_of(run, request), run.repository)
+    assert restored.definition == run.definition and restored.versions == run.versions
+
+
+def test_a_pair_already_kept_is_not_written_again_and_a_short_write_is_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation, _ = _every_repository(tmp_path)
+    request = installation.request()
+    first = _on_disk(installation).pin(installation.principal, request)
+    [kept] = (installation.state / "project-documents").glob("*.pair")
+    whole = kept.read_bytes()
+    inode = kept.stat().st_ino
+    written = os.write
+
+    def half(handle: int, data: Any) -> int:
+        # Only the writes of a kept pair take part of what they are given.
+        if "project-documents" in os.readlink(f"/proc/self/fd/{handle}"):
+            data = bytes(data)[: max(1, len(data) // 2)]
+        return written(handle, data)
+
+    monkeypatch.setattr(git_reader.os, "write", half)
+    second = _on_disk(installation).pin(installation.principal, request)
+    # Still what its digests say: kept as it was, not written again.
+    assert kept.stat().st_ino == inode and kept.read_bytes() == whole
+    kept.unlink()
+    third = _on_disk(installation).pin(installation.principal, request)
+    assert kept.read_bytes() == whole
+    monkeypatch.undo()
+    for number, run in enumerate((first, second, third)):
+        assert _on_disk(installation).restore(
+            _identity_of(run, request, number), run.repository
+        ).definition == (run.definition)
+
+
+def test_a_pair_left_by_a_write_whose_flush_failed_is_taken_only_once_it_is_flushed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation, _ = _every_repository(tmp_path)
+    request = installation.request()
+    synced = os.fsync
+    flushed: list[str] = []
+
+    def failing(handle: int) -> None:
+        where = os.readlink(f"/proc/self/fd/{handle}")
+        if where.endswith("/project-documents"):
+            flushed.append(where)
+            raise OSError(5, "Input/output error")
+        synced(handle)
+
+    monkeypatch.setattr(git_reader.os, "fsync", failing)
+    for attempt in (1, 2):
+        with pytest.raises(Refused) as refused:
+            _on_disk(installation).pin(installation.principal, request)
+        assert "could not be written" in " ".join(str(one) for one in refused.value.problems)
+        # The copy is there to be seen, and what its digests say; its name was never flushed.
+        assert len(list((installation.state / "project-documents").glob("*.pair"))) == 1
+        assert len(flushed) == attempt
+    monkeypatch.undo()
+    run = _on_disk(installation).pin(installation.principal, request)
+    assert _on_disk(installation).restore(
+        _identity_of(run, request), run.repository
+    ).definition == (run.definition)
+
+
+def test_a_temporary_name_that_is_taken_is_left_to_whoever_took_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation, _ = _every_repository(tmp_path)
+    request = installation.request()
+    _on_disk(installation).pin(installation.principal, request)
+    [kept] = (installation.state / "project-documents").glob("*.pair")
+    whole = kept.read_bytes()
+    kept.unlink()
+    taken = kept.parent / f".{kept.name}.00000000"
+    taken.write_bytes(b"somebody else's\n")
+    nonces = iter(["00000000", "11111111"])
+    monkeypatch.setattr(git_reader, "_nonce", lambda: next(nonces))
+    run = _on_disk(installation).pin(installation.principal, request)
+    assert taken.read_bytes() == b"somebody else's\n" and kept.read_bytes() == whole
+    assert not (kept.parent / f".{kept.name}.11111111").exists()
+    assert _on_disk(installation).restore(_identity_of(run, request), run.repository)
+
+
+def test_a_kept_directory_that_cannot_be_made_is_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation, _ = _every_repository(tmp_path)
+    made = os.mkdir
+
+    def refused_there(path: Any, *more: Any, **named: Any) -> None:
+        if path == "project-documents":
+            raise PermissionError(13, "Permission denied")
+        made(path, *more, **named)
+
+    monkeypatch.setattr(git_reader.os, "mkdir", refused_there)
+    refused = _refused(installation)
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert "project-documents: (directory): could not be made" in " ".join(
+        str(one) for one in refused.problems
+    )
+
+
+def test_half_a_release_is_no_release(tmp_path: Path) -> None:
+    """A release names one version in both documents; going back to one is a release too."""
+    installation, tree = _every_repository(tmp_path)
+    configuration = _on_disk(installation)
+    one = configuration.pin(installation.principal, installation.request())
+    accepted = {name: (tree / name).read_bytes() for name in (PROJECT_FILE, POLICY_FILE)}
+    # The operator wrote the new project document and has not written the policy yet.
+    _write(tree / PROJECT_FILE, {**_fixture("ProjectConfig", "infra.yaml"), "version": "2"})
+    refused = _refused(installation)
+    assert refused.code is ErrorCode.INVALID_CONFIGURATION
+    assert "a release names one version in both" in " ".join(str(p) for p in refused.problems)
+    _versioned(tree, "2")
+    two = configuration.pin(installation.principal, installation.request())
+    assert (two.versions.project_config, two.versions.project_policy) == ("2", "2")
+    for name, data in accepted.items():
+        (tree / name).write_bytes(data)
+    again = configuration.pin(installation.principal, installation.request())
+    assert again.versions == one.versions and again.definition == one.definition
+
+
+def test_a_state_directory_that_cannot_be_resolved_is_not_its_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.config import resolve
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    # Missing names at the end follow the part that is there, links resolved.
+    assert resolve._resolved(str(tmp_path / "link" / "state" / "x")) == str(real / "state" / "x")
+    resolved = os.path.realpath
+
+    def unsearchable(path: Any, *more: Any, **named: Any) -> str:
+        if str(path).startswith(str(real)):
+            raise PermissionError(13, "Permission denied")
+        return resolved(path, *more, **named)
+
+    monkeypatch.setattr(resolve.os.path, "realpath", unsearchable)
+    assert resolve._resolved(str(real / "state")) is None
+
+
+def test_a_link_to_a_directory_not_made_yet_leaves_the_state_directory_unknown(
+    tmp_path: Path,
+) -> None:
+    """Where the link leads would change the moment its target is made."""
+    from agent_router.config import resolve
+
+    (tmp_path / "alias").symlink_to(tmp_path / "future")
+    assert resolve._resolved(str(tmp_path / "alias" / "state")) is None
+    assert resolve._resolved(str(tmp_path / "missing" / "state")) == str(
+        tmp_path / "missing" / "state"
+    )
+    (tmp_path / "future").mkdir()
+    assert resolve._resolved(str(tmp_path / "alias" / "state")) == str(
+        tmp_path / "future" / "state"
+    )
+
+
+def test_a_git_directory_whose_name_ends_in_a_space_is_one_directory_to_both(
+    tmp_path: Path,
+) -> None:
+    from agent_router.ledger.workspaces import common_dir
+
+    installation, tree = _every_repository(tmp_path)
+    checkout = tree / "src" / "spaced"
+    checkout.mkdir()
+    _git(checkout, "init", "-q", "-b", "master", "--separate-git-dir", str(tree / "meta "))
+    _commit(checkout, {"README.md": "x\n"})
+    run = installation.configuration().pin(
+        installation.principal, installation.request(workspace={"cwd": str(checkout)})
+    )
+    assert run.repository is not None and run.repository.path == str(tree / "meta ")
+    assert common_dir(checkout) == Path(run.repository.path)
+
+
+def test_git_s_answer_is_a_path_only_when_it_is_one_that_is_there(tmp_path: Path) -> None:
+    spaced = tmp_path / "meta "
+    spaced.mkdir()
+    (tmp_path / "link").symlink_to(spaced)
+    assert git_reader.git_path(f"{tmp_path / 'link'}\n".encode()) == str(spaced)
+    for answer in (b"", b"relative\n", f"{tmp_path / 'gone'}\n".encode(), b"/a\nb\n"):
+        assert git_reader.git_path(answer) is None
+
+
+def test_a_run_s_commits_go_where_they_went_when_it_was_bound(gateway: Installation) -> None:
+    """A checkout still bound by its path, whose repository was moved elsewhere since."""
+    configuration = Configuration(gateway.store())
+    run = configuration.pin(gateway.principal, gateway.request())
+    assert configuration.refresh(run) is not None
+    moved = gateway.repository.parent / "moved-git"
+    (gateway.repository / ".git").rename(moved)
+    (gateway.repository / ".git").write_text(f"gitdir: {moved}\n")
+    assert configuration.refresh(run) is None

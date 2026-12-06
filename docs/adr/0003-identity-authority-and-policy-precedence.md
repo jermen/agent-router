@@ -64,8 +64,10 @@ unknown project gives the same `project_not_authorized`.
 The request's working directory is a string. The router does not compare strings:
 it asks a trusted resolver (the file system, through git) for the top level of the
 repository that really contains that directory, with symbolic links resolved. That
-top level must be exactly a workspace bound to the project. A link that leads out
-of the workspace, a different repository nested inside it and a directory in no
+top level must be exactly a workspace bound to the project, or lie below a
+directory the project is bound by ([ADR 0019](0019-a-project-the-operator-holds.md),
+which adds the conditions for that). A link that leads out of the workspace, a
+different repository nested inside an exactly bound one and a directory in no
 repository all answer `workspace_not_authorized`.
 
 The resolved root and its base revision are pinned in the run identity. Every
