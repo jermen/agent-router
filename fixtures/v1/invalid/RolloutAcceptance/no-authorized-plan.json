@@ -1,0 +1,11 @@
+{
+  "why": "Without the digest of the authorized rollout plan, any plan would be taken for it.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/rollout_digest"
+    }
+  ],
+  "error": "rollout_digest"
+}

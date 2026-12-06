@@ -15,7 +15,9 @@ see ``effective_policy``.
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
@@ -60,14 +62,67 @@ def _within(uri: str, root: str) -> bool:
 # --- portable project configuration -----------------------------------------------------------
 
 
+#: What controls a known tool's run besides its argument vector, by the names the tool looks
+#: for, wherever in the repository they lie: a file a patch adds is matched as much as one it
+#: changes. The tool is the program the check runs, or the module ``python -m`` runs; a word
+#: elsewhere in the argument vector names no tool. ADR 0020 lists them.
+TOOL_DEFINITIONS: dict[str, tuple[str, ...]] = {
+    "pytest": (
+        "**/conftest.py",
+        "**/pytest.toml",
+        "**/.pytest.toml",
+        "**/pytest.ini",
+        "**/.pytest.ini",
+        "**/pyproject.toml",
+        "**/tox.ini",
+        "**/setup.cfg",
+    ),
+    # A configuration may ``extend`` another, of any name: every TOML file may be one.
+    "ruff": ("**/pyproject.toml", "**/ruff.toml", "**/.ruff.toml", "**/*.toml"),
+    "mypy": ("**/mypy.ini", "**/.mypy.ini", "**/pyproject.toml", "**/setup.cfg"),
+    "terraform": ("**/.terraform/**", "**/.terraformrc", "**/terraform.rc"),
+}
+#: What Python itself reads before the program it runs, when it starts in the repository.
+PYTHON_DEFINITIONS = ("**/sitecustomize.py", "**/usercustomize.py", "**/*.pth")
+_PYTHONS = frozenset({"python", "python3"})
+#: The options of a known tool whose value is a file it reads to decide how it judges.
+_FILE_OPTIONS: dict[str, frozenset[str]] = {
+    "pytest": frozenset({"-c", "--config-file"}),
+    "ruff": frozenset({"--config"}),
+    "mypy": frozenset({"--config-file"}),
+    "terraform": frozenset(),
+}
+#: Options the router does not follow: what they load is not known from the argument vector.
+_UNFOLLOWED: dict[str, frozenset[str]] = {
+    "pytest": frozenset({"-p"}),
+    "ruff": frozenset(),
+    "mypy": frozenset(),
+    "terraform": frozenset(),
+}
+#: Python's own options without a value, and those with one.
+_PYTHON_FLAGS = frozenset(
+    {"-b", "-bb", "-B", "-d", "-E", "-i", "-I", "-O", "-OO", "-P", "-q", "-s", "-S", "-u", "-v"}
+)
+_PYTHON_VALUED = frozenset({"-W", "-X"})
+
+
 class CheckDef(Contract):
     """A deterministic check: an argument vector run by the trusted runner, or a CI job.
 
     The argument vector of a local check is read from the pinned base revision,
-    so a patch cannot change it. A CI job is different: the pipeline runs whatever
-    the pushed revision defines. ``ci_definition`` therefore names the files that
-    define the job; a patch that changes one of them is not accepted on that job's
-    evidence (``agent_router.contracts.gate``).
+    so a patch cannot change it. What the program it names reads from the
+    revision can: a script, a linter's configuration, a test helper. Those
+    files are the check's definition: what ``definition`` names, and for a tool
+    the router knows, what it reads besides (``TOOL_DEFINITIONS``). A local
+    check of another program names its definition: one that names none is not
+    taken, as nothing would tell a patch that changes how it judges from one
+    it judges. Everything else the check reads is what it judges.
+
+    A CI job is different again: the pipeline runs whatever the pushed
+    revision defines, and ``ci_definition`` names the files that define the
+    job. A patch that changes a file of either list is not accepted on that
+    check's evidence (``agent_router.contracts.gate``): the change goes to a
+    person.
     """
 
     id: Slug
@@ -75,6 +130,7 @@ class CheckDef(Contract):
     argv: tuple[Annotated[str, StringConstraints(min_length=1, max_length=500)], ...] | None = None
     ci_job: ShortText | None = None
     ci_definition: tuple[str, ...] = ()
+    definition: tuple[str, ...] = ()
     timeout_s: int = Field(ge=1, le=7200, default=900)
 
     @model_validator(mode="after")
@@ -83,13 +139,150 @@ class CheckDef(Contract):
             raise ValueError("a check is either an argument vector or a CI job")
         if (self.ci_job is not None) != bool(self.ci_definition):
             raise ValueError("a CI job names the files that define it, a local check has none")
-        if not all(is_relative_glob(pattern) for pattern in self.ci_definition):
+        if self.ci_job is not None and self.definition:
+            raise ValueError(
+                "a CI job's files are its ci_definition; definition is a local check's"
+            )
+        if not all(is_relative_glob(p) for p in (*self.ci_definition, *self.definition)):
             raise ValueError("a check has a definition path outside the repository")
+        if self.argv is not None and not self.definition and not reading(self.argv).followed:
+            raise ValueError(
+                "a local check names the files that decide how it judges (definition), unless "
+                "it runs a tool the router knows in a form it follows"
+            )
+        program = self.argv[0] if self.argv else ""
+        if "/" in program and not program.startswith("/"):
+            # A program of the repository is the check's own file: a change of it is a change
+            # of the check, which only a definition that names it can tell.
+            name = posixpath.normpath(program)
+            if name.startswith("../") or not any(glob_matches(g, name) for g in self.definition):
+                raise ValueError("a check's program in the repository is part of its definition")
         return self
 
+    def definitions(self) -> tuple[str, ...]:
+        """The globs of this check's definition: its own, and what the tool it runs reads."""
+        implied = reading(self.argv).globs if self.argv else ()
+        return tuple(dict.fromkeys((*self.ci_definition, *self.definition, *implied)))
+
     def defined_by(self, paths: Iterable[str]) -> bool:
-        """Whether any of the paths is part of this CI job's definition."""
-        return any(glob_matches(glob, path) for path in paths for glob in self.ci_definition)
+        """Whether any of the paths is part of this check's definition."""
+        globs = self.definitions()
+        return any(glob_matches(glob, path) for path in paths for glob in globs)
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What a check's invocation shows it reads.
+
+    ``globs``: the files of the repository it reads to decide, as far as the
+    router can name them. ``followed``: the router can name all of them;
+    otherwise the check names its definition, and what is known is kept
+    beside it. ``operators``: files it is given by their whole path, which
+    must be the operator's installation, outside the revision (the runner
+    holds them to that before it runs the check).
+    """
+
+    globs: tuple[str, ...]
+    followed: bool
+    operators: tuple[str, ...] = ()
+
+
+def reading(argv: tuple[str, ...]) -> Reading:
+    """What a known tool run by ``argv`` reads to decide (``Reading``).
+
+    Followed: ``<tool> ...`` and ``python[3] [options] -m <tool> ...`` for the
+    tools of ``TOOL_DEFINITIONS``, and ``python[3] [options] <script>``, where
+    the script may be a directory Python runs (its ``__main__.py``, and what
+    it imports beside it). A file of the repository the tool is given to
+    decide by (a configuration, a pytest argument file ``@<file>``, the
+    script) is part of it, as are the names the tool looks for; one named by
+    its whole path is the operator's. Not followed: a wrapper (``make``,
+    ``sh``, ``env``), another module, ``-c``, an option whose effect is not
+    known, a file named above the repository's root or by a pattern.
+    """
+    found: list[str] = []
+    operators: list[str] = []
+
+    def unfollowed() -> Reading:
+        return Reading(tuple(dict.fromkeys(found)), False, tuple(operators))
+
+    program = argv[0]
+    if "/" in program and not program.startswith("/"):
+        return unfollowed()
+    name = posixpath.basename(program)
+    rest = list(argv[1:])
+    if name in _PYTHONS:
+        found += PYTHON_DEFINITIONS
+        while rest and rest[0] in _PYTHON_FLAGS | _PYTHON_VALUED:
+            option = rest.pop(0)
+            if option in _PYTHON_VALUED:
+                if not rest:
+                    return unfollowed()
+                rest.pop(0)
+        if not rest or rest[0].startswith("-") and rest[0] != "-m":
+            return unfollowed()
+        if rest[0] != "-m":
+            if rest[0].startswith("/"):
+                operators.append(rest[0])
+                return Reading(tuple(found), True, tuple(operators))
+            script = _repository_file(rest[0])
+            if script is None:
+                return unfollowed()
+            # A directory runs its ``__main__.py`` and imports what lies beside it.
+            found += (script, f"{script}/**")
+            return Reading(tuple(found), True)
+        if len(rest) < 2:
+            return unfollowed()
+        name, rest = rest[1], rest[2:]
+    if name not in TOOL_DEFINITIONS:
+        return unfollowed()
+    found += TOOL_DEFINITIONS[name]
+    files, skipped = _FILE_OPTIONS[name], _UNFOLLOWED[name]
+    followed = True
+    words = iter(rest)
+    for word in words:
+        if name == "pytest" and word.startswith("@"):
+            # An argument file: its lines are arguments the router does not read.
+            named = _repository_file(word[1:])
+            if word[1:].startswith("/"):
+                operators.append(word[1:])
+            elif named is not None:
+                found.append(named)
+            followed = False
+            continue
+        option, given, value = word.partition("=")
+        # A short option may hold its value: ``-ptests.plugin``, ``-cci/pytest.ini``.
+        short = word[:2]
+        if len(word) > 2 and not word.startswith("--") and short in skipped | files:
+            option, given, value = short, "=", word[2:]
+        if option in skipped:
+            followed = False
+            continue
+        if option not in files:
+            continue
+        value = value if given else next(words, "")
+        if name == "ruff" and "=" in value and not value.endswith(".toml"):
+            # Ruff takes a setting inline as well: ``--config "line-length = 100"``.
+            continue
+        if value.startswith("/"):
+            operators.append(value)
+            continue
+        named = _repository_file(value)
+        if named is None:
+            followed = False
+            continue
+        found.append(named)
+    return Reading(tuple(dict.fromkeys(found)), followed, tuple(operators))
+
+
+def _repository_file(word: str) -> str | None:
+    """A file of the repository a word names, as a definition matches it, or ``None``."""
+    if not word or word.startswith("/") or any(mark in word for mark in "*?[]{}"):
+        return None
+    path = posixpath.normpath(word)
+    if path in (".", "..") or path.startswith("../"):
+        return None
+    return path
 
 
 class RepositoryDef(Contract):

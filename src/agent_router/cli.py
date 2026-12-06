@@ -44,6 +44,7 @@ from .interface import Unsent as Unsent_
 from .interface import refusal
 from .interface.wire import directory as installation
 from .interface.wire import supervisor
+from .rollout import simulate
 from .telemetry import by_model, by_task_class, render, ticket_summary
 
 if TYPE_CHECKING:
@@ -110,6 +111,9 @@ def _contracts_check(args: argparse.Namespace) -> int:
         problem = harness.check_gate_case(root, case)
         if problem:
             problems.append(f"gate {name}: {problem}")
+    for name, timeline in simulate.timelines(root):
+        count += 1
+        problems += [f"rollout {name}: {p}" for p in simulate.replay(root, timeline)]
     problems += [f"schema out of date: {name}" for name in harness.schema_drift(root)]
     for problem in problems:
         print(f"FAIL {problem}", file=sys.stderr)

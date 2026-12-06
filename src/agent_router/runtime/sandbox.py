@@ -73,8 +73,13 @@ class Sandbox:
             given += ["--ro-bind", str(_RESOLVER), str(_RESOLVER)]
         return given
 
-    def arguments(self, places: Sequence[Place], directory: Path) -> list[str]:
-        """Everything bubblewrap is told, up to the program it starts."""
+    def arguments(
+        self, places: Sequence[Place], directory: Path, *, network: bool = True
+    ) -> list[str]:
+        """Everything bubblewrap is told, up to the program it starts.
+
+        ``network``: the machine's network, or none at all (a loopback of its own).
+        """
         given = [
             str(self.program),
             "--unshare-user",
@@ -82,6 +87,7 @@ class Sandbox:
             "--unshare-ipc",
             "--unshare-uts",
             "--unshare-cgroup-try",
+            *(() if network else ("--unshare-net",)),
             "--die-with-parent",
             "--new-session",
             *self.system(),
@@ -109,6 +115,7 @@ class Sandbox:
         private: Path,
         home: Path | None,
         also: Sequence[Path] = (),
+        network: bool = True,
     ) -> list[str]:
         """A client's command line, started inside the boundary.
 
@@ -116,7 +123,8 @@ class Sandbox:
         at its real path, links resolved, and started by that path. ``also``
         are files it is shown read-only besides: the program of a stdio MCP
         server named by its whole path, a certificate file the machine's
-        settings name.
+        settings name. ``network=False``: no network at all, the router's
+        own checks (``agent_router.validation``).
         """
         if not command:
             raise SandboxError("there is no program to start")
@@ -132,7 +140,7 @@ class Sandbox:
             if home is not None:
                 places.append(Place(home, writable=True))
             places += [Place(path) for path in also]
-            return [*self.arguments(places, workdir), str(program), *command[1:]]
+            return [*self.arguments(places, workdir, network=network), str(program), *command[1:]]
         except OSError as error:
             raise SandboxError(f"a place of the child is not there ({error.strerror})") from None
 

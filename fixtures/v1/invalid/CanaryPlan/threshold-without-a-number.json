@@ -1,0 +1,12 @@
+{
+  "why": "A threshold that is no number is crossed by nothing: the signal could never abort a step.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/signals/0/abort_at",
+      "value": Infinity
+    }
+  ],
+  "error": "finite"
+}

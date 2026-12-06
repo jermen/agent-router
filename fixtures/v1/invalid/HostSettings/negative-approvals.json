@@ -1,0 +1,12 @@
+{
+  "why": "A number of approvals is not below zero; a host that reports one is not read as requiring any.",
+  "base": "gitlab-protected.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/approvals_required",
+      "value": -1
+    }
+  ],
+  "error": "greater than or equal to 0"
+}

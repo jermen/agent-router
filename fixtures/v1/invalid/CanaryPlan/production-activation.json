@@ -1,0 +1,12 @@
+{
+  "why": "A rollout of production cannot be written in this contract version: it needs a later one, its own approval and a runbook.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/activation",
+      "value": "production"
+    }
+  ],
+  "error": "activation"
+}

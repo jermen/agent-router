@@ -376,8 +376,8 @@ def recorded_dispatch_blockers(
 # --- before the run branch is pushed for CI -------------------------------------------------------
 
 
-def redefined_ci_checks(inputs: GateInputs) -> tuple[str, ...]:
-    """Required CI checks whose definition the diff changes."""
+def redefined_checks(inputs: GateInputs) -> tuple[str, ...]:
+    """Required checks whose definition the diff changes: a CI job's or a local check's files."""
     repository = inputs.repository
     definitions = {check.id: check for check in inputs.project.checks}
     return tuple(
@@ -406,12 +406,14 @@ def push_blockers(inputs: GateInputs) -> tuple[Blocker, ...]:
     pins = pin_blockers(inputs)
     if pins:
         return pins
+    definitions = {check.id: check for check in inputs.project.checks}
     return tuple(
         Blocker(
             code="missing_evidence",
             message=f"check '{check_id}' is a CI job this patch redefines; not pushed for CI",
         )
-        for check_id in redefined_ci_checks(inputs)
+        for check_id in redefined_checks(inputs)
+        if definitions[check_id].ci_job is not None
     )
 
 
@@ -438,9 +440,10 @@ def review_evidence(
     this revision changes; evidence of another run is none. A reviewer starts only when
     nothing is missing
     (ADR 0008); a failed check is evidence too, and the reviewer is told of it.
+    A check whose own files the change redefines has none either.
     """
     evidence = tuple(evidence)
-    redefined = redefined_ci_checks(inputs)
+    redefined = redefined_checks(inputs)
     given: list[GateEvidence] = []
     missing: list[str] = []
     for check in inputs.required_checks:
@@ -536,11 +539,12 @@ def _examine(
     repository = inputs.repository
     required = repository.required_checks if repository else ()
     definitions = {check.id: check for check in inputs.project.checks}
-    redefined = redefined_ci_checks(inputs)
+    redefined = redefined_checks(inputs)
     for check_id in required:
         if check_id in redefined:
-            # The pipeline ran what the patch says it should run.
-            block("missing_evidence", f"check '{check_id}' ran in a CI job this patch redefines")
+            # The check ran what the patch says it should run.
+            what = "ran in a CI job" if definitions[check_id].ci_job else "is defined by files"
+            block("missing_evidence", f"check '{check_id}' {what} this patch redefines")
             continue
         genuine = [e for e in candidate.evidence if produced_as_defined(e, definitions[check_id])]
         current = [e for e in genuine if e.subject == subject]

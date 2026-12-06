@@ -1,0 +1,12 @@
+{
+  "why": "An acceptance names each infrastructure plan once, in order: a list that repeats one could be read as two plans.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/plan_digests/-",
+      "value": "sha256:b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+    }
+  ],
+  "error": "plan once"
+}

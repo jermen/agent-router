@@ -85,11 +85,10 @@ of this run for that revision from the producer the project defines for it
 (`gate.review_evidence`): the trusted runner for an argument vector, the
 named CI job for a CI check. A check without it starts no reviewer, and the
 run ends blocked with `missing_evidence`. A required infrastructure plan is
-given to the reviewer itself (ADR 0005), not its counts; until it can be
-handed over whole and by digest, a project that requires one gets no review
-(`missing_evidence`). A writer's statement, a file in the change or the
-reviewer's own answer is never evidence. Until the checks of TCD-72 produce
-evidence, a project that requires checks gets no review.
+given to the reviewer itself (ADR 0005), not its counts, whole and by digest
+(ADR 0020); one that cannot be handed over that way gets no review. A
+writer's statement, a file in the change or the reviewer's own answer is
+never evidence.
 
 ### What the reviewer answers and what the router records
 
@@ -219,8 +218,8 @@ offers no plan, patch or gate decision.
   ends the run for a person instead of starting a review at the new risk.
   This changes ADR 0008's order (reassessed risk, then review) for v1, as
   decided on 2026-12-05; the reassessment before each review is TCD-84.
-* Before TCD-72, a project with required checks ends blocked with
-  `missing_evidence` and the patch, unreviewed.
+* A project with a required CI job ends blocked with `missing_evidence` and
+  the patch, unreviewed, until the run branch is pushed (ADR 0020).
 * A change that holds credential-like text is reviewed by a person only.
 
 ## Left to later tickets
@@ -234,7 +233,6 @@ All of them are in TCD-84 unless the row names another ticket.
 | Counting the rounds of each node in the journey check from what was sent back, also for a round that produced no opinion | Writers and readers get one round of attempts per request of any review |
 | Returning the reviews of a restored run in dispatch order | The ledger's own results are in dispatch order; a hand-over restored after a restart is in note order |
 | A policy for binary files: git's binary patch is text, shown and reviewed as such | A binary file's change is reviewed as git's patch of it |
-| Handing a required infrastructure plan to the reviewer whole and by digest (with TCD-72) | No reviewer is started for a project that requires one |
 
 ## How it is shown
 
@@ -245,11 +243,11 @@ All of them are in TCD-84 unless the row names another ticket.
 | An unresolved request after three rounds is for a person | `test_a_review_that_still_asks_for_changes_in_its_last_round_is_for_a_person` |
 | No qualified reviewer of another manufacturer; a failed reviewer is not replaced by a writer's manufacturer; mixed work | `test_without_a_reviewer_of_another_manufacturer_no_work_is_started`, `test_a_review_whose_reviewer_fails_is_not_given_to_the_writer_s_manufacturer`, `test_mixed_work_without_a_third_manufacturer_is_held_for_a_person` |
 | An instruction in the change to the reviewer | `test_a_change_that_tells_its_reviewer_how_to_answer_gets_no_review` |
-| A claim that checks passed; no evidence, no reviewer | `test_a_writer_s_word_that_checks_passed_is_no_evidence_and_no_reviewer_starts` |
+| A claim that checks passed is no evidence; the runner's is | `test_a_writer_s_word_that_checks_passed_is_no_evidence_the_runner_s_is` |
 | A stale approval; no majority | `test_an_approval_of_an_earlier_revision_does_not_count_for_the_patch`, `test_an_approval_does_not_outvote_a_review_of_the_same_diff_that_asks_for_changes` |
 | A risk raised on the final diff | `test_a_final_diff_the_classifier_judges_riskier_is_held_for_the_review_it_now_needs` |
 | An answer with words around it, a name given twice, a finding of the last request left out | `test_an_answer_is_one_opinion_whole_or_none`, `test_an_answer_with_words_around_its_opinion_is_no_review`, `test_a_finding_of_the_last_request_left_out_is_no_review_of_the_new_revision` |
 | Two reviews asking together, a request while the writer revises, the steps between done again, a round on its model, attempts across rounds | `test_two_reviews_that_ask_for_changes_together_are_both_given_to_the_writer`, `test_a_request_that_comes_while_the_writer_revises_sends_it_back_again`, `test_what_came_between_the_writer_and_the_review_is_done_again_on_its_new_work`, `test_a_round_stays_on_its_model_and_its_end_on_another_is_for_a_person`, `test_attempts_are_numbered_across_the_rounds_and_each_round_has_its_retries` |
 | An id kept for something else; an abstention; the gate and an approval that forgets a blocker; diagnostics; the fence; an opinion on a revision sent back meanwhile; a branch made from revised work; the most attempts; attempts per node in a journey; reviews kept on a cancellation through the service | `test_an_id_kept_for_something_else_settles_nothing`, `test_a_reviewer_may_decline_to_judge_a_revision_without_settling_its_findings`, `test_the_gate_holds_an_approval_to_the_blockers_its_review_named_before`, `test_what_a_reviewer_made_up_is_not_echoed_where_its_answer_fails`, `test_a_fence_closes_on_a_line_of_its_own`, `test_an_opinion_on_a_revision_sent_back_meanwhile_still_reaches_the_writer`, `test_a_branch_made_from_revised_work_is_done_again_before_the_last_review`, `test_a_node_past_the_most_attempts_a_run_records_is_for_a_person`, `test_a_journey_gives_a_round_of_attempts_only_to_the_nodes_that_entered_it`, `test_a_run_cancelled_through_the_service_keeps_the_reviews_made_before` |
 | Round 3: an approval checked against the node's opinions in dispatch order; a writer kept off a re-reading reviewer's manufacturer; the next reading of a review sent back while it reads; the recorded reviews in a cancelled or interrupted result; what the steps after a review are told | `test_an_approval_settles_every_blocker_of_its_review_in_the_order_it_was_dispatched`, `test_a_writer_is_not_given_to_the_manufacturer_of_a_review_that_reads_again`, `test_a_review_sent_back_while_it_reads_keeps_a_place_for_its_next_reading`, `test_a_cancelled_result_holds_the_reviews_on_record_not_the_hand_over_s_copies`, `test_a_run_stopped_before_its_hand_over_ends_with_the_reviews_it_recorded`, `test_the_steps_after_a_review_are_told_its_recorded_opinion` |
-| The plan's words as data; text no model is shown; findings made safe; a plan that cannot be given; another run's evidence; contributors of the revision | `test_what_the_plan_says_of_a_review_is_data_and_the_step_is_the_router_s`, `test_a_change_with_text_no_model_is_shown_is_for_a_person`, `test_findings_are_kept_and_returned_made_safe`, `test_a_required_plan_that_cannot_be_given_to_the_reviewer_starts_none`, `test_evidence_of_another_run_is_no_evidence_of_this_one`, `test_a_review_s_contributors_are_the_writers_on_its_revision` |
+| The plan's words as data; text no model is shown; findings made safe; a plan that is not its digest any more; another run's evidence; contributors of the revision | `test_what_the_plan_says_of_a_review_is_data_and_the_step_is_the_router_s`, `test_a_change_with_text_no_model_is_shown_is_for_a_person`, `test_findings_are_kept_and_returned_made_safe`, `test_a_plan_that_is_not_its_digest_any_more_is_given_to_no_reviewer`, `test_evidence_of_another_run_is_no_evidence_of_this_one`, `test_a_review_s_contributors_are_the_writers_on_its_revision` |

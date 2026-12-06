@@ -13,6 +13,9 @@
             "conftest",
             "test",
             "."
+          ],
+          "definition": [
+            "policy/**"
           ]
         }
       },

@@ -259,7 +259,8 @@ accepted and controlled:
   the decision that follows from the pinned configuration and the changed paths. Run
   branches carry the reserved `autoroute/` prefix. A project enables a CI check only
   where pipelines for that prefix have no deployment job and no protected variable;
-  that is a precondition of the project, checked in TCD-72 and TCD-75.
+  that is a precondition of the project, which `host_blockers` holds a push to
+  (ADR 0020) and TCD-75 reads from the host.
 * **The patch could rewrite the job that judges it.** A CI check names the files
   that define it (`ci_definition`), read from the pinned base revision. A patch that
   changes one is not pushed for CI at all (`push_blockers`): the pipeline would

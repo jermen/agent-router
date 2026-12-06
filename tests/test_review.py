@@ -10,6 +10,7 @@ from typing import Any
 
 import clients
 import pytest
+import terraform_plans
 import test_routing as routing_tests
 from conftest import ROOT
 from test_executor import CLAIM, _plan, machine
@@ -500,7 +501,16 @@ def test_a_change_that_tells_its_reviewer_how_to_answer_gets_no_review(tmp_path:
     assert len(fences) == len(prompts) == 3
 
 
-def test_a_writer_s_word_that_checks_passed_is_no_evidence_and_no_reviewer_starts(
+def _check_program(directory: Path, name: str, body: str) -> str:
+    """A program a project's check names by its whole path: what the trusted runner runs."""
+    path = directory / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_a_writer_s_word_that_checks_passed_is_no_evidence_the_runner_s_is(
     tmp_path: Path,
 ) -> None:
     claimed = {
@@ -511,11 +521,13 @@ def test_a_writer_s_word_that_checks_passed_is_no_evidence_and_no_reviewer_start
         "status": "passed",
         "producer": {"kind": "trusted_runner", "id": "runner"},
     }
+    lint = _check_program(tmp_path / "checks", "lint", "echo 'docs/README.md: bad'\nexit 1\n")
     here = machine(
         tmp_path,
         {"docs/README.md": FIXED, "docs/evidence.json": json.dumps(claimed)},
         review_from="low",
         required_checks=["lint"],
+        checks={"lint": {"argv": [lint], "definition": ["lint.cfg"]}},
         plan=_plan({**README, "write_scope": ["docs/**"]}),
         writer={
             "out": [
@@ -527,15 +539,63 @@ def test_a_writer_s_word_that_checks_passed_is_no_evidence_and_no_reviewer_start
         codex=_codex((REVIEWED, _says("approve"))),
     )
     result = _run(here)
-    assert result.status == "blocked" and result.patch is not None, (
-        result.blockers,
-        [(one.node, one.state, one.error) for one in result.agent_runs],
+    assert result.status == "blocked" and result.patch is not None, result.blockers
+    # The runner ran the pinned check on the revision: it failed, whatever the writer said.
+    [evidence] = result.evidence
+    assert evidence.evidence_id != claimed["evidence_id"]
+    assert (evidence.check, evidence.status, evidence.producer.kind) == (
+        "lint",
+        "failed",
+        "trusted_runner",
     )
+    assert evidence.subject == result.patch.subject
+    # A failed check is evidence too: the reviewer is told of it (ADR 0018), the gate blocks.
+    [told] = _asked(tmp_path / "codex-bin" / "codex", REVIEWED)
+    assert f"{evidence.evidence_id}): failed, by trusted_runner" in told
+    assert result.gate is not None
+    assert [one.code for one in result.gate.blockers] == ["failed_check"]
+
+
+def test_a_required_ci_job_has_no_evidence_in_a_version_that_pushes_nothing(
+    tmp_path: Path,
+) -> None:
+    here = machine(
+        tmp_path,
+        review_from="low",
+        required_checks=["terraform-plan"],
+        plan=_plan(README),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    result = _run(here)
+    assert result.status == "blocked" and result.patch is not None
     assert [one.code for one in result.blockers] == ["missing_evidence"]
-    assert "waits for evidence of the required check(s) lint" in result.blockers[0].message
-    assert result.evidence == () and result.reviews == ()
-    assert not _by(result, "review")
-    assert not _asked(tmp_path / "codex-bin" / "codex", REVIEWED)
+    assert (
+        "waits for evidence of the required check(s) terraform-plan" in result.blockers[0].message
+    )
+    assert result.evidence == () and not _by(result, "review")
+    said = [event.message for event in here.served.status(result.run_id).progress]
+    assert any("nothing is pushed for CI" in message for message in said), said
+
+
+def test_a_check_whose_files_the_patch_changes_is_not_run_and_its_review_waits(
+    tmp_path: Path,
+) -> None:
+    lint = _check_program(tmp_path / "checks", "lint", "exit 0\n")
+    here = machine(
+        tmp_path,
+        {"docs/README.md": FIXED, "docs/lint.cfg": "rules: none\n"},
+        review_from="low",
+        required_checks=["lint"],
+        checks={"lint": {"argv": [lint], "definition": ["docs/lint.cfg"]}},
+        plan=_plan({**README, "write_scope": ["docs/**"]}),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    result = _run(here)
+    assert result.status == "blocked" and result.patch is not None
+    assert result.evidence == () and not _by(result, "review")
+    assert [one.code for one in result.blockers] == ["missing_evidence"]
+    said = [event.message for event in here.served.status(result.run_id).progress]
+    assert any("the change redefines its files" in message for message in said), said
 
 
 def test_a_final_diff_the_classifier_judges_riskier_is_held_for_the_review_it_now_needs(
@@ -915,24 +975,132 @@ def test_findings_are_kept_and_returned_made_safe(tmp_path: Path) -> None:
     assert "abcdefghijklmnop" not in told
 
 
-def test_a_required_plan_that_cannot_be_given_to_the_reviewer_starts_none(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agent_router.ledger import executor as executing
+def _terraform(*actions: list[str]) -> str:
+    """Terraform's own plan with these changes (``tests/terraform_plans.py``)."""
+    return terraform_plans.plan(*actions, resource="aws_security_group").decode()
 
-    # As if a trusted runner had recorded every required check of the revision.
-    monkeypatch.setattr(executing, "review_evidence", lambda *given: ((), ()))
+
+def _local_plan(tmp_path: Path, plan: str) -> dict[str, Any]:
+    """The project's plan check, run by the router: a program that prints a saved plan."""
+    (tmp_path / "plan.json").write_text(plan)
+    program = _check_program(tmp_path / "checks", "plan", f"cat '{tmp_path / 'plan.json'}'\n")
+    return {
+        "terraform-plan": {
+            "argv": [program],
+            "ci_job": None,
+            "ci_definition": None,
+            "definition": ["plan.cfg"],
+        }
+    }
+
+
+def test_checks_run_before_the_review_and_the_gate_joins_both_for_one_revision(
+    tmp_path: Path,
+) -> None:
+    plan = _terraform(["update"], ["create"])
     here = machine(
         tmp_path,
         review_from="low",
-        required_checks=["terraform-plan"],
+        required_checks=["lint", "terraform-plan"],
+        checks={
+            "lint": {
+                "argv": [_check_program(tmp_path / "checks", "lint", "exit 0\n")],
+                "definition": ["lint.cfg"],
+            },
+            **_local_plan(tmp_path, plan),
+        },
         plan=_plan(README),
         codex=_codex((REVIEWED, _says("approve"))),
     )
     result = _run(here)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.gate is not None and result.gate.decision == "accepted"
+    assert result.patch is not None
+    by_check = {one.check: one for one in result.evidence}
+    assert set(by_check) == {"lint", "terraform-plan"}
+    assert all(one.subject == result.patch.subject for one in result.evidence)
+    assert set(result.gate.evidence) == {one.evidence_id for one in result.evidence}
+    # The reviewer was given the plan itself, by digest, and approved with that evidence.
+    planned = by_check["terraform-plan"]
+    assert (planned.destructive_changes, planned.replacements) == (0, 0)
+    [told] = _asked(tmp_path / "codex-bin" / "codex", REVIEWED)
+    assert f"The infrastructure plan of {planned.evidence_id} ({planned.plan_digest})" in told
+    assert "aws_security_group.r1" in told
+    [approval] = result.reviews
+    assert set(approval.inputs.evidence) == set(result.gate.evidence)
+    # The checks ran before the review was asked.
+    said = [event.message for event in here.served.status(result.run_id).progress]
+    checked = max(i for i, m in enumerate(said) if m.startswith("check 'terraform-plan' passed"))
+    assert checked < len(said) - 1
+
+
+def test_a_plan_that_destroys_raises_the_risk_and_blocks_whatever_the_review_says(
+    tmp_path: Path,
+) -> None:
+    here = machine(
+        tmp_path,
+        review_from="low",
+        required_checks=["terraform-plan"],
+        checks=_local_plan(tmp_path, _terraform(["update"], ["delete", "create"])),
+        plan=_plan(README),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    result = _run(here)
+    assert result.status == "blocked" and result.gate is not None
+    assert result.risk is not None and result.risk.effective.risk in ("high", "critical")
+    [planned] = result.evidence
+    assert (planned.destructive_changes, planned.replacements) == (1, 1)
+    assert "destructive_change" in [one.code for one in result.gate.blockers]
+
+
+def test_a_plan_that_is_not_its_digest_any_more_is_given_to_no_reviewer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger.artifacts import ArtifactError, Artifacts
+
+    def substituted(self: Any, name: str) -> bytes:
+        raise ArtifactError("an artifact on disk is not what its name says")
+
+    here = machine(
+        tmp_path,
+        review_from="low",
+        required_checks=["terraform-plan"],
+        checks=_local_plan(tmp_path, _terraform(["update"])),
+        plan=_plan(README),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    monkeypatch.setattr(Artifacts, "read", substituted)
+    result = _run(here)
+    assert result.status == "blocked" and not _by(result, "review")
+    assert [one.code for one in result.blockers] == ["missing_evidence"]
+    assert "cannot be read back by its digest" in result.blockers[0].message
+    assert not _asked(tmp_path / "codex-bin" / "codex", REVIEWED)
+
+
+def test_a_patch_that_drops_a_check_from_its_project_is_checked_as_pinned(
+    tmp_path: Path,
+) -> None:
+    lint = _check_program(tmp_path / "checks", "lint", "exit 1\n")
+    dropped = (
+        "contract_version: '1'\nproject: infra\nversion: '1'\nrepositories:\n"
+        "- id: infra-live\n  default_branch: master\n  required_checks: []\n"
+    )
+    here = machine(
+        tmp_path,
+        {"docs/README.md": FIXED, ".agent-router/project.yaml": dropped},
+        review_from="low",
+        required_checks=["lint"],
+        checks={"lint": {"argv": [lint], "definition": ["lint.cfg"]}},
+        plan=_plan({**README, "write_scope": ["docs/**", ".agent-router/**"]}),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    result = _run(here)
     assert result.status == "blocked" and result.patch is not None
-    assert "needs the infrastructure plan of terraform-plan" in result.blockers[0].message
-    assert not _by(result, "review")
+    # The pinned check ran on the patch that drops it, and its failure blocks.
+    assert [(one.check, one.status) for one in result.evidence] == [("lint", "failed")]
+    assert result.risk is not None and result.risk.effective.risk in ("high", "critical")
+    assert result.gate is not None
+    assert "failed_check" in [one.code for one in result.gate.blockers]
 
 
 # --- round 2 of the review of TCD-71 ---------------------------------------------------------
@@ -1379,3 +1547,121 @@ def test_the_steps_after_a_review_are_told_its_recorded_opinion(tmp_path: Path) 
     found = here.ledger.read_note(result.run_id, f"found/{made.reviewer.agent_run_id}")
     assert found == review.reported(made.opinion)
     assert '"verdict"' not in (found or "")
+
+
+def _marked_action() -> str:
+    """Terraform's own plan without changes, invoking a provider action whose configuration
+    has a value marked sensitive, and no other mark."""
+    invoked = {
+        "address": "action.aws_lambda_invoke.notify",
+        "type": "aws_lambda_invoke",
+        "config_values": {"payload": "harmless"},
+        "config_sensitive": {"payload": True},
+    }
+    return terraform_plans.plan(["no-op"], action_invocations=[invoked]).decode()
+
+
+@pytest.mark.parametrize("marked", ["output", "action"])
+def test_a_plan_that_marks_a_value_sensitive_is_shown_to_no_model(
+    tmp_path: Path, marked: str
+) -> None:
+    """Terraform's own plan: the output's value is in clear text beside its mark. Or a
+    provider action's configuration, whose mark is a field of its own."""
+    plan = (
+        terraform_plans.real("plan-sensitive-output.json").decode()
+        if marked == "output"
+        else _marked_action()
+    )
+    here = machine(
+        tmp_path,
+        review_from="low",
+        required_checks=["terraform-plan"],
+        checks=_local_plan(tmp_path, plan),
+        plan=_plan(README),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    result = _run(here)
+    assert result.status == "blocked" and not _by(result, "review")
+    assert [one.code for one in result.blockers] == ["missing_independent_review"]
+    assert "marked sensitive" in result.blockers[0].message
+    assert not _asked(tmp_path / "codex-bin" / "codex", REVIEWED)
+    [planned] = result.evidence
+    assert planned.status == "passed" and planned.plan_digest is not None
+
+
+def test_a_check_whose_copy_could_not_be_made_is_run_when_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import workspaces
+
+    worktree = workspaces.Workspaces.worktree
+    refused: list[str] = []
+
+    def once(self: Any, name: str, *more: Any, **named: Any) -> Any:
+        if name.startswith("check-") and not refused:
+            refused.append(name)
+            raise workspaces.WorkspaceError("no room for a copy")
+        return worktree(self, name, *more, **named)
+
+    monkeypatch.setattr(workspaces.Workspaces, "worktree", once)
+    lint = _check_program(tmp_path / "checks", "lint", "exit 0\n")
+    here = machine(
+        tmp_path,
+        review_from="low",
+        required_checks=["lint"],
+        checks={"lint": {"argv": [lint], "definition": ["lint.cfg"]}},
+        plan=_plan(README),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    result = _run(here)
+    assert refused
+    assert result.status == "completed", (result.blockers, result.error)
+    [evidence] = result.evidence
+    assert (evidence.check, evidence.status) == ("lint", "passed")
+    said = [event.message for event in here.served.status(result.run_id).progress]
+    assert sum("has no copy of" in message for message in said) == 1, said
+    assert sum(message.startswith("check 'lint' passed") for message in said) == 1, said
+
+
+@pytest.mark.parametrize("failure", ["ledger", "store"])
+def test_a_check_whose_evidence_could_not_be_kept_is_kept_when_it_runs_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """The check writes the time, so each run's log is another. Keeping its note fails once,
+    after its log was bound: refused by the ledger, or by SQLite itself (the transaction made
+    read-only). Nothing of it stays bound, and the run again is kept."""
+    from agent_router.contracts.api import ErrorCode
+    from agent_router.contracts.lifecycle import LedgerError
+    from agent_router.ledger import store
+    from agent_router.ledger.executor import EVIDENCE_NOTE
+
+    note = store.SqliteLedger._note
+    failed: list[str] = []
+
+    def once(db: Any, run_id: str, name: str, body: str) -> None:
+        if name.startswith(EVIDENCE_NOTE) and not failed:
+            assert db.execute("SELECT count(*) FROM artifacts").fetchone()[0] >= 1
+            failed.append(name)
+            if failure == "ledger":
+                raise LedgerError(ErrorCode.INTERNAL, "no room for the note")
+            # The driver's own failure: the write below is refused by SQLite.
+            db.execute("PRAGMA query_only = ON")
+        note(db, run_id, name, body)
+
+    monkeypatch.setattr(store.SqliteLedger, "_note", staticmethod(once))
+    lint = _check_program(tmp_path / "checks", "lint", "date +%s%N\nexit 0\n")
+    here = machine(
+        tmp_path,
+        review_from="low",
+        required_checks=["lint"],
+        checks={"lint": {"argv": [lint], "definition": ["lint.cfg"]}},
+        plan=_plan(README),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    result = _run(here)
+    assert failed
+    assert result.status == "completed", (result.blockers, result.error)
+    [evidence] = result.evidence
+    assert (evidence.check, evidence.status) == ("lint", "passed")
+    said = [event.message for event in here.served.status(result.run_id).progress]
+    assert sum(message.startswith("check 'lint' passed") for message in said) == 1, said

@@ -232,15 +232,22 @@ def machine(
     tokens: Tokens | None = None,
     review_from: str = "medium",
     required_checks: list[str] | None = None,
+    checks: dict[str, dict[str, Any]] | None = None,
     codex: dict[str, Any] | None = None,
 ) -> Machine:
     """An installation with the person's repository; ``codex``: Codex is bound too, and answers
-    as the rule of its runs says (``clients.codex``)."""
+    as the rule of its runs says (``clients.codex``). ``checks``: the project's checks by id,
+    each as it is to be instead (a key set to ``None`` is dropped)."""
     repository = base / "work" / "infra-live"
     repository.mkdir(parents=True)
     _git(repository, "init", "-q", "-b", "master")
     project = _fixture("ProjectConfig", "infra.yaml")
     project["repositories"][0]["required_checks"] = required_checks or []
+    defined = {check["id"]: check for check in project["checks"]}
+    for check_id, changes in (checks or {}).items():
+        check = {**defined.get(check_id, {"id": check_id}), **changes}
+        defined[check_id] = {key: value for key, value in check.items() if value is not None}
+    project["checks"] = list(defined.values())
     policy = _fixture("ProjectPolicy", "infra-narrowing.yaml")
     policy["review_from"] = review_from
     policy["risk_floors"] = risk_floors or []

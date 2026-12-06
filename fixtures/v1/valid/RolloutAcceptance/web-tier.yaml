@@ -1,0 +1,18 @@
+# What the web-tier change was accepted with: the gate's decision citing one plan
+# check (valid/GateEvidence/terraform-plan-passed.json), the final assessment
+# (valid/RiskAssessment/diff-reassessed.json), no artifact to build, and the
+# digest of valid/CanaryPlan/web-tier.yaml as it was authorized.
+contract_version: '1'
+run_id: run_000000000000000000000000000000a1
+subject:
+  base_revision: '1111111111111111111111111111111111111111'
+  head_revision: '2222222222222222222222222222222222222222'
+  diff_digest: sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
+policy_version: 3/1
+evidence:
+- ev_00000000000000000000000000000003
+plan_digests:
+- sha256:b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
+risk: medium
+human_approval: false
+rollout_digest: sha256:b10bad9d0d94e8eb71ccd4dcc944a13f9d1cd1850c2c10148608441822228d1d

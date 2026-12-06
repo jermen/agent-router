@@ -1,0 +1,17 @@
+why: >-
+  An application build: the accepted revision was built into one artifact, and
+  the plan names it. The deploy identity reports another one live (the revision
+  built again): the step is rolled back.
+plan: web-tier.yaml
+plan_patch:
+- {op: add, path: /binding/deployable, value: "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"}
+acceptance_patch:
+- {op: add, path: /deployable, value: "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"}
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, deploys: "sha256:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"}
+- {at: 0, expect: promote}
+- {at: 60, expect: rollback, reason: artifact_substitution, escalate: true}
+- {at: 100, rolled_back: {succeeded: true}}
+- {at: 400, series: {from: 100, values: {error-rate: 0.001, p95-latency-ms: 300}}}
+- {at: 400, expect: rolled_back}

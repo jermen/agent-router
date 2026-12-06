@@ -308,7 +308,7 @@ sequenceDiagram
 | Supervisor, run executor, the run's own repository, writers' directories and snapshots, integration and hand-over, persistent ledger and artifacts, the bubblewrap boundary of a Claude Code child | `agent_router.ledger`, `agent_router.runtime.sandbox` (TCD-69, ADR 0017) |
 | Client bundle, activation hook, task interface, MCP front end, CLI | `agent_router.client`, `agent_router.interface` (TCD-70); the supervisor behind the socket is `ledger.supervise` (TCD-69, ADR 0017) |
 | Independent review: the reviewer's task, its opinion, the record, the rounds of fixes | `agent_router.review`, `ledger.executor`, `routing.schedule` (TCD-71, ADR 0018) |
-| Validation gates | TCD-72 |
+| Validation gates: the trusted check runner, plan counting, CI and host interfaces, the rollout contract and its simulation | `agent_router.validation`, `contracts.ci`, `contracts.rollout`, `agent_router.rollout` (TCD-72, ADR 0020) |
 | Budgets, usage log, metrics and reports | `agent_router.budget`, `agent_router.telemetry` (TCD-73) |
 | Evaluation corpus, judge, runs, reports, qualification proposals, regression index | `agent_router.evaluation`, `evaluation/v1` (TCD-74, [evaluation.md](evaluation.md)); the router's adapters as subjects are TCD-64 and TCD-65, whole routed runs TCD-69 |
 | Packaging and pilot | TCD-75 |

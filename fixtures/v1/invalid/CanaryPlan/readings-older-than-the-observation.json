@@ -1,0 +1,17 @@
+{
+  "why": "A reading older than a step's whole observation cannot count for that step.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/max_staleness_s",
+      "value": 900
+    },
+    {
+      "op": "replace",
+      "path": "/observe_for_s",
+      "value": 600
+    }
+  ],
+  "error": "older than a step"
+}

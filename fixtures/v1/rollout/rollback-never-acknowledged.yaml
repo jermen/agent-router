@@ -1,0 +1,13 @@
+why: >-
+  Telemetry is gone from the first step on, so it is rolled back once it held
+  too long. The deploy identity never reports the rollback: the rollout holds,
+  also when the readings come back, and halts for a person once the rollback
+  was not acknowledged in time. Nothing is promoted meanwhile.
+plan: web-tier.yaml
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: promote}
+- {at: 901, expect: rollback, reason: stale_signal, escalate: true}
+- {at: 1400, series: {from: 960, values: {error-rate: 0.001, p95-latency-ms: 300}}}
+- {at: 1400, expect: hold, reason: rollback_awaiting, escalate: true}
+- {at: 1502, expect: halt_and_escalate, reason: rollback_unacknowledged, escalate: true}

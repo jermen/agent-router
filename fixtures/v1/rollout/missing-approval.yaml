@@ -1,0 +1,19 @@
+why: >-
+  At high risk nothing is promoted without a person's approval of this plan, by
+  its digest. The deploy identity's word, an agent's, and a person's approval of
+  another plan do not count.
+plan: web-tier.yaml
+acceptance_patch:
+- {op: replace, path: /risk, value: high}
+start: 2026-12-06T10:00:00Z
+open: true
+events:
+- {at: 0, expect: hold, reason: approval_missing}
+- {at: 10, approve: {approver: deploy@infra-live, kind: person}}
+- {at: 20, expect: hold, reason: approval_missing}
+- {at: 30, approve: {approver: reviewer-bot, kind: agent}}
+- {at: 40, expect: hold, reason: approval_missing}
+- {at: 45, approve: {approver: ops-lead, kind: person, plan_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+- {at: 48, expect: hold, reason: approval_missing}
+- {at: 50, approve: {approver: ops-lead, kind: person, by: jira}}
+- {at: 60, expect: promote}

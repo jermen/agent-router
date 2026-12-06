@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "RevisionSubject": {
+      "additionalProperties": false,
+      "description": "The exact change a review or a check looked at.",
+      "properties": {
+        "base_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Base Revision",
+          "type": "string"
+        },
+        "diff_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Diff Digest",
+          "type": "string"
+        },
+        "head_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Head Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_revision",
+        "head_revision",
+        "diff_digest"
+      ],
+      "title": "RevisionSubject",
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:RolloutAcceptance",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What a rollout may be of, fixed when the change was accepted (``accept``).\n\nMade from the gate's decision, the evidence it cites, the final risk\nassessment, the deployable artifact the build made and the rollout plan\nthat was authorized, never from a plan proposed later. Kept with the run,\nwritten once, it is what ``next_step`` holds every plan to.",
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "deployable": {
+      "anyOf": [
+        {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Deployable"
+    },
+    "evidence": {
+      "items": {
+        "pattern": "^ev_[0-9a-f]{32}$",
+        "type": "string"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "human_approval": {
+      "title": "Human Approval",
+      "type": "boolean"
+    },
+    "plan_digests": {
+      "default": [],
+      "items": {
+        "pattern": "^sha256:[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "title": "Plan Digests",
+      "type": "array"
+    },
+    "policy_version": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$",
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "risk": {
+      "$ref": "#/$defs/RiskLevel"
+    },
+    "rollout_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Rollout Digest",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^run_[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "subject": {
+      "$ref": "#/$defs/RevisionSubject"
+    }
+  },
+  "required": [
+    "contract_version",
+    "run_id",
+    "subject",
+    "policy_version",
+    "evidence",
+    "risk",
+    "human_approval",
+    "rollout_digest"
+  ],
+  "title": "RolloutAcceptance",
+  "type": "object"
+}

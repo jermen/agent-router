@@ -9,7 +9,7 @@ from conftest import ROOT
 
 FIXTURES = ROOT / "fixtures/v1"
 DOCS = sorted((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md"]
-KINDS = ("valid", "invalid", "scenarios", "journeys", "gate")
+KINDS = ("valid", "invalid", "scenarios", "journeys", "gate", "rollout")
 CODE = re.compile(r"`([^`\n]+)`")
 
 

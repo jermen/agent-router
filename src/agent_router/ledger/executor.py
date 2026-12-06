@@ -32,15 +32,22 @@ What the supervisor does with a run it takes from the queue, in order:
    reviewer again (``review``, ADR 0018).
 5. **The result.** The final diff of the run branch against the pinned base
    is kept as an artifact, the run's commits are given to the person's
-   repository under ``autoroute/<run>``, the risk is assessed again on the
-   diff (asking a classifier about these very bytes; a diff that cannot be
-   shown is at least high), the documents are read again after that last
-   answer, and the gate decides about the candidate under the run's pins.
+   repository under ``autoroute/<run>``, the required local checks of the
+   pinned configuration are run on it by the trusted runner (ADR 0020), the
+   risk is assessed again on the diff (asking a classifier about these very
+   bytes; a diff that cannot be shown is at least high, and so is one whose
+   infrastructure plan destroys anything), the documents are read again after
+   that last answer, and the gate decides about the candidate under the run's
+   pins.
    The result carries the diff, the commits, the evidence and the reviews
    there are and every blocker, the work already done of a run that is
    blocked included. The run's budget ends with the result the ledger keeps.
-   Nothing is pushed, merged or deployed (TCD-72 and the operator's own
-   step).
+   Nothing is pushed, merged or deployed: a required CI job therefore has no
+   evidence, and blocks (``validation.ci``).
+
+The same checks run on every revision a writer puts on the run branch, before
+any review of it is decided (``_Runner.check``), so that a reviewer is given
+their results and the plan itself.
 
 Nothing of the person's checkout is touched at any point. git works for the
 run in a repository of its own in the router's state, which reads the
@@ -55,6 +62,7 @@ import contextlib
 import itertools
 import json
 import logging
+import shutil
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -65,17 +73,19 @@ from typing import Any
 
 from .. import review as reviewing
 from ..budget.account import BudgetError, NoAccount
+from ..budget.store import UsageStoreError
 from ..config import CredentialError, Secret, resolve_credential
 from ..config.repository import GitDirectory
 from ..config.resolve import Configuration, Refused, RunConfiguration
 from ..contracts.api import RunState
-from ..contracts.base import WRITING_ROLES, Cost, RiskLevel, Role, UseMode
+from ..contracts.base import WRITING_ROLES, CheckKind, Cost, RiskLevel, Role, UseMode
 from ..contracts.evaluation import EvalRequest
 from ..contracts.evidence import ArtifactRef, GateEvidence, RevisionSubject
-from ..contracts.gate import decide, review_evidence
+from ..contracts.gate import decide, pin_blockers, redefined_checks, review_evidence
 from ..contracts.identity import Lineage, RunIdentity
 from ..contracts.lifecycle import LedgerError, ProbeResult
 from ..contracts.plan import ExecutionPlan, PlanNode
+from ..contracts.project import CheckDef
 from ..contracts.redaction import redact, tokens
 from ..contracts.registry import ModelEntry, ModelRegistry
 from ..contracts.result import (
@@ -106,6 +116,10 @@ from ..routing import route as routing
 from ..routing.schedule import Attempt, Schedule, attempt_id, drive
 from ..runtime import dispatch as dispatching
 from ..runtime.base import Adapter, Task
+from ..runtime.sandbox import Sandbox
+from ..validation import terraform
+from ..validation.runner import Runner as CheckRunner
+from ..validation.runner import evidence_id
 from .artifacts import ArtifactError, Artifacts, digest
 from .store import REPOSITORY_NOTE, REVIEW_NOTE, Artifact, Recorded, SqliteLedger
 from .workspaces import Change, Conflict, Lease, WorkspaceError, Workspaces
@@ -200,6 +214,9 @@ class _Formed:
 HANDOVER = "handover"
 HANDOVER_PATCH = "handover/patch"
 HANDOVER_DECIDED = "handover/decided"
+#: The evidence of the run's checks, one note each (``evidence/<evidence_id>``): a run that
+#: is salvaged ends with it.
+EVIDENCE_NOTE = "evidence/"
 #: What a partial result says when its work could not be assessed on its own bytes.
 _UNASSESSED = Blocker(
     code="router_error",
@@ -245,7 +262,10 @@ class Executor:
         question_seconds: float = QUESTION_SECONDS,
         keys: Callable[[ModelEntry], Secret | None] | None = None,
         reload: Callable[[], object] | None = None,
+        sandbox: Sandbox | None = None,
     ) -> None:
+        """``sandbox`` is the boundary the trusted runner starts checks in; ``None`` only as a
+        test's stand-in, as for the Claude Code adapter."""
         self._ledger = ledger
         self._budgets = budgets
         self._configuration = configuration
@@ -260,6 +280,9 @@ class Executor:
         #: The registry each run of this process pinned, for its account's end.
         self._registries: dict[str, ModelRegistry] = {}
         self._artifacts = Artifacts(state_dir)
+        self._checks = CheckRunner(
+            self._artifacts, sandbox=sandbox, clock=clock, retention=lambda now: now + RETENTION
+        )
 
     def _refresh(self, pinned: RunConfiguration) -> RunConfiguration | None:
         """The run under the operator's documents as they are on disk now (``refresh``)."""
@@ -385,6 +408,9 @@ class Executor:
         reviews = tuple(
             ReviewResult.parse(body) for body in self._ledger.notes(run_id, REVIEW_NOTE).values()
         )
+        evidence = tuple(
+            GateEvidence.parse(body) for body in self._ledger.notes(run_id, EVIDENCE_NOTE).values()
+        )
         self._offer(
             run_id,
             identity,
@@ -398,6 +424,7 @@ class Executor:
             if gate
             else None,
             reviews=reviews,
+            evidence=evidence,
         )
 
     def _execute(self, run_id: str, cancel: threading.Event) -> None:
@@ -572,6 +599,9 @@ class Executor:
                 refreshed = self._refresh(pinned)
                 if refreshed is None:
                     return None
+                content, paths = spaces.diff(base, head), spaces.changed(base, head)
+                # The checks first: what an infrastructure plan destroys raises the risk too.
+                checked = runner.check(refreshed, head, content, paths)
                 reached[0] = assess.reassess(
                     refreshed,
                     identity,
@@ -579,8 +609,9 @@ class Executor:
                     reached[0],
                     context,
                     kind="diff",
-                    content=spaces.diff(base, head),
-                    paths=spaces.changed(base, head),
+                    content=content,
+                    paths=paths,
+                    destructive=_destroyed(checked),
                     clock=self._clock,
                 )
             except (ValueError, WorkspaceError) as unread:
@@ -611,7 +642,11 @@ class Executor:
         reviews = runner.reviews()
         if finished.state == "cancelled" or run.cancel.is_set():
             self._end(
-                run, "failed", error=_error("cancelled", "the run was cancelled"), reviews=reviews
+                run,
+                "failed",
+                error=_error("cancelled", "the run was cancelled"),
+                reviews=reviews,
+                evidence=runner.evidence(),
             )
             return
         if finished.state == "blocked":
@@ -637,9 +672,10 @@ class Executor:
                 blockers=blockers,
                 patch=None if formed is None else formed.patch,
                 reviews=reviews,
+                evidence=runner.evidence(),
             )
             return
-        self._hand_over(run, planned, reached[0], spaces, reviews)
+        self._hand_over(run, planned, reached[0], spaces, runner)
 
     def _unjudged(self, run: _Run, risk: RiskAssessment, formed: _Formed) -> RiskAssessment | None:
         """The risk of handed-over work no classifier saw, bound to its diff, or ``None``."""
@@ -806,11 +842,12 @@ class Executor:
         planned: planning.Planned,
         risk: RiskAssessment,
         spaces: Workspaces,
-        reviews: tuple[ReviewResult, ...] = (),
+        runner: _Runner,
     ) -> None:
         identity, pinned = run.identity, run.pinned
         context = run.context
         assert context is not None and planned.plan is not None
+        reviews = runner.reviews()
         formed = self._formed(run, spaces, planned.plan, risk)
         if formed is None:
             self._end(
@@ -820,6 +857,7 @@ class Executor:
                 risk=risk,
                 blockers=(Blocker(code="no_change", message="the run's work changed nothing"),),
                 reviews=reviews,
+                evidence=runner.evidence(),
             )
             return
         patch = formed.patch
@@ -833,6 +871,7 @@ class Executor:
                 blockers=blockers,
                 patch=patch,
                 reviews=reviews,
+                evidence=runner.evidence(),
             )
 
         if formed.blockers or patch is None:
@@ -851,6 +890,8 @@ class Executor:
         if refreshed is None:
             held(gone)
             return
+        # Every required local check of the final revision, run unless it was already.
+        checked = runner.check(refreshed, subject.head_revision, diff, changed)
         judged = None
         unjudged = False
         try:
@@ -887,8 +928,10 @@ class Executor:
             paths=changed,
             judged=judged,
             unjudged=unjudged,
+            destructive=_destroyed(checked),
             clock=self._clock,
         )
+        evidence = runner.evidence()
         recorded = tuple(self._ledger.run(run.run_id).agent_runs.values())
         writers = _contributors(recorded)
         candidate = Candidate(
@@ -901,6 +944,7 @@ class Executor:
             patch=patch,
             agent_runs=recorded,
             reviews=reviews,
+            evidence=evidence,
             contributors=tuple(writers.values()),
         )
         inputs = refreshed.gate_inputs(
@@ -924,6 +968,7 @@ class Executor:
             blockers=decision.blockers,
             contributors=tuple(writers.values()),
             reviews=reviews,
+            evidence=evidence,
         )
 
     # --- the end ---------------------------------------------------------------------------
@@ -1245,9 +1290,169 @@ class _Runner:
         self._opinions: dict[str, ReviewOpinion] = {}
         self._reviews: list[ReviewResult] = []
         self._reviewing = threading.Lock()
-        #: Evidence of the run's revisions from the trusted runners. Nothing produces it before
-        #: TCD-72: a project that requires a check has its reviews wait for ever, and blocks.
+        #: Evidence of the run's revisions from the trusted runner, in the order it was made.
+        #: Held by ``_reviewing``.
         self._evidence: list[GateEvidence] = []
+        #: The evidence of each revision checked, by head. Held by ``_checking``.
+        #: The evidence of each check of a revision that is kept with the run, by revision.
+        self._checked: dict[str, dict[str, GateEvidence]] = {}
+        self._checking = threading.Lock()
+
+    def evidence(self) -> tuple[GateEvidence, ...]:
+        """Every piece of evidence of the run's checks, in the order it was made."""
+        with self._reviewing:
+            return tuple(self._evidence)
+
+    def check(
+        self, refreshed: RunConfiguration, head: str, diff: bytes, changed: Sequence[str]
+    ) -> tuple[GateEvidence, ...]:
+        """Run every required local check of the pinned configuration on a revision, once.
+
+        ``diff`` and ``changed`` are the revision's change from the base and the paths it
+        changes, as the caller read them.
+
+        Which checks, and the program each is, are the pinned base's
+        (``gate_inputs``), whatever the revision says of them. A check whose own
+        files the change redefines is not run: its result would count for
+        nothing (``redefined_checks``). A CI job is not run by the router, and
+        this version pushes nothing for one. Each result is kept with the run
+        (``EVIDENCE_NOTE``) before it counts; one that cannot be kept does not.
+        Only a check whose evidence is kept is done: when asked again for the
+        revision, every other one is tried again, and a check whose note was
+        kept by an earlier try is taken from it.
+        """
+        run = self._run
+        base = run.identity.workspace.base_revision
+        assert run.context is not None
+        with self._checking:
+            done = self._checked.setdefault(head, {})
+            subject = RevisionSubject(
+                base_revision=base, head_revision=head, diff_digest=digest(diff)
+            )
+            try:
+                inputs = refreshed.gate_inputs(
+                    request=run.request,
+                    identity=run.identity,
+                    context=run.context,
+                    changed_paths=changed,
+                )
+            except ValueError as unread:
+                self._executor._say(
+                    run, "validation", f"the checks of {head[:12]} cannot be run ({unread})"
+                )
+                return ()
+            if pin_blockers(inputs):
+                return ()
+            redefined = set(redefined_checks(inputs))
+            for check in inputs.required_checks:
+                if check.id in done:
+                    continue
+                if check.ci_job is not None:
+                    self._executor._say(
+                        run,
+                        "validation",
+                        f"check '{check.id}' is the CI job '{check.ci_job}'; nothing is pushed "
+                        "for CI in this version, so it has no evidence",
+                    )
+                elif check.id in redefined:
+                    self._executor._say(
+                        run,
+                        "validation",
+                        f"check '{check.id}' is not run on {head[:12]}: the change redefines "
+                        "its files, so its result would not count",
+                    )
+                else:
+                    one = self._one_check(check, subject)
+                    if one is not None:
+                        done[check.id] = one
+                        with self._reviewing:
+                            if one not in self._evidence:
+                                self._evidence.append(one)
+            return tuple(done.values())
+
+    def _one_check(self, check: CheckDef, subject: RevisionSubject) -> GateEvidence | None:
+        run = self._run
+        head = subject.head_revision
+        identifier = evidence_id(run.run_id, check.id, subject)
+        name = "check-" + identifier[3:]
+        try:
+            # Kept by an earlier try whose run was not taken as done: a note is written once.
+            kept = self._executor._ledger.read_note(run.run_id, f"{EVIDENCE_NOTE}{identifier}")
+            if kept is not None:
+                return GateEvidence.parse(json.loads(kept))
+        except (LedgerError, UsageStoreError, ValueError) as unread:
+            self._executor._say(
+                run, "validation", f"the kept evidence of check '{check.id}' is unread ({unread})"
+            )
+            return None
+        self._executor._say(run, "validation", f"running check '{check.id}' on {head[:12]}")
+        try:
+            lease = self._spaces.worktree(name, head)
+        except (WorkspaceError, OSError) as unmade:
+            self._executor._say(
+                run, "validation", f"check '{check.id}' has no copy of {head[:12]} ({unmade})"
+            )
+            return None
+        private = run.directory / "checks" / name
+        try:
+            private.mkdir(parents=True, mode=0o700)
+            ran = self._executor._checks.run(
+                check,
+                run_id=run.run_id,
+                subject=subject,
+                files=lease.path,
+                private=private,
+                cancel=run.cancel,
+            )
+        except OSError as unrun:
+            self._executor._say(run, "validation", f"check '{check.id}' did not run ({unrun})")
+            return None
+        finally:
+            with contextlib.suppress(WorkspaceError, OSError):
+                self._spaces.release(lease)
+            shutil.rmtree(private, ignore_errors=True)
+        evidence = ran.evidence
+        try:
+            # One transaction: a try that ran again finds either all of it or none.
+            self._executor._ledger.keep_evidence(
+                run.run_id,
+                [
+                    Artifact(
+                        run.run_id,
+                        f"check/{evidence.evidence_id}/{artifact.kind}",
+                        artifact.kind,
+                        artifact.digest,
+                        artifact.size_bytes,
+                        subject.base_revision,
+                        head,
+                    )
+                    for artifact in evidence.artifacts
+                ],
+                f"{EVIDENCE_NOTE}{evidence.evidence_id}",
+                evidence.model_dump_json(),
+            )
+        except UsageStoreError as unkept:
+            # The store could not write now (busy, full, read-only for a moment): nothing of
+            # the evidence is kept, and the check runs again when its revision is asked for.
+            log.warning(
+                "run %s: the evidence of check %s is not kept now: %s",
+                run.run_id,
+                check.id,
+                unkept,
+            )
+            return None
+        except LedgerError as unkept:
+            # The ledger refused it (a name bound to other output): not a passing moment.
+            log.error(
+                "run %s: the evidence of check %s is refused by the ledger: %s",
+                run.run_id,
+                check.id,
+                unkept,
+            )
+            return None
+        said = f"check '{check.id}' {evidence.status} on {head[:12]}"
+        self._executor._say(run, "validation", said + (f": {ran.why}" if ran.why else ""))
+        return evidence
 
     def reads(self, node: str, start: str) -> int | Blocker:
         """What a ready node's prompt takes to read at most, from ``start`` (``Schedule.reads``).
@@ -1576,7 +1781,12 @@ class _Runner:
                 )
             except ValueError as unbound:
                 return _error("internal", f"the review's inputs cannot be had: {unbound}")
-            evidence, missing = review_evidence(self._evidence, inputs, subject)
+            evidence, missing = review_evidence(self.evidence(), inputs, subject)
+            if missing:
+                # A check that could not be run or kept for this revision before (no room for
+                # its copy, its note not written) is asked for again before the review waits.
+                self.check(refreshed, start, content, self._spaces.changed(base, start))
+                evidence, missing = review_evidence(self.evidence(), inputs, subject)
             if missing:
                 return Blocker(
                     code="missing_evidence",
@@ -1584,15 +1794,17 @@ class _Runner:
                     f"check(s) {', '.join(missing)} of that revision, which no trusted runner "
                     "has produced; no reviewer is started without it",
                 )
-            plans = [check.id for check in inputs.required_checks if check.kind == "terraform_plan"]
-            if plans:
-                # A reviewer is given the plan itself (ADR 0005), not its counts: until it can be
-                # handed over whole and by digest, no reviewer is started.
-                return Blocker(
-                    code="missing_evidence",
-                    message=f"the review of {start[:12]} needs the infrastructure plan of "
-                    f"{', '.join(plans)}, which cannot be given to a reviewer yet",
-                )
+            # A reviewer is given each plan itself (ADR 0005), not its counts: read back by its
+            # digest, and only whole.
+            plans: list[tuple[str, str, str]] = []
+            for one in evidence:
+                if one.kind is not CheckKind.TERRAFORM_PLAN or one.plan_digest is None:
+                    continue
+                given_plan = self._plan(refreshed, one, start)
+                if not isinstance(given_plan, str):
+                    return given_plan
+                others += tokens(given_plan)
+                plans.append((one.evidence_id, one.plan_digest, given_plan))
             requirements = reviewing.given(run.context, run.request)
             earlier = self._earlier(node) if node.round > 1 else None
             if earlier is not None:
@@ -1611,6 +1823,7 @@ class _Runner:
                 other=tuple(item for item in run.context.items if item not in requirements),
                 found="\n\n".join(found) if found else None,
                 evidence=evidence,
+                plans=tuple(plans),
                 subject=subject,
                 change=shown.text,
                 uri=shown.source.uri,
@@ -1673,6 +1886,48 @@ class _Runner:
                 f"context's budget of {run.context.token_budget}; they are not shown in part",
             )
         return _Prompt(text, given)
+
+    def _plan(
+        self, refreshed: RunConfiguration, evidence: GateEvidence, start: str
+    ) -> str | NormalizedError | Blocker:
+        """The plan a piece of evidence is about, as a reviewer is shown it, or why it is not."""
+        run = self._run
+        assert run.context is not None and evidence.plan_digest is not None
+        try:
+            content = self._executor._artifacts.read(evidence.plan_digest)
+        except (ArtifactError, OSError) as unread:
+            return Blocker(
+                code="missing_evidence",
+                message=f"the infrastructure plan of check '{evidence.check}' of {start[:12]} "
+                f"cannot be read back by its digest ({unread}); no reviewer is started without it",
+            )
+        text = content.decode("utf-8", "replace")
+        try:
+            marked = terraform.count(content).sensitive
+        except terraform.Unreadable:
+            marked = True
+        if marked or redact(text)[1] or text.encode() != content:
+            return Blocker(
+                code="missing_independent_review",
+                message=f"the infrastructure plan of check '{evidence.check}' of {start[:12]} "
+                "holds values marked sensitive or text no model is shown; a model cannot review "
+                "it whole, so it is for a person",
+            )
+        try:
+            shown = contexts.admit(
+                refreshed,
+                run.context,
+                kind="iac_plan",
+                content=content,
+                clock=self._executor._clock,
+            )
+        except contexts.NotAdmitted as unshown:
+            return _error(
+                "policy_denied",
+                f"the infrastructure plan of check '{evidence.check}' cannot be shown whole "
+                f"({unshown}); it is not reviewed in part",
+            )
+        return shown.text
 
     def _earlier(self, node: Any) -> ReviewOpinion | None:
         """The opinion of a review's last dispatch that succeeded, when it asked for changes."""
@@ -1755,6 +2010,13 @@ class _Runner:
                 retryable=True,
             )
         return ended
+
+
+def _destroyed(evidence: Iterable[GateEvidence]) -> int:
+    """How many resources the infrastructure plans of a revision's checks remove or replace."""
+    return sum(
+        one.destructive_changes or 0 for one in evidence if one.kind is CheckKind.TERRAFORM_PLAN
+    )
 
 
 def _lineage(identity: RunIdentity) -> Lineage:

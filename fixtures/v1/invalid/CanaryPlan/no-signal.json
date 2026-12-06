@@ -1,0 +1,19 @@
+{
+  "why": "A rollout with nothing to watch cannot tell a regression from success.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/signals",
+      "value": []
+    },
+    {
+      "op": "replace",
+      "path": "/rollback/verify_with",
+      "value": [
+        "error-rate"
+      ]
+    }
+  ],
+  "error": "signals"
+}

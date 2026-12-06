@@ -1,0 +1,14 @@
+{
+  "why": "A rollback is shown to have worked only by signals the plan reads.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/rollback/verify_with",
+      "value": [
+        "disk-latency"
+      ]
+    }
+  ],
+  "error": "signals the plan lacks"
+}

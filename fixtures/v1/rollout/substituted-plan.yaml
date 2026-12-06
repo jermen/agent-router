@@ -1,0 +1,9 @@
+why: >-
+  The infrastructure plan the rollout names is not the one the gate accepted:
+  an artifact substituted between the gate and the rollout is refused.
+plan: web-tier.yaml
+acceptance_patch:
+- {op: replace, path: /plan_digests/0, value: "sha256:e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"}
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: refuse, reason: artifact_substitution}
