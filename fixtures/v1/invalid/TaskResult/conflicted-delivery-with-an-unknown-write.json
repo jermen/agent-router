@@ -1,0 +1,20 @@
+{
+  "why": "A conflict writes nothing: its outcome is known.",
+  "base": "execute-blocked-delivery-conflict.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/external_actions/0/state",
+      "value": "uncertain"
+    },
+    {
+      "op": "add",
+      "path": "/blockers/-",
+      "value": {
+        "code": "uncertain_external_action",
+        "message": "whether the patch's write changed the working tree is not known"
+      }
+    }
+  ],
+  "error": "a delivery is the outcome of the run's write into the working tree"
+}

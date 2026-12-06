@@ -191,6 +191,39 @@
       "title": "AgentWorkspace",
       "type": "object"
     },
+    "Answer": {
+      "additionalProperties": false,
+      "description": "The text a run returns to the session as its answer.\n\nIt is what the plan's last read-only steps reported (the steps no other\nstep depends on, a review the gate demands excepted), each made safe and\nbounded as every report is, in the plan's order. Like every model's output\nit is a claim; the router vouches only for the steps it comes from and that\nit is their reports as it kept them.",
+      "properties": {
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Nodes",
+          "type": "array"
+        },
+        "text": {
+          "maxLength": 64000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "digest",
+        "nodes"
+      ],
+      "title": "Answer",
+      "type": "object"
+    },
     "ArtifactRef": {
       "additionalProperties": false,
       "description": "Reference to stored content, bound to its run, revisions and digest.",
@@ -310,7 +343,9 @@
             "uncertain_external_action",
             "context_unavailable",
             "router_error",
-            "no_change"
+            "no_change",
+            "delivery_conflict",
+            "delivery_failed"
           ],
           "title": "Code",
           "type": "string"
@@ -454,6 +489,82 @@
         "estimated"
       ],
       "title": "CostSummary",
+      "type": "object"
+    },
+    "Delivery": {
+      "additionalProperties": false,
+      "description": "What became of an accepted patch in the caller's working tree.\n\nThe router writes the patch as plain files, as the session would have: the\ncheckout's index, ``HEAD``, refs and branches are not touched, and nothing\nis committed. Each path the patch changes is compared with the file as it\nis in the tree when it is written.\n\n* ``applied``: every path of the patch (``paths``) is now as the patch\n  leaves it. ``merged`` are those the tree had changed itself since the\n  run's base, merged three ways with the patch.\n* ``conflicted``: a change of the tree's own does not merge with the\n  patch's (``conflicts``); nothing was written.\n* ``failed``: the tree could not be written as a whole (it is not the\n  directory the run was accepted for, a file changed while it was written,\n  a write failed). What was written was put back; ``paths`` names what\n  could not be, and what a restart could not look at.\n\n``left`` names every file of the router's own still in the tree beside the\npaths (``.<name>.autoroute-<token>-<n>``): a new version not swapped in, or\nthe tree's former version of a file, kept where it could not be put back or\nremoved. The person removes them, or takes what they hold.\n\n``unverified`` names, after a restart, the names the router chose for its\nfiles where something is that it cannot tell for its own: a file holding\nnone of its versions (the person's own, or one of the router's not\nwritten whole or changed since), one that cannot be read, or, where the\ntree was not looked at, every such name. They are not the router's to\nremove: the person looks at them. None is evidence of a write.",
+      "properties": {
+        "conflicts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Conflicts",
+          "type": "array"
+        },
+        "directory": {
+          "title": "Directory",
+          "type": "string"
+        },
+        "explanation": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Explanation",
+          "type": "string"
+        },
+        "left": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Left",
+          "type": "array"
+        },
+        "merged": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Merged",
+          "type": "array"
+        },
+        "paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "state": {
+          "enum": [
+            "applied",
+            "conflicted",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/RevisionSubject"
+        },
+        "unverified": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Unverified",
+          "type": "array"
+        }
+      },
+      "required": [
+        "subject",
+        "directory",
+        "state",
+        "explanation"
+      ],
+      "title": "Delivery",
       "type": "object"
     },
     "EffectiveRisk": {
@@ -610,7 +721,8 @@
         "key": {
           "enum": [
             "push-run-branch",
-            "open-merge-request"
+            "open-merge-request",
+            "write-working-tree"
           ],
           "title": "Key",
           "type": "string"
@@ -1258,6 +1370,18 @@
         },
         "diff": {
           "$ref": "#/$defs/ArtifactRef"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
         },
         "merge_request_url": {
           "anyOf": [
@@ -1907,7 +2031,7 @@
   "$id": "urn:agent-router:schema:v1:TaskResult",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "What ``task_result`` returns for a terminal run.\n\nThe router returns a plan, or a patch/merge request with evidence. It never\ndeploys: ``deployed`` is constant.\n\nValidation makes a result consistent with itself: an accepted patch has\npassing evidence and an independent approval for the same revision, recorded\nby dispatches the result contains. Whether those records are the ones the\nrun's pinned configuration, policy and registry demand is decided by the gate\n(``agent_router.contracts.gate``) from trusted inputs this document cannot\nsupply about itself.",
+  "description": "What ``task_result`` returns for a terminal run.\n\nThe router returns a plan; or a patch with evidence, written into the\ncaller's working tree once the gate accepted it (``delivery``); or text, the\nrun's answer (``answer``); or a patch and an answer. It never deploys:\n``deployed`` is constant.\n\nValidation makes a result consistent with itself: an accepted patch has\npassing evidence and an independent approval for the same revision, recorded\nby dispatches the result contains. Whether those records are the ones the\nrun's pinned configuration, policy and registry demand is decided by the gate\n(``agent_router.contracts.gate``) from trusted inputs this document cannot\nsupply about itself.",
   "properties": {
     "agent_runs": {
       "default": [],
@@ -1916,6 +2040,17 @@
       },
       "title": "Agent Runs",
       "type": "array"
+    },
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Answer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "blockers": {
       "default": [],
@@ -1940,6 +2075,17 @@
     },
     "cost": {
       "$ref": "#/$defs/CostSummary"
+    },
+    "delivery": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delivery"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "deployed": {
       "const": false,

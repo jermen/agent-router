@@ -1,0 +1,12 @@
+{
+  "why": "A patch file is named by its absolute path.",
+  "base": "execute-delivered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/patch/file",
+      "value": "runs/x.patch"
+    }
+  ],
+  "error": "a patch file is named by its canonical absolute path"
+}

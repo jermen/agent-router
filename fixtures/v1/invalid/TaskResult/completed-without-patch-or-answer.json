@@ -1,0 +1,11 @@
+{
+  "why": "A completed execute run returns a patch or an answer.",
+  "base": "execute-answered.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/answer"
+    }
+  ],
+  "error": "a completed execute run returns a patch accepted by the gate, or an answer"
+}

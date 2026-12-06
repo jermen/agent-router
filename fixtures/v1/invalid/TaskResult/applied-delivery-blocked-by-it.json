@@ -1,0 +1,22 @@
+{
+  "why": "A patch that was applied is not blocked by its delivery.",
+  "base": "execute-delivered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/status",
+      "value": "blocked"
+    },
+    {
+      "op": "add",
+      "path": "/blockers",
+      "value": [
+        {
+          "code": "delivery_failed",
+          "message": "Failed."
+        }
+      ]
+    }
+  ],
+  "error": "an applied patch is not blocked by its delivery"
+}

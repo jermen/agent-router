@@ -53,6 +53,7 @@ from pathlib import Path, PurePosixPath
 from ..config.repository import GitDirectory, git_path, open_git_directory
 from ..contracts.base import glob_matches
 from ..contracts.result import run_branch
+from .delivery import MergeFailed, Side
 
 #: What a writer's work may hold, at most.
 MAX_PATHS = 2000
@@ -154,6 +155,71 @@ def _environment() -> dict[str, str]:
         "GIT_COMMITTER_NAME": "agent-router",
         "GIT_COMMITTER_EMAIL": "agent-router@localhost",
     }
+
+
+#: The attributes that change a file's bytes on checkout (``crlf`` is ``text``'s old name).
+_CONVERTING = ("filter", "working-tree-encoding", "ident", "text", "eol", "crlf")
+
+
+#: ``text`` and its old name ``crlf`` as git reads them (``git_path_check_crlf``).
+_CRLF_ACTIONS = {"set": "text", "unset": "binary", "input": "text-input", "auto": "auto"}
+
+
+def _conversions(
+    said: bytes, *, autocrlf: str, eol: str, unspecified: bool = True
+) -> dict[str, list[str]]:
+    """What ``git check-attr -z`` output says each path is converted by on checkout, with
+    the person's ``core.autocrlf`` (``true``, ``false`` or ``input``) and ``core.eol``.
+    ``unspecified``: whether a path none of ``text``, ``crlf`` and ``eol`` is given for
+    is decided by ``core.autocrlf`` here, or left to another reading.
+
+    Line endings follow git's own decision (``convert_attrs``, then ``output_eol``): a
+    path is converted when its checkout writes CRLF. A file git would take for binary by
+    its content under ``auto`` counts too: it is returned with the patch, never written
+    wrong.
+    """
+    fields = said.decode(errors="surrogateescape").split("\0")
+    values: dict[str, dict[str, str]] = {}
+    for at in range(0, len(fields) - 2, 3):
+        path, attribute, value = fields[at : at + 3]
+        values.setdefault(path, {})[attribute] = value
+    # ``text_eol_is_crlf``: what a file marked text gets with no ``eol`` of its own.
+    text_crlf = autocrlf == "true" or (autocrlf != "input" and eol == "crlf")
+    found: dict[str, list[str]] = {}
+    for path, given in values.items():
+        why = [
+            name if given[name] == "set" else f"{name}={given[name]}"
+            for name in ("filter", "working-tree-encoding", "ident")
+            if given.get(name, "unspecified") not in ("unspecified", "unset")
+        ]
+        action = _CRLF_ACTIONS.get(given.get("text", "")) or _CRLF_ACTIONS.get(
+            given.get("crlf", "")
+        )
+        said_eol = given.get("eol")
+        if action != "binary":
+            if action == "auto" and said_eol in ("lf", "crlf"):
+                action = f"auto-{'input' if said_eol == 'lf' else 'crlf'}"
+            elif said_eol == "lf":
+                action = "text-input"
+            elif said_eol == "crlf":
+                action = "text-crlf"
+        if action == "text":
+            action = "text-crlf" if text_crlf else "text-input"
+        if action is None:
+            if not unspecified:
+                action = "binary"
+            else:
+                action = {"true": "auto-crlf", "input": "auto-input"}.get(autocrlf, "binary")
+        if action in ("text-crlf", "auto-crlf") or (action == "auto" and text_crlf):
+            if said_eol == "crlf":
+                why.append("eol=crlf")
+            elif autocrlf == "true":
+                why.append("core.autocrlf=true")
+            else:
+                why.append("core.eol=crlf")
+        if why:
+            found[path] = why
+    return found
 
 
 def git(
@@ -768,6 +834,195 @@ class Workspaces:
         )  # fmt: skip
         return tuple(_text(item) for item in raw.split(b"\0") if item)
 
+    # --- what the delivery is given ------------------------------------------------------------
+
+    def versions(
+        self, base: str, head: str, paths: Sequence[str]
+    ) -> dict[str, tuple[Side | None, Side | None]]:
+        """For each path, its version at ``base`` and at ``head`` (``None``: no file there).
+
+        A nested repository is not a file to deliver: ``WorkspaceError``.
+        """
+        trees = (self._tree(base), self._tree(head))
+        wanted = {tree[path].oid for path in paths for tree in trees if path in tree}
+        content = dict(self._objects(sorted(wanted)))
+        found: dict[str, tuple[Side | None, Side | None]] = {}
+        for path in paths:
+            pair = []
+            for tree in trees:
+                entry = tree.get(path)
+                if entry is not None and entry.mode not in (_FILE, _EXECUTABLE, _LINK):
+                    raise WorkspaceError(f"{path[:200]} is not a file of the revision")
+                pair.append(None if entry is None else Side(entry.mode, content[entry.oid]))
+            found[path] = (pair[0], pair[1])
+        return found
+
+    def merge(self, base: bytes, ours: bytes, theirs: bytes) -> bytes | None:
+        """Three versions of a file's text merged, or ``None`` when they clash or are not text.
+
+        ``git merge-file`` on copies in the run's directory, with no attribute, driver or
+        configuration of the person's, and no repository around it: git does not look above
+        the copies' directory (``GIT_CEILING_DIRECTORIES``), so a repository the state
+        directory is in lends it no setting. A git that does not run, or fails, raises
+        ``MergeFailed``: that is not a clash.
+        """
+        if any(b"\0" in data[:8000] for data in (base, ours, theirs)):
+            # Binary by git's own test: it does not merge such content, and says so as an error.
+            return None
+        place = self.directory / f".merge.{secrets.token_hex(4)}"
+        place.mkdir(mode=0o700)
+        try:
+            names = []
+            for name, data in (("ours", ours), ("base", base), ("theirs", theirs)):
+                (place / name).write_bytes(data)
+                names.append(os.fspath(place / name))
+            command = ["git", "--no-replace-objects"]
+            for setting in _SETTINGS:
+                command += ["-c", setting]
+            try:
+                done = subprocess.run(  # noqa: S603 - fixed program, an argument vector
+                    [*command, "-c", "merge.conflictStyle=merge", "merge-file", "-p", *names],
+                    env={**_environment(), "GIT_CEILING_DIRECTORIES": os.fspath(place.parent)},
+                    capture_output=True,
+                    timeout=120,
+                    check=False,
+                    cwd=os.fspath(place),
+                )
+            except (OSError, subprocess.TimeoutExpired) as failed:
+                raise MergeFailed(f"git merge-file did not run ({failed})") from None
+        finally:
+            shutil.rmtree(place, ignore_errors=True)
+        if done.returncode == 0:
+            return done.stdout
+        # The number of conflicts, at most 127; anything else is git's own failure.
+        if 0 < done.returncode < 128:
+            return None
+        said = done.stderr.decode(errors="replace").strip()[:200]
+        raise MergeFailed(f"git merge-file failed with status {done.returncode}: {said}")
+
+    def converted(self, head: str, paths: Sequence[str]) -> dict[str, str]:
+        """The paths a checkout of the person's converts, and how: a ``filter`` (Git LFS
+        among them), a ``working-tree-encoding``, ``ident``, or line endings made CRLF.
+
+        The router writes the committed bytes, unconverted, so such a file is returned with
+        the patch instead (ADR 0023). The attributes are read twice, and a path either
+        reading converts is converted: as ``head``'s own ``.gitattributes`` files give them
+        (in the run's repository, with a temporary index), and as the checkout gives them
+        now (its ``.gitattributes`` files as they are in the working tree, its
+        ``info/attributes`` and the person's global and system attributes, read through the
+        checkout's own git directory: a linked worktree's settings are its own). Line
+        endings follow the person's ``core.autocrlf`` and ``core.eol`` as git reads them.
+        Git only reads these; no filter or other program runs. ``WorkspaceError`` when the
+        checkout's own cannot be read whole: the patch is then not written.
+        """
+        if not paths:
+            return {}
+        asked = b"".join(os.fsencode(path) + b"\0" for path in paths)
+        index = self.directory / f".attributes.{secrets.token_hex(4)}"
+        try:
+            git(["read-tree", head], git_dir=self.git_dir, index=index)
+            committed = git(
+                ["check-attr", "--cached", "--stdin", "-z", *_CONVERTING],
+                git_dir=self.git_dir,
+                index=index,
+                stdin=asked,
+            )
+        finally:
+            index.unlink(missing_ok=True)
+        own = self._own_git_dir()
+        checkout = self._effective(own, ["check-attr", "--stdin", "-z", *_CONVERTING], asked)
+        # Git reads its booleans itself (``true``, a bare key, ``2``...); ``input`` stays.
+        said = self._effective(
+            own, ["config", "--type=bool-or-str", "--get", "core.autocrlf"], None, 1
+        )
+        autocrlf = said.decode(errors="replace").strip().lower() or "false"
+        if autocrlf not in ("false", "input"):
+            autocrlf = "true"  # anything else git takes for true, or refuses to check out
+        eol = self._effective(own, ["config", "--get", "core.eol"], None, 1)
+        line_ends = eol.decode(errors="replace").strip().lower()
+        found: dict[str, list[str]] = {}
+        # The patch's attributes count where they decide something; where they say nothing
+        # the checkout's reading decides, with the person's settings.
+        for said, unspecified in ((committed, False), (checkout, True)):
+            decided = _conversions(said, autocrlf=autocrlf, eol=line_ends, unspecified=unspecified)
+            for path, why in decided.items():
+                found.setdefault(path, [])
+                found[path] += [one for one in why if one not in found[path]]
+        return {path: ", ".join(why) for path, why in found.items()}
+
+    def _own_git_dir(self) -> Path:
+        """The checkout's own git directory: a linked worktree's, with its own configuration
+        (``config.worktree``) and index, not the main worktree's. It must belong to the
+        repository the run was accepted for (``person``)."""
+        try:
+            done = subprocess.run(  # noqa: S603 - fixed program
+                [
+                    "git",
+                    "-C",
+                    os.fspath(self.root),
+                    "-c",
+                    "core.fsmonitor=false",
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-dir",
+                    "--git-common-dir",
+                ],
+                env=_environment(),
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise WorkspaceError(f"git rev-parse did not run ({type(error).__name__})") from None
+        lines = done.stdout.splitlines()
+        if done.returncode != 0 or len(lines) != 2:
+            raise WorkspaceError("the checkout's git directory cannot be told")
+        own, common = (git_path(line) for line in lines)
+        if own is None or common is None or Path(common).resolve() != self.person.resolve():
+            raise WorkspaceError("the checkout is no longer one of the run's repository")
+        return Path(own)
+
+    def _effective(
+        self, own: Path, arguments: Sequence[str], stdin: bytes | None, *ok: int
+    ) -> bytes:
+        """Git in the person's checkout (its git directory ``own``) as the person's git sees
+        it: their system and global configuration and attributes included. For reading
+        attributes and settings only: hooks and the file system monitor stay off. Anything
+        git says on its error stream (an attributes file it could not read, for one) is a
+        reading that may be incomplete: ``WorkspaceError``."""
+        environment = {
+            key: value
+            for key, value in _environment().items()
+            if key not in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_ATTR_NOSYSTEM")
+        }
+        environment["HOME"] = os.environ.get("HOME", "/nonexistent")
+        if "XDG_CONFIG_HOME" in os.environ:
+            environment["XDG_CONFIG_HOME"] = os.environ["XDG_CONFIG_HOME"]
+        environment["GIT_DIR"] = os.fspath(own)
+        environment["GIT_WORK_TREE"] = os.fspath(self.root)
+        command = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null"]
+        command += ["-c", "core.fsmonitor=false", *arguments]
+        try:
+            done = subprocess.run(  # noqa: S603 - fixed program, an argument vector
+                command,
+                env=environment,
+                input=stdin,
+                capture_output=True,
+                timeout=120,
+                check=False,
+                cwd=os.fspath(self.root),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise WorkspaceError(
+                f"git {arguments[0]} did not run ({type(error).__name__})"
+            ) from None
+        if done.returncode != 0 and done.returncode not in ok:
+            raise WorkspaceError(f"git {arguments[0]} failed with status {done.returncode}")
+        if done.stderr.strip():
+            told = done.stderr.decode(errors="replace").strip().splitlines()[0][:200]
+            raise WorkspaceError(f"git {arguments[0]} could not read everything: {told}")
+        return done.stdout if done.returncode == 0 else b""
+
     # --- the hand-over ---------------------------------------------------------------------------
 
     def publish(self, head: str, into: GitDirectory) -> str:
@@ -880,6 +1135,10 @@ def sweep(directory: Path, *, everything: bool = False) -> None:
             leftover.unlink(missing_ok=True)
         for leftover in directory.glob(".git.*"):
             _remove(leftover)
+        for leftover in directory.glob(".merge.*"):
+            _remove(leftover)
+        for leftover in directory.glob(".attributes.*"):
+            leftover.unlink(missing_ok=True)
 
 
 _DIRECTORY = "directory"

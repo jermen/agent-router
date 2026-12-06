@@ -1,0 +1,12 @@
+{
+  "why": "An applied patch is in the working tree: its write happened.",
+  "base": "execute-delivered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/external_actions/0/state",
+      "value": "absent"
+    }
+  ],
+  "error": "a delivery is the outcome of the run's write into the working tree"
+}

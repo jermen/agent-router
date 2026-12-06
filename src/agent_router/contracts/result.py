@@ -6,7 +6,9 @@ Three documents share the same records:
   reviews and nothing has been decided yet. It is the input of the gate.
 * ``GateDecision`` is what the gate returns for that candidate's revision.
 * ``TaskResult`` is what a client receives when the run has ended: the records,
-  the decision if one was made, and what happened outside the router.
+  the decision if one was made, what became of the patch in the caller's working
+  tree (``Delivery``), the text the run answers with (``Answer``), and what
+  happened outside the router.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from decimal import Decimal
 from types import MappingProxyType
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import Field, StringConstraints, model_validator
 
@@ -23,6 +25,7 @@ from .base import (
     CheckKind,
     Contract,
     Cost,
+    Digest,
     EvidenceId,
     Mode,
     PolicyVersion,
@@ -34,7 +37,10 @@ from .base import (
     Timestamp,
     Version,
     VersionedContract,
+    is_canonical_path,
+    is_repository_path,
     restricting_part,
+    text_digest,
     unique,
 )
 from .evidence import ArtifactRef, GateEvidence, RevisionSubject
@@ -59,10 +65,14 @@ BlockerCode = Literal[
     "context_unavailable",
     "router_error",
     "no_change",
+    "delivery_conflict",
+    "delivery_failed",
 ]
 
-#: The only effects a run has outside the router.
-ActionKey = Literal["push-run-branch", "open-merge-request"]
+#: The only effects a run has outside the router. ``write-working-tree`` is the delivery of an
+#: accepted patch into the caller's working tree (ADR 0023): once begun, a cancellation no
+#: longer takes effect, and the run ends with what became of it.
+ActionKey = Literal["push-run-branch", "open-merge-request", "write-working-tree"]
 
 #: Run branches live under a reserved prefix, so a project can keep deployment
 #: jobs and protected variables away from them.
@@ -135,6 +145,112 @@ class PatchResult(CandidatePatch):
     merge_request_url: (
         Annotated[str, StringConstraints(pattern=r"^https://[^\s@]+$", max_length=500)] | None
     ) = None
+    #: Where the caller can read the patch: a file the router wrote with the diff's bytes,
+    #: which ``git apply --3way`` takes in the caller's checkout.
+    file: str | None = None
+
+    added_fields: ClassVar[frozenset[str]] = frozenset({"file"})
+
+    @model_validator(mode="after")
+    def _file(self) -> Self:
+        if self.file is not None and not is_canonical_path(self.file):
+            raise ValueError("a patch file is named by its canonical absolute path")
+        return self
+
+
+#: The most text a run returns as its answer, in characters.
+MAX_ANSWER = 64_000
+
+
+class Answer(Contract):
+    """The text a run returns to the session as its answer.
+
+    It is what the plan's last read-only steps reported (the steps no other
+    step depends on, a review the gate demands excepted), each made safe and
+    bounded as every report is, in the plan's order. Like every model's output
+    it is a claim; the router vouches only for the steps it comes from and that
+    it is their reports as it kept them.
+    """
+
+    text: Annotated[str, StringConstraints(min_length=1, max_length=MAX_ANSWER)]
+    digest: Digest
+    nodes: tuple[Slug, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _bound(self) -> Self:
+        if self.digest != text_digest(self.text):
+            raise ValueError("an answer's digest is the digest of its text")
+        if not unique(self.nodes):
+            raise ValueError("an answer names each step it comes from once")
+        return self
+
+
+class Delivery(Contract):
+    """What became of an accepted patch in the caller's working tree.
+
+    The router writes the patch as plain files, as the session would have: the
+    checkout's index, ``HEAD``, refs and branches are not touched, and nothing
+    is committed. Each path the patch changes is compared with the file as it
+    is in the tree when it is written.
+
+    * ``applied``: every path of the patch (``paths``) is now as the patch
+      leaves it. ``merged`` are those the tree had changed itself since the
+      run's base, merged three ways with the patch.
+    * ``conflicted``: a change of the tree's own does not merge with the
+      patch's (``conflicts``); nothing was written.
+    * ``failed``: the tree could not be written as a whole (it is not the
+      directory the run was accepted for, a file changed while it was written,
+      a write failed). What was written was put back; ``paths`` names what
+      could not be, and what a restart could not look at.
+
+    ``left`` names every file of the router's own still in the tree beside the
+    paths (``.<name>.autoroute-<token>-<n>``): a new version not swapped in, or
+    the tree's former version of a file, kept where it could not be put back or
+    removed. The person removes them, or takes what they hold.
+
+    ``unverified`` names, after a restart, the names the router chose for its
+    files where something is that it cannot tell for its own: a file holding
+    none of its versions (the person's own, or one of the router's not
+    written whole or changed since), one that cannot be read, or, where the
+    tree was not looked at, every such name. They are not the router's to
+    remove: the person looks at them. None is evidence of a write.
+    """
+
+    subject: RevisionSubject
+    #: The checkout's root, as the run was accepted for it.
+    directory: str
+    state: Literal["applied", "conflicted", "failed"]
+    paths: tuple[str, ...] = ()
+    merged: tuple[str, ...] = ()
+    conflicts: tuple[str, ...] = ()
+    left: tuple[str, ...] = ()
+    unverified: tuple[str, ...] = ()
+    explanation: ShortText
+
+    @model_validator(mode="after")
+    def _sound(self) -> Self:
+        if not is_canonical_path(self.directory):
+            raise ValueError("a working tree is named by its canonical absolute path")
+        named = (self.paths, self.merged, self.conflicts, self.left, self.unverified)
+        if not all(unique(group) and all(map(is_repository_path, group)) for group in named):
+            raise ValueError("a delivery names repository paths, each once")
+        if not set(self.merged) <= set(self.paths):
+            raise ValueError("a path merged is a path written")
+        if self.state == "applied" and (not self.paths or self.conflicts):
+            raise ValueError("an applied patch names every path it wrote, and no conflict")
+        if self.state == "conflicted" and (
+            not self.conflicts or self.paths or self.left or self.unverified
+        ):
+            raise ValueError("a conflicted delivery names its conflicts and wrote nothing")
+        if self.state == "failed" and (self.conflicts or self.merged):
+            raise ValueError("a failed delivery names only what it could not put back")
+        return self
+
+
+#: The blocker each delivery that did not apply ends the run with.
+DELIVERY_BLOCKERS: Mapping[str, BlockerCode] = MappingProxyType(
+    {"conflicted": "delivery_conflict", "failed": "delivery_failed"}
+)
 
 
 #: What the gate is given about a run and takes from no model: the four documents
@@ -444,8 +560,10 @@ class Candidate(_RunRecords):
 class TaskResult(_RunRecords):
     """What ``task_result`` returns for a terminal run.
 
-    The router returns a plan, or a patch/merge request with evidence. It never
-    deploys: ``deployed`` is constant.
+    The router returns a plan; or a patch with evidence, written into the
+    caller's working tree once the gate accepted it (``delivery``); or text, the
+    run's answer (``answer``); or a patch and an answer. It never deploys:
+    ``deployed`` is constant.
 
     Validation makes a result consistent with itself: an accepted patch has
     passing evidence and an independent approval for the same revision, recorded
@@ -458,8 +576,14 @@ class TaskResult(_RunRecords):
     patch: PatchResult | None = None
     status: Literal["completed", "blocked", "failed", "cancelled"]
     gate: GateDecision | None = None
+    #: What became of the accepted patch in the caller's working tree.
+    delivery: Delivery | None = None
+    #: The text the run answers with.
+    answer: Answer | None = None
     blockers: tuple[Blocker, ...] = ()
     error: NormalizedError | None = None
+
+    added_fields: ClassVar[frozenset[str]] = frozenset({"delivery", "answer"})
     external_actions: tuple[ExternalAction, ...] = ()
     cost: CostSummary
     deployed: Literal[False]
@@ -477,6 +601,7 @@ class TaskResult(_RunRecords):
             return None
         records = self.model_dump(mode="json", include=set(_RunRecords.model_fields))
         del records["patch"]["merge_request_url"]
+        del records["patch"]["file"]
         return Candidate.parse(records)
 
     @model_validator(mode="after")
@@ -490,17 +615,92 @@ class TaskResult(_RunRecords):
         # The reviews made before a cancellation stay in it: an audit, not an offer.
         if self.status == "cancelled" and (self.patch or self.plan or self.gate):
             raise ValueError("a cancelled run offers no plan, patch or gate decision")
+        if self.answer is not None and self.status not in ("completed", "blocked"):
+            raise ValueError("only a run that completed or is blocked answers")
         self._decision()
         self._actions()
+        self._delivered()
+        self._answered()
         if self.mode is Mode.PLAN:
             self._plan_mode()
-        elif self.status == "completed" and (
-            self.patch is None or self.gate is None or self.gate.decision != "accepted"
-        ):
+        elif self.status == "completed" and self.patch is None:
+            if self.gate is not None or self.answer is None:
+                raise ValueError(
+                    "a completed execute run returns a patch accepted by the gate, or an answer"
+                )
+        elif self.status == "completed" and (self.gate is None or self.gate.decision != "accepted"):
             raise ValueError("a completed execute run returns a patch accepted by the gate")
         if self.gate is not None and self.gate.decision == "accepted":
             self._accepted(self.gate)
         return self
+
+    def _delivered(self) -> None:
+        """A delivery is of the accepted patch, and one that did not apply blocks the run."""
+        delivery = self.delivery
+        codes = {blocker.code for blocker in self.blockers}
+        said = {code for code in DELIVERY_BLOCKERS.values() if code in codes}
+        wrote = self.action("write-working-tree")
+        if delivery is None:
+            if said:
+                raise ValueError("a run blocked by its delivery says what became of it")
+            # Only a result that returns no work, the ledger's own end of a run (interrupted,
+            # or of an unknown outcome), may name the write without what became of it.
+            returns_work = self.patch is not None or self.answer is not None
+            if wrote is not None and (returns_work or self.status not in ("failed", "blocked")):
+                raise ValueError("a write into the working tree is reported with its delivery")
+            return
+        if self.patch is None or delivery.subject != self.patch.subject:
+            raise ValueError("a delivery is of the patch the result returns")
+        if self.gate is None or self.gate.decision != "accepted":
+            raise ValueError("only a patch the gate accepted reaches the working tree")
+        # Writing the tree is an external action of the run: an applied patch is in the tree,
+        # a conflicted one wrote nothing, a failed one left something exactly when it names
+        # it, and what it left may not be known.
+        if wrote is None:
+            raise ValueError("a delivery is an external action of the run")
+        if delivery.state == "failed":
+            expected = "confirmed" if delivery.paths or delivery.left else "absent"
+        else:
+            expected = {"applied": "confirmed", "conflicted": "absent"}[delivery.state]
+        if wrote not in (expected, "uncertain") or (
+            wrote == "uncertain" and delivery.state != "failed"
+        ):
+            raise ValueError("a delivery is the outcome of the run's write into the working tree")
+        if delivery.state == "applied":
+            if said:
+                raise ValueError("an applied patch is not blocked by its delivery")
+            return
+        if self.status != "blocked" or said != {DELIVERY_BLOCKERS[delivery.state]}:
+            raise ValueError("a patch that was not applied blocks the run, as its delivery says")
+
+    def _answered(self) -> None:
+        """An answer comes from read-only steps of the plan, each of which succeeded."""
+        answer = self.answer
+        if answer is None:
+            return
+        if self.mode is not Mode.EXECUTE or self.plan is None:
+            raise ValueError("an answer is the work of an execute run's plan")
+        needed = {dependency for node in self.plan.nodes for dependency in node.depends_on}
+        reviewers = {review.reviewer.agent_run_id for review in self.reviews}
+        reviewed = {run.node for run in self.agent_runs if run.agent_run_id in reviewers}
+        # The last read-only steps: no step depends on them, and none is a review the gate
+        # counted, whose record is the review and not text.
+        sources = [
+            node.id
+            for node in self.plan.nodes
+            if Role(node.role) not in WRITING_ROLES
+            and node.id not in needed
+            and node.id not in reviewed
+        ]
+        reported = {
+            run.node
+            for run in self.agent_runs
+            if run.state == "succeeded" and not run.workspace.writable
+        }
+        if not set(answer.nodes) <= set(sources) & reported:
+            raise ValueError("an answer comes from read-only steps of the plan that succeeded")
+        if list(answer.nodes) != [node for node in sources if node in answer.nodes]:
+            raise ValueError("an answer's steps are in the plan's order")
 
     def _decision(self) -> None:
         gate = self.gate

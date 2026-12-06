@@ -49,9 +49,12 @@ _FOLLOW = (
     "Tools to follow a run of the agent router. A run starts when the user submits a prompt "
     "that begins with the autoroute command; the session is then told its run id in a block "
     "that begins with [agent-router]. Use task_status to follow it, task_result when it has "
-    "ended, and task_cancel only when the user asks. An error from a tool is a blocker to "
-    "report as it is: never do the task another way because the router refused or could not "
-    "be reached. "
+    "ended, and task_cancel only when the user asks. A result's answer is the answer to the "
+    "prompt; a delivery that was applied left the run's changes in the working tree, "
+    "uncommitted, a conflicted one wrote nothing, a failed one may have left changes in the "
+    "paths it names, and a patch without one is not in the tree. An error from a tool is a "
+    "blocker to report as it is: never do the task another way because the router refused or "
+    "could not be reached. "
 )
 #: Where the hook hands tasks over. A prompt without its block is not proof of
 #: anything: a client drops the answer of a hook that was too slow, and the

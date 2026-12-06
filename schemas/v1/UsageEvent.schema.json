@@ -1387,6 +1387,11 @@
       "additionalProperties": false,
       "description": "How a run ended: outcome, quality, safety and money, in numbers and codes.",
       "properties": {
+        "answered": {
+          "default": false,
+          "title": "Answered",
+          "type": "boolean"
+        },
         "approvals": {
           "minimum": 0,
           "title": "Approvals",
@@ -1410,7 +1415,9 @@
               "uncertain_external_action",
               "context_unavailable",
               "router_error",
-              "no_change"
+              "no_change",
+              "delivery_conflict",
+              "delivery_failed"
             ],
             "type": "string"
           },

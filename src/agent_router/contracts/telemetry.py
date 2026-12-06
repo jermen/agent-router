@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import re
 from decimal import ROUND_CEILING, Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import Field, StringConstraints, model_validator
 
@@ -527,12 +527,16 @@ class RunFinished(Contract):
 
     kind: Literal["run_finished"]
     mode: Mode
-    #: How the run ended for the person: ``completed`` is a plan, or a patch handed over.
+    #: How the run ended for the person: ``completed`` is a plan, a patch written into the
+    #: working tree, or a run that changed nothing and answered (ADR 0023).
     status: Literal["completed", "blocked", "failed", "cancelled"]
     #: What the gate decided about the patch; ``None`` when the gate was never asked.
     #: The two are separate facts: a patch the gate accepted is still a blocked
-    #: run when its hand-over failed or its outcome is not known.
+    #: run when its delivery failed or its outcome is not known.
     gate: Literal["accepted", "blocked"] | None = None
+    #: Whether the run returned a text answer (``TaskResult.answer``). Added in ADR 0023;
+    #: records written before it have none.
+    answered: bool = False
     blockers: tuple[BlockerCode, ...] = ()
     error: DispatchError | None = None
     claimed_risk: RiskLevel | None = None
@@ -562,14 +566,25 @@ class RunFinished(Contract):
     ceiling_usd: Usd
     duration_ms: int = Field(ge=0)
 
+    added_fields: ClassVar[frozenset[str]] = frozenset({"answered"})
+
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         if self.unresolved_usd > self.counted_usd:
             raise ValueError("what is held for unknown charges is part of what is counted")
         if self.mode is Mode.PLAN and self.gate is not None:
             raise ValueError("no gate decides about a plan run")
-        if self.mode is Mode.EXECUTE and self.status == "completed" and self.gate != "accepted":
-            raise ValueError("an execute run is completed with a patch the gate accepted")
+        if self.answered and (self.mode is Mode.PLAN or self.status in ("failed", "cancelled")):
+            raise ValueError("only an execute run that completed or was blocked answers")
+        if (
+            self.mode is Mode.EXECUTE
+            and self.status == "completed"
+            and self.gate != "accepted"
+            and not (self.answered and self.gate is None)
+        ):
+            raise ValueError(
+                "an execute run is completed with a patch the gate accepted, or with an answer"
+            )
         if self.status == "cancelled" and self.gate is not None:
             raise ValueError("a cancelled run carries no gate decision")
         if (self.status == "failed") != (self.error is not None):

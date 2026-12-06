@@ -1,0 +1,285 @@
+{
+  "contract_version": "1",
+  "run_id": "run_000000000000000000000000000000f6",
+  "project": "infra",
+  "mode": "execute",
+  "risk": {
+    "contract_version": "1",
+    "assessment_id": "risk_000000000000000000000000000000f6",
+    "run_id": "run_000000000000000000000000000000f6",
+    "subject": {
+      "kind": "plan",
+      "digest": "sha256:20fff850c60e112c25c1300b57a4ccf577930349ce2ae25962f1369491e7e096"
+    },
+    "claim": {
+      "source": "model",
+      "model": "claude-haiku",
+      "risk": "low",
+      "complexity": "simple",
+      "blast_radius": "low",
+      "uncertainty": "low",
+      "reversibility": "reversible",
+      "production_impact": false,
+      "data_sensitivity": "internal",
+      "rationale": "A change of a document nobody runs."
+    },
+    "claim_subject": {
+      "kind": "request",
+      "digest": "sha256:24dd05556a5496bfdb5b434f06a2250c79e86f98e9561c4283db98b3d1c5aa87"
+    },
+    "effective": {
+      "decided_by": "policy",
+      "policy_version": "3/1",
+      "risk": "low",
+      "complexity": "simple",
+      "requires_independent_review": false,
+      "requires_human_approval": false
+    },
+    "assessed_at": "2026-12-06T13:05:05Z"
+  },
+  "plan": {
+    "contract_version": "1",
+    "plan_id": "plan_000000000000000000000000000000f6",
+    "run_id": "run_000000000000000000000000000000f6",
+    "mode": "execute",
+    "origin": {
+      "source": "model",
+      "model": "claude-sonnet"
+    },
+    "limits": {
+      "decided_by": "policy",
+      "policy_version": "3/1",
+      "max_nodes": 12,
+      "max_depth": 5,
+      "max_fan_out": 4,
+      "max_parallel": 3,
+      "max_retries": 2
+    },
+    "nodes": [
+      {
+        "id": "alpha",
+        "role": "investigator",
+        "title": "Look at alpha",
+        "instructions": "ALPHA: what does docs/a.md say?",
+        "capabilities": [
+          "read-repo"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-haiku",
+          "manufacturer": "anthropic",
+          "reason": "only_qualified, data_eligibility"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "beta",
+        "role": "investigator",
+        "title": "Look at beta",
+        "instructions": "BETA:",
+        "capabilities": [
+          "read-repo"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-haiku",
+          "manufacturer": "anthropic",
+          "reason": "only_qualified, data_eligibility"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      }
+    ],
+    "estimate": {
+      "basis": "subscription"
+    }
+  },
+  "agent_runs": [
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_0000000000000000000000000000f601",
+      "run_id": "run_000000000000000000000000000000f6",
+      "node": "classify",
+      "attempt": 1,
+      "role": "classifier",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "classifier",
+      "workspace": {
+        "kind": "none",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000f6",
+        "parent_run_id": "run_000000000000000000000000000000f6",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "input_tokens": 29,
+        "cached_input_tokens": 5,
+        "output_tokens": 7,
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-06T13:05:03Z",
+      "finished_at": "2026-12-06T13:05:04Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_0000000000000000000000000000f602",
+      "run_id": "run_000000000000000000000000000000f6",
+      "node": "plan",
+      "attempt": 1,
+      "role": "planner",
+      "model": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-sonnet-5-5",
+        "actual_model": "claude-sonnet-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "planner",
+      "workspace": {
+        "kind": "none",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000f6",
+        "parent_run_id": "run_000000000000000000000000000000f6",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "input_tokens": 29,
+        "cached_input_tokens": 5,
+        "output_tokens": 7,
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-06T13:05:04Z",
+      "finished_at": "2026-12-06T13:05:05Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_0000000000000000000000000000f603",
+      "run_id": "run_000000000000000000000000000000f6",
+      "node": "alpha",
+      "attempt": 1,
+      "role": "investigator",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "reviewer",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000f6",
+        "parent_run_id": "run_000000000000000000000000000000f6",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "input_tokens": 29,
+        "cached_input_tokens": 5,
+        "output_tokens": 7,
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-06T13:05:06Z",
+      "finished_at": "2026-12-06T13:05:07Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_0000000000000000000000000000f604",
+      "run_id": "run_000000000000000000000000000000f6",
+      "node": "beta",
+      "attempt": 1,
+      "role": "investigator",
+      "model": {
+        "registry_id": "claude-haiku",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-haiku-5-5",
+        "actual_model": "claude-haiku-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "reviewer",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "1111111111111111111111111111111111111111",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000f6",
+        "parent_run_id": "run_000000000000000000000000000000f6",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "input_tokens": 29,
+        "cached_input_tokens": 5,
+        "output_tokens": 7,
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-06T13:05:06Z",
+      "finished_at": "2026-12-06T13:05:07Z"
+    }
+  ],
+  "status": "completed",
+  "answer": {
+    "text": "## Look at alpha\n\ndocs/a.md describes the alpha service and its staging hosts.\n\n## Look at beta\n\ndocs/b.md describes the beta service; it has no staging hosts.",
+    "digest": "sha256:e2eca3d2003336e28cf57701a2e0a96b7bc4b2adcff773d6020c72989c29fa15",
+    "nodes": [
+      "alpha",
+      "beta"
+    ]
+  },
+  "cost": {
+    "measured": {
+      "basis": "unknown"
+    },
+    "estimated": {
+      "basis": "unknown"
+    },
+    "by_model": [
+      {
+        "model": "claude-haiku",
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "model": "claude-sonnet",
+        "cost": {
+          "basis": "subscription"
+        }
+      }
+    ]
+  },
+  "deployed": false,
+  "finished_at": "2026-12-06T13:05:07Z"
+}

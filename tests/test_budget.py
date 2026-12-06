@@ -52,12 +52,12 @@ from agent_router.contracts import (
     restricted,
 )
 from agent_router.contracts.api import RunState
-from agent_router.contracts.base import Cost, Mode
+from agent_router.contracts.base import Cost, Mode, text_digest
 from agent_router.contracts.dispatch import DispatchTerms
 from agent_router.contracts.identity import RunIdentity
 from agent_router.contracts.lifecycle import Caller, Grant, GrantedWorkspace, ReferenceStore
 from agent_router.contracts.registry import CostModel, ModelRegistry
-from agent_router.contracts.result import CostSummary
+from agent_router.contracts.result import Answer, CostSummary
 from agent_router.contracts.run import AgentRun
 from agent_router.contracts.task import BudgetHint, ClientInfo
 from agent_router.contracts.telemetry import (
@@ -2437,6 +2437,18 @@ def test_the_format_covers_what_the_receipts_are_digests_of() -> None:
         record.content_digest(),
         blocked([record]).content_digest(),
     ) == GOLDEN
+
+
+def test_a_field_added_to_a_result_leaves_the_digest_of_one_that_does_not_use_it() -> None:
+    """A run that ended before ADR 0023 ends again with the result it recorded (TCD-88)."""
+    record = blocked([_metered(1, cost=_measured("0.004"))])
+    assert record.delivery is None and record.answer is None
+    assert '"answer"' not in record.canonical_json()
+    assert '"delivery"' not in record.canonical_json()
+    assert '"answer":null' in json.dumps(record.model_dump(mode="json"), separators=(",", ":"))
+    found = Answer(text="found", digest=text_digest("found"), nodes=("fix-typo",))
+    answered = record.model_copy(update={"answer": found})
+    assert answered.content_digest() != record.content_digest()
 
 
 def test_the_usage_store_is_a_file_of_the_routers_own(tmp_path: Path) -> None:

@@ -1,0 +1,17 @@
+{
+  "why": "A write into the working tree is reported with what became of it.",
+  "base": "execute-answered.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/external_actions",
+      "value": [
+        {
+          "key": "write-working-tree",
+          "state": "confirmed"
+        }
+      ]
+    }
+  ],
+  "error": "a write into the working tree is reported with its delivery"
+}

@@ -1,0 +1,12 @@
+{
+  "why": "An answer's digest binds its text.",
+  "base": "execute-answered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/answer/text",
+      "value": "Something else."
+    }
+  ],
+  "error": "an answer's digest is the digest of its text"
+}

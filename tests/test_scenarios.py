@@ -300,3 +300,62 @@ def test_a_refusal_under_another_policy_is_still_the_run_s_decision(kind: str) -
     with pytest.raises(LedgerError) as denied:
         ledger.begin_action(run_id, "open-merge-request")
     assert denied.value.code is ErrorCode.DISPATCH_DENIED
+
+
+@pytest.mark.parametrize("kind", STORES)
+def test_the_working_tree_is_written_for_an_accepted_patch_and_a_later_cancel_waits(
+    kind: str,
+) -> None:
+    """ADR 0023: the write into the caller's working tree is an external action of the run.
+
+    It begins only for a running run whose recorded gate decision accepts the
+    patch. Once it has begun, a cancellation does not take effect: the run ends
+    with what the write did, so the caller is never told "cancelled" about a
+    tree that was written.
+    """
+    journeys = dict(harness.journeys(ROOT))
+    accepted = harness.load_journey(ROOT, journeys["execute-accepted"]).result.gate
+    refused = harness.load_journey(
+        ROOT, journeys["execute-blocked-mixed-manufacturers"]
+    ).result.gate
+    assert accepted is not None and refused is not None
+
+    def mine(decision: GateDecision, run_id: str) -> GateDecision:
+        return GateDecision.parse(harness.rebind(decision.model_dump(mode="json"), run_id))
+
+    _store, ledger, run_id = _running(kind)
+    with pytest.raises(LedgerError) as denied:
+        ledger.begin_action(run_id, "write-working-tree")
+    assert denied.value.code is ErrorCode.DISPATCH_DENIED
+    ledger.record_gate(run_id, mine(refused, run_id))
+    with pytest.raises(LedgerError) as denied:
+        ledger.begin_action(run_id, "write-working-tree")
+    assert denied.value.code is ErrorCode.DISPATCH_DENIED
+
+    _store, ledger, run_id = _running(kind)
+    ledger.record_gate(run_id, mine(accepted, run_id))
+    assert ledger.begin_action(run_id, "write-working-tree") == "pending"
+    answer = ledger.cancel(ALICE, run_id, NOW)
+    assert not answer.effective and answer.state == "running"
+    assert ledger.resolve_action(run_id, "write-working-tree", "present") == "confirmed"
+    assert ledger.cancel(ALICE, run_id, NOW).effective is False
+
+    # A write that wrote nothing (a conflict) has begun all the same: the run ends with it.
+    _store, ledger, run_id = _running(kind)
+    ledger.record_gate(run_id, mine(accepted, run_id))
+    ledger.begin_action(run_id, "write-working-tree")
+    assert ledger.resolve_action(run_id, "write-working-tree", "absent") == "absent"
+    answer = ledger.cancel(ALICE, run_id, NOW)
+    assert not answer.effective and answer.state == "running"
+    # The run ends with what the write did: a result that leaves out the delivery is refused.
+    with pytest.raises(LedgerError, match="leaves out the delivery the run began") as refused:
+        ledger.finish(run_id, _failed(run_id, []), NOW)
+    assert refused.value.code is ErrorCode.INTERNAL
+
+    # A cancellation that came first leaves nothing to begin.
+    _store, ledger, run_id = _running(kind)
+    ledger.record_gate(run_id, mine(accepted, run_id))
+    assert ledger.cancel(ALICE, run_id, NOW).effective
+    with pytest.raises(LedgerError) as denied:
+        ledger.begin_action(run_id, "write-working-tree")
+    assert denied.value.code is ErrorCode.DISPATCH_DENIED

@@ -1,6 +1,8 @@
 # ADR 0017: The supervisor, the run's workspaces and what a child can see
 
-Status: accepted (TCD-69)
+Status: accepted (TCD-69). Amended by ADR 0023 (TCD-88): an accepted patch is
+written into the person's working tree, uncommitted; the run branch stays in
+the run's own repository and nothing is handed to the person's repository.
 
 ## Context
 

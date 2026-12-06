@@ -1,7 +1,11 @@
 # ADR 0004: Asynchronous runs: submit, status, result, cancel
 
-Status: accepted (TCD-62). Executable definition: `fixtures/v1/scenarios`,
-`agent_router.contracts.lifecycle`.
+Status: accepted (TCD-62). Amended by ADR 0023 (TCD-88): writing the caller's
+working tree is an external action, begun only for an accepted patch, and a
+cancellation after it has begun does not take effect; a run whose only action of
+unknown outcome is that write ends with its own result, patch included, blocked
+by `uncertain_external_action`. Executable definition:
+`fixtures/v1/scenarios`, `agent_router.contracts.lifecycle`.
 
 ## Context
 

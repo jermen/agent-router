@@ -63,7 +63,10 @@ import itertools
 import json
 import logging
 import os
+import secrets
+import shlex
 import shutil
+import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -80,7 +83,7 @@ from ..config import directory as directories
 from ..config.repository import GitDirectory
 from ..config.resolve import Configuration, Refused, RunConfiguration
 from ..contracts.api import RunState
-from ..contracts.base import WRITING_ROLES, CheckKind, Cost, RiskLevel, Role, UseMode
+from ..contracts.base import WRITING_ROLES, CheckKind, Cost, RiskLevel, Role, UseMode, text_digest
 from ..contracts.dispatch import DispatchTerms
 from ..contracts.evaluation import EvalRequest
 from ..contracts.evidence import ArtifactRef, GateEvidence, RevisionSubject
@@ -92,12 +95,19 @@ from ..contracts.project import CheckDef
 from ..contracts.redaction import redact, tokens
 from ..contracts.registry import ModelEntry, ModelRegistry
 from ..contracts.result import (
+    DELIVERY_BLOCKERS,
+    MAX_ANSWER,
+    Answer,
     Blocker,
     BlockerCode,
     Candidate,
     CandidatePatch,
     Contributor,
     CostSummary,
+    Delivery,
+    ExternalAction,
+    GateDecision,
+    PatchResult,
     TaskResult,
 )
 from ..contracts.review import ReviewOpinion, ReviewResult
@@ -125,7 +135,8 @@ from ..validation import terraform
 from ..validation.runner import Runner as CheckRunner
 from ..validation.runner import evidence_id
 from .artifacts import ArtifactError, Artifacts, digest
-from .store import REPOSITORY_NOTE, REVIEW_NOTE, Artifact, Recorded, SqliteLedger
+from .delivery import deliver, look
+from .store import REPOSITORY_NOTE, REVIEW_NOTE, WORKTREE_NOTE, Artifact, Recorded, SqliteLedger
 from .workspaces import Change, Conflict, Lease, WorkspaceError, Workspaces
 from .workspaces import Refused as Unkept
 
@@ -209,15 +220,22 @@ class _Formed:
     changed: tuple[str, ...]
     #: Why the hand-over is not whole: each part that failed, the commit named.
     blockers: tuple[Blocker, ...]
+    #: The file the caller can read the patch from, ``None`` when it could not be written.
+    file: str | None = None
 
 
 #: The notes a run's hand-over is recorded in, in this order: the commit with the plan, the
-#: risk and what blocked the work, before its diff is read; the patch, or why there is none,
-#: before the person's repository is written; the risk the gate decided at, before its decision
-#: is recorded. A restart ends the run with them (``Executor.salvage``).
+#: risk and what blocked the work, before its diff is read; the patch and its file, or why
+#: there is none; the risk the gate decided at, before its decision is recorded; what the
+#: delivery is about to write into the working tree, before it writes (``delivery.deliver``).
+#: A restart ends the run with them (``Executor.salvage``).
 HANDOVER = "handover"
 HANDOVER_PATCH = "handover/patch"
 HANDOVER_DECIDED = "handover/decided"
+HANDOVER_DELIVERY = "handover/delivery"
+#: What came of the delivery, kept before its outcome is recorded: a restart ends the run with
+#: it, and never looks at the tree again for a write whose outcome is known.
+HANDOVER_DELIVERED = "handover/delivered"
 #: The evidence of the run's checks, one note each (``evidence/<evidence_id>``): a run that
 #: is salvaged ends with it.
 EVIDENCE_NOTE = "evidence/"
@@ -320,7 +338,25 @@ class Executor:
         except Exception as error:  # noqa: BLE001 - the run ends whatever went wrong
             log.exception("run %s failed in the router", run_id)
             self._unresolved(run_id)
-            self._fail(run_id, "internal", f"the router failed: {type(error).__name__}")
+            failure = f"the router failed: {type(error).__name__}"
+            if not self._ended_by_hand_over(run_id, failure):
+                self._fail(run_id, "internal", failure)
+
+    def _ended_by_hand_over(self, run_id: str, failure: str) -> bool:
+        """A run that failed once its patch's write into the working tree had begun ends as
+        a restart ends it, with what was recorded of its hand-over (``_salvaged``): the
+        patch, its file, the gate's decision and the delivery. Whether it was ended so."""
+        try:
+            if ("write-working-tree", None) not in self._ledger.run(run_id).actions:
+                return False
+            body = self._ledger.read_note(run_id, HANDOVER)
+            if body is None:
+                return False
+            self._salvaged(run_id, json.loads(body), failure=failure)
+        except Exception:  # noqa: BLE001 - logged; the run is then failed
+            log.exception("run %s: its hand-over could not end it", run_id)
+            return False
+        return True
 
     def _unresolved(self, run_id: str) -> None:
         """Give every dispatch of the run without an end the end nobody can know: uncertain."""
@@ -366,11 +402,11 @@ class Executor:
         Every dispatch without a recorded end ends by its hold (``_close``): one
         never marked launched is given back, any other is uncertain. A run whose
         hand-over was recorded (``HANDOVER``) then ends blocked with what was
-        recorded of it: the commit, the patch, what blocked the work, and the
-        gate's decision with the risk it was made at when the gate had decided.
-        Whether the branch is in the person's repository is said as far as it can
-        be found out. Nothing is dispatched or published again. Every other run
-        is the ledger's recovery's.
+        recorded of it: the commit, the patch and its file, what blocked the
+        work, and the gate's decision with the risk it was made at when the gate
+        had decided. A delivery that was under way is said as the working tree
+        shows it, path by path (``delivery.look``). Nothing is dispatched or
+        written again. Every other run is the ledger's recovery's.
         """
         for run_id in self._ledger.under_way():
             self._unresolved(run_id)
@@ -382,44 +418,69 @@ class Executor:
             except Exception:  # noqa: BLE001 - left to the ledger's recovery
                 log.exception("run %s: its hand-over could not end it", run_id)
 
-    def _salvaged(self, run_id: str, kept: dict[str, Any]) -> None:
+    def _salvaged(self, run_id: str, kept: dict[str, Any], *, failure: str | None = None) -> None:
         identity = self._ledger.identity(run_id)
-        head, branch = str(kept["head"]), str(kept["branch"])
+        head = str(kept["head"])
+        repository = str(kept.get("repository") or self._state / "runs" / run_id / "git")
         recorded = json.loads(self._ledger.read_note(run_id, HANDOVER_PATCH) or "null") or {}
         patch = CandidatePatch.parse(recorded["patch"]) if recorded.get("patch") else None
-        there: bool | None
-        try:
-            there = Workspaces(
-                Path(identity.workspace.root),
-                self._state / "runs" / run_id,
-                run_id,
-                identity.workspace.base_revision,
-                self._kept_in(
-                    GitDirectory.from_json(self._ledger.read_note(run_id, REPOSITORY_NOTE))
-                ),
-            ).published(head)
-        except (WorkspaceError, OSError, ValueError) as unread:
-            log.warning("run %s: its branch could not be looked for: %s", run_id, unread)
-            there = None
+        file = recorded.get("file") if isinstance(recorded.get("file"), str) else None
         stored = self._ledger.run(run_id)
         gate = (
             stored.gate if patch and stored.gate and stored.gate.subject == patch.subject else None
         )
         decided = self._ledger.read_note(run_id, HANDOVER_DECIDED)
         risk = RiskAssessment.parse(json.loads(decided)["risk"] if decided else kept["risk"])
-        where = _where(head, there, branch)
-        if gate is not None:
+        where = _where(head, repository, file)
+        wrote = stored.actions.get(("write-working-tree", None))
+        delivery, removed, outcome, during = self._delivered(run_id, identity, patch, gate, wrote)
+        if wrote == "pending":
+            # What came of it, or what the tree shows: nothing begun is nothing written, and
+            # a tree that cannot be looked at leaves it unknown. What the tree showed is kept
+            # first, so a later restart says the same and looks no more.
+            if delivery is not None and during:
+                self._keep_delivered(run_id, delivery, removed, outcome, during=True)
+            self._ledger.resolve_action(run_id, "write-working-tree", outcome)
+        answered = kept.get("answer")
+        stopped = failure or "the supervisor stopped"
+        if delivery is not None:
             said = (
-                f"the supervisor stopped after the gate decided ({gate.decision}), before the "
+                f"{stopped} "
+                + (
+                    "while the accepted patch was written into the working tree"
+                    if during
+                    else "after the accepted patch's delivery"
+                )
+                + f", before the run's end was recorded; {where}"
+            )
+        elif gate is not None:
+            said = (
+                f"{stopped} after the gate decided ({gate.decision}), before the "
                 f"run's end was recorded; {where}"
             )
         else:
-            said = f"the supervisor stopped during the hand-over, before the gate decided; {where}"
+            said = f"{stopped} during the hand-over, before the gate decided; {where}"
         blockers = [Blocker(code="router_error", message=said[:500])]
         blockers += [Blocker.parse(one) for one in kept.get("blockers", ())]
-        blockers += _handed(recorded.get("problems", ()), head, there, branch)
+        blockers += _handed(recorded.get("problems", ()), head, repository, file)
         if gate is not None:
             blockers += gate.blockers
+        if delivery is not None and delivery.state != "applied":
+            blockers.append(
+                Blocker(
+                    code=DELIVERY_BLOCKERS[delivery.state],
+                    message=_not_delivered(delivery, file, removed),
+                )
+            )
+        if self._ledger.run(run_id).actions.get(("write-working-tree", None)) == "uncertain":
+            blockers.append(
+                Blocker(
+                    code="uncertain_external_action",
+                    message="whether the patch's write changed the working tree is not known: "
+                    "the paths the delivery names could not be told apart from the person's "
+                    "own; look at them before applying the patch again",
+                )
+            )
         # Each said once, in order.
         blockers = list({one.canonical_json(): one for one in blockers}.values())
         reviews = tuple(
@@ -436,13 +497,136 @@ class Executor:
             risk=risk,
             blockers=tuple(blockers),
             patch=patch,
+            patch_file=file,
             gate=gate,
+            delivery=delivery,
+            answer=Answer.parse(answered) if answered else None,
             contributors=tuple(_contributors(stored.agent_runs.values()).values())
             if gate
             else None,
             reviews=reviews,
             evidence=evidence,
         )
+
+    def _delivered(
+        self,
+        run_id: str,
+        identity: RunIdentity,
+        patch: CandidatePatch | None,
+        gate: GateDecision | None,
+        wrote: str | None,
+    ) -> tuple[Delivery | None, tuple[str, ...], ProbeResult, bool]:
+        """What came of a delivery a stopped supervisor had begun: the delivery, the paths
+        of its conflicts the tree removed, the outcome of the write, and whether it was
+        under way (and is said as the tree shows it now).
+
+        ``None`` when none was begun. A delivery that ended is the one kept with the run
+        (``HANDOVER_DELIVERED``); the tree is looked at again only for a write whose
+        outcome is not recorded. Then every path of the journal is looked at, the ones
+        that needed no write included: whole, it is ``applied``, otherwise it ``failed``,
+        naming every path that may hold a change of the run's and every file of the
+        router's left beside them. The outcome is ``present`` on evidence of the write
+        (a changed path as the patch leaves it, a file of the router's in the tree),
+        otherwise ``unknown`` when a changed path cannot be read or holds neither
+        version, otherwise ``absent``.
+        """
+        if wrote is None or patch is None or gate is None or gate.decision != "accepted":
+            return None, (), "absent", False
+        body = self._ledger.read_note(run_id, HANDOVER_DELIVERED)
+        if body is not None:
+            ended = json.loads(body)
+            delivery = Delivery.parse(ended["delivery"])
+            outcome: ProbeResult = ended.get("outcome") or _outcome(delivery)
+            return delivery, tuple(ended["removed"]), outcome, bool(ended.get("during"))
+        root = identity.workspace.root
+        journal = self._ledger.read_note(run_id, HANDOVER_DELIVERY)
+        if wrote != "pending":
+            # The outcome is recorded and what came of it is not (it could not be kept): the
+            # tree is not looked at; a write that happened names every path it could have,
+            # and every name the router chose for its files, unverified.
+            named = json.loads(journal)["paths"] if journal and wrote != "absent" else {}
+            stages = sorted(one["stage"] for one in named.values() if one.get("stage"))
+            return (
+                Delivery(
+                    subject=patch.subject,
+                    directory=root,
+                    state="failed",
+                    paths=tuple(sorted(named)),
+                    unverified=tuple(stages),
+                    explanation=f"the patch's write into the working tree is recorded as "
+                    f"{wrote}, and what came of it is not; nothing is written again",
+                ),
+                (),
+                "present" if named else "absent",
+                False,
+            )
+        if journal is None:
+            # Begun and stopped before anything was written down to be written.
+            return (
+                Delivery(
+                    subject=patch.subject,
+                    directory=root,
+                    state="failed",
+                    explanation="the supervisor stopped before the patch was written into the "
+                    "working tree; nothing of it is there, and nothing is written again",
+                ),
+                (),
+                "absent",
+                True,
+            )
+        paths: dict[str, dict[str, Any]] = json.loads(journal)["paths"]
+        found, left, unverified = look(
+            GitDirectory.from_json(self._ledger.read_note(run_id, WORKTREE_NOTE)), root, paths
+        )
+        unsure = (
+            "; files at names the router chose for its own that it cannot tell for its own "
+            "are named for the person to look at (unverified)"
+            if unverified
+            else ""
+        )
+        if all(state == "written" for state in found.values()):
+            merged = tuple(sorted(path for path, one in paths.items() if one.get("merged")))
+            applied = Delivery(
+                subject=patch.subject,
+                directory=root,
+                state="applied",
+                paths=tuple(sorted(paths)),
+                merged=merged,
+                left=tuple(sorted(left)),
+                unverified=tuple(sorted(unverified)),
+                explanation=(
+                    "the patch was in the working tree whole when the supervisor stopped"
+                    + ("; the tree's former versions are left beside it (left)" if left else "")
+                    + unsure
+                )[:500],
+            )
+            return applied, (), "present", True
+        # The paths the patch changes; one it leaves as the tree had it is no evidence.
+        changes = {
+            path: found[path] for path, one in paths.items() if one["before"] != one["after"]
+        }
+        touched = {path: state for path, state in changes.items() if state != "not written"}
+        shown = ", ".join(f"{path} ({state})" for path, state in sorted(touched.items()))
+        failed = Delivery(
+            subject=patch.subject,
+            directory=root,
+            state="failed",
+            paths=tuple(sorted(touched)),
+            left=tuple(sorted(left)),
+            unverified=tuple(sorted(unverified)),
+            explanation=(
+                "the supervisor stopped while the patch was written into the working tree: "
+                + (shown or "nothing of it is there")
+                + ("; files of the router's are left beside them (left)" if left else "")
+                + unsure
+                + "; nothing is written again"
+            )[:500],
+        )
+        if left or "written" in changes.values():
+            return failed, (), "present", True
+        if touched or unverified:
+            return failed, (), "unknown", True
+        return failed, (), "absent", True
 
     def _kept_in(self, repository: GitDirectory | None) -> Path | None:
         """Where a run's pinned commit is kept when it is not the checkout's repository: the
@@ -691,8 +875,16 @@ class Executor:
             )
             return
         if finished.state == "blocked":
-            # Work already on the run branch is handed over with what blocked the rest.
-            formed = self._formed(run, spaces, planned.plan, reached[0], finished.blockers)
+            # Work already on the run branch is handed over with what blocked the rest; it does
+            # not reach the working tree, which only a patch the gate accepted does.
+            formed = self._formed(
+                run,
+                spaces,
+                planned.plan,
+                reached[0],
+                finished.blockers,
+                runner.answer(planned.plan),
+            )
             blockers = finished.blockers
             risk = reached[0]
             if formed is not None:
@@ -712,6 +904,8 @@ class Executor:
                 risk=risk,
                 blockers=blockers,
                 patch=None if formed is None else formed.patch,
+                patch_file=None if formed is None else formed.file,
+                answer=runner.answer(planned.plan),
                 reviews=reviews,
                 evidence=runner.evidence(),
             )
@@ -748,17 +942,19 @@ class Executor:
         plan: ExecutionPlan,
         risk: RiskAssessment,
         blocked: Sequence[Blocker] = (),
+        answer: Answer | None = None,
     ) -> _Formed | None:
-        """The run's work: its diff kept as an artifact, its commits given to the repository.
+        """The run's work: its diff kept as an artifact and written to a file for the caller.
 
         ``None`` when the run branch holds no change against the base, also when
         its commits undo each other. Each part of the hand-over is tried on its
         own, and what fails of it is a blocker naming the commit, never a lost
         patch: a branch that cannot be read is not taken for no change, a diff
-        that cannot be read or kept leaves the commits to be handed over, a
-        branch that cannot be made leaves the diff. A branch is named only once
-        it is made. The hand-over is recorded with the run as it goes
-        (``HANDOVER``, ``HANDOVER_PATCH``), so that a restart ends the run with it.
+        that cannot be read or kept leaves the commit in the run's repository, and
+        a patch file that cannot be written leaves the artifact. Nothing is written
+        to the person's repository: no object, no branch (ADR 0023). The hand-over
+        is recorded with the run as it goes (``HANDOVER``, ``HANDOVER_PATCH``), so
+        that a restart ends the run with it.
         """
         base = run.identity.workspace.base_revision
         try:
@@ -797,28 +993,39 @@ class Executor:
             HANDOVER,
             json.dumps(
                 {
-                    "branch": spaces.branch,
+                    "repository": os.fspath(spaces.git_dir),
                     "base": base,
                     "head": head,
                     "plan": plan.model_dump(mode="json"),
                     "risk": risk.model_dump(mode="json"),
                     "blockers": [one.model_dump(mode="json") for one in blocked],
+                    # What the readers answered, for a restart to end the run with it.
+                    "answer": None if answer is None else answer.model_dump(mode="json"),
                 },
                 sort_keys=True,
             ),
         )
         problems: list[str] = []
-        diff, changed, patch = b"", tuple[str, ...](), None
+        diff, changed, patch, file = b"", tuple[str, ...](), None, None
         try:
             diff = spaces.diff(base, head)
             changed = spaces.changed(base, head)
         except (WorkspaceError, OSError) as unread:
             problems.append(f"the run's diff could not be read ({unread})")
         else:
+            # The file first and on its own: what fails of the artifact's bookkeeping does
+            # not cost the caller the patch.
+            try:
+                file = _patch_file(run.directory, run.run_id, diff)
+            except OSError as unwritten:
+                problems.append(f"the run's patch file is not written ({unwritten.strerror})")
             now = self._clock()
             try:
                 name = self._artifacts.keep(diff)
-            except (ArtifactError, OSError) as unkept:
+                self._ledger.keep_artifact(
+                    Artifact(run.run_id, "final.diff", "diff", name, len(diff), base, head)
+                )
+            except (ArtifactError, LedgerError, OSError, sqlite3.Error) as unkept:
                 problems.append(f"the run's diff ({len(diff)} bytes) is not kept ({unkept})")
             else:
                 artifact = ArtifactRef(
@@ -833,9 +1040,6 @@ class Executor:
                     created_at=now,
                     retain_until=now + RETENTION,
                 )
-                self._ledger.keep_artifact(
-                    Artifact(run.run_id, "final.diff", "diff", name, len(diff), base, head)
-                )
                 patch = CandidatePatch(
                     subject=RevisionSubject(
                         base_revision=base, head_revision=head, diff_digest=name
@@ -848,34 +1052,19 @@ class Executor:
             json.dumps(
                 {
                     "patch": None if patch is None else patch.model_dump(mode="json"),
+                    "file": file,
                     "problems": problems,
                 },
                 sort_keys=True,
             ),
         )
-        published = None
-        # Where the commits go is bound again right before they go: the checkout and the
-        # repository it keeps them in (``Configuration.refresh``), which must be the very
-        # directory the run was accepted for. ``publish`` writes to that directory, opened.
-        refreshed = self._refresh(run.pinned)
-        if refreshed is None or refreshed.repository is None:
-            problems.append(
-                "the run's repository is no longer bound to the project as it was; its commits "
-                "are not given to it"
-            )
-        else:
-            try:
-                published = spaces.publish(head, refreshed.repository)
-            except (WorkspaceError, OSError) as refused:
-                problems.append(f"the run's commits are not in the repository ({refused})")
-            else:
-                self._say(run, "integration", f"the run's commits are on {published} ({head[:12]})")
         return _Formed(
             head,
             patch,
             diff,
             changed,
-            _handed(problems, head, published is not None, spaces.branch),
+            _handed(problems, head, spaces.git_dir, file),
+            file,
         )
 
     def _hand_over(
@@ -890,14 +1079,19 @@ class Executor:
         context = run.context
         assert context is not None and planned.plan is not None
         reviews = runner.reviews()
-        formed = self._formed(run, spaces, planned.plan, risk)
+        answer = runner.answer(planned.plan)
+        formed = self._formed(run, spaces, planned.plan, risk, answer=answer)
         if formed is None:
+            # Nothing changed: the run's answer is what it returns, or it did nothing.
             self._end(
                 run,
-                "blocked",
+                "completed" if answer is not None else "blocked",
                 plan=planned.plan,
                 risk=risk,
-                blockers=(Blocker(code="no_change", message="the run's work changed nothing"),),
+                blockers=()
+                if answer is not None
+                else (Blocker(code="no_change", message="the run's work changed nothing"),),
+                answer=answer,
                 reviews=reviews,
                 evidence=runner.evidence(),
             )
@@ -912,6 +1106,8 @@ class Executor:
                 risk=risk,
                 blockers=blockers,
                 patch=patch,
+                patch_file=formed.file,
+                answer=answer,
                 reviews=reviews,
                 evidence=runner.evidence(),
             )
@@ -1002,18 +1198,140 @@ class Executor:
             json.dumps({"risk": final.model_dump(mode="json")}, sort_keys=True),
         )
         self._ledger.record_gate(run.run_id, decision)
+        # Only a patch the gate accepted, and recorded as accepted, reaches the working tree.
+        # A directory in no repository is not written yet (TCD-93): its run ends with the
+        # patch and its file, and the directory as it was.
+        blockers = decision.blockers
+        delivery = None
+        if decision.decision == "accepted" and pinned.directory:
+            self._say(
+                run,
+                "finalizing",
+                "the patch is not written into a directory in no repository: it is in its file",
+            )
+        elif decision.decision == "accepted":
+            delivered = self._deliver(run, spaces, patch, changed)
+            if delivered is not None:
+                delivery, removed = delivered
+                if delivery.state != "applied":
+                    blockers = (
+                        *blockers,
+                        Blocker(
+                            code=DELIVERY_BLOCKERS[delivery.state],
+                            message=_not_delivered(delivery, formed.file, removed),
+                        ),
+                    )
         self._end(
             run,
-            "completed" if decision.decision == "accepted" else "blocked",
+            "completed" if not blockers else "blocked",
             plan=planned.plan,
             risk=final,
             patch=patch,
+            patch_file=formed.file,
             gate=decision,
-            blockers=decision.blockers,
+            delivery=delivery,
+            blockers=blockers,
+            answer=answer,
             contributors=tuple(writers.values()),
             reviews=reviews,
             evidence=evidence,
         )
+
+    def _deliver(
+        self, run: _Run, spaces: Workspaces, patch: CandidatePatch, changed: Sequence[str]
+    ) -> tuple[Delivery, tuple[str, ...]] | None:
+        """The accepted patch, written into the caller's working tree (``delivery.deliver``),
+        and the paths of its conflicts that the tree removed.
+
+        The delivery is an external action of the run (``write-working-tree``): the
+        ledger begins it only for a running run whose recorded gate decision accepts
+        the patch, so a cancellation that took effect first leaves the tree alone
+        (``None``), and one that comes after it has begun no longer takes effect. Its
+        outcome is recorded with the run before the run ends, and what came of it
+        (``HANDOVER_DELIVERED``) before that.
+
+        The working tree is bound again right before it is written: the run's
+        configuration must still let it go on, with the checkout and the
+        repository it was accepted for, and the tree's root must be the very
+        directory recorded when the run was accepted (``WORKTREE_NOTE``).
+        """
+        try:
+            begun = self._ledger.begin_action(run.run_id, "write-working-tree")
+        except LedgerError as refused:
+            self._say(run, "finalizing", f"the patch is not written into the tree: {refused}")
+            return None
+        if begun != "pending":
+            return None
+        delivery, removed = self._delivering(run, spaces, patch, changed)
+        self._keep_delivered(run.run_id, delivery, removed, _outcome(delivery), during=False)
+        self._ledger.resolve_action(run.run_id, "write-working-tree", _outcome(delivery))
+        return delivery, removed
+
+    def _keep_delivered(
+        self,
+        run_id: str,
+        delivery: Delivery,
+        removed: Sequence[str],
+        outcome: ProbeResult,
+        *,
+        during: bool,
+    ) -> None:
+        """What came of a delivery, kept for a restart (``HANDOVER_DELIVERED``) before its
+        outcome is recorded. Best effort: the outcome recorded next is what counts, and a
+        restart that finds it without this account says so (``_delivered``)."""
+        account = {
+            "delivery": delivery.model_dump(mode="json"),
+            "removed": list(removed),
+            "outcome": outcome,
+            "during": during,
+        }
+        try:
+            self._ledger.note(run_id, HANDOVER_DELIVERED, json.dumps(account, sort_keys=True))
+        except (LedgerError, UsageStoreError, sqlite3.Error) as unkept:
+            log.warning("run %s: what came of its delivery is not kept: %s", run_id, unkept)
+
+    def _delivering(
+        self, run: _Run, spaces: Workspaces, patch: CandidatePatch, changed: Sequence[str]
+    ) -> tuple[Delivery, tuple[str, ...]]:
+        root = run.identity.workspace.root
+        subject = patch.subject
+
+        def failed(why: str) -> tuple[Delivery, tuple[str, ...]]:
+            return Delivery(
+                subject=subject,
+                directory=root,
+                state="failed",
+                explanation=f"nothing was written: {why}"[:500],
+            ), ()
+
+        if self._refresh(run.pinned) is None:
+            return failed("the run's working tree is no longer bound to the project as it was")
+        try:
+            versions = spaces.versions(subject.base_revision, subject.head_revision, changed)
+            converted = spaces.converted(subject.head_revision, changed)
+            recorded = GitDirectory.from_json(self._ledger.read_note(run.run_id, WORKTREE_NOTE))
+        except (WorkspaceError, LedgerError, OSError) as unread:
+            return failed(f"the patch's files could not be read ({unread})")
+        self._say(run, "finalizing", f"writing the patch into {root}")
+        delivered = deliver(
+            subject=subject,
+            directory=recorded,
+            root=root,
+            versions=versions,
+            merge=spaces.merge,
+            converted=converted,
+            journal=lambda kept: self._ledger.note(
+                run.run_id, HANDOVER_DELIVERY, json.dumps(kept, sort_keys=True)
+            ),
+        )
+        self._say(run, "finalizing", f"the patch is {delivered.state}: {delivered.explanation}")
+        # A conflict's file that the tree no longer has, and the base had: the person removed it.
+        removed = tuple(
+            path
+            for path in delivered.conflicts
+            if versions[path][0] is not None and not os.path.lexists(os.path.join(root, path))
+        )
+        return delivered, removed
 
     # --- the end ---------------------------------------------------------------------------
 
@@ -1034,10 +1352,18 @@ class Executor:
         self._offer(run.run_id, run.identity, status=status, **parts)
 
     def _offer(self, run_id: str, identity: RunIdentity, *, status: str, **parts: Any) -> None:
-        recorded = tuple(self._ledger.run(run_id).agent_runs.values())
+        held = self._ledger.run(run_id)
+        recorded = tuple(held.agent_runs.values())
+        # The run's external actions as the ledger recorded them; the ledger checks them again.
+        actions = tuple(
+            ExternalAction(key=key, revision=revision, state=state)
+            for (key, revision), state in held.actions.items()
+            if state != "pending"
+        )
         if status == "completed" and parts.get("blockers"):
             status = "blocked"
         patch = parts.pop("patch", None)
+        file = parts.pop("patch_file", None)
         result = TaskResult(
             contract_version="1",
             run_id=run_id,
@@ -1048,7 +1374,10 @@ class Executor:
             cost=CostSummary.of(recorded),
             deployed=False,
             finished_at=self._clock(),
-            patch=None if patch is None else patch.model_dump(mode="python"),
+            external_actions=actions,
+            patch=None
+            if patch is None
+            else PatchResult.model_validate({**patch.model_dump(mode="python"), "file": file}),
             **{key: value for key, value in parts.items() if value is not None},
         )
         try:
@@ -1429,6 +1758,8 @@ class _Runner:
         self._integrating = threading.Lock()
         #: What each reader found, by node, for the nodes that depend on it.
         self._found: dict[str, str] = {}
+        #: The readers that reported something: the others are no answer.
+        self._said: set[str] = set()
         #: What the prompt of a node takes to read from a revision in a round, or why it
         #: cannot be made.
         self._sizes: dict[tuple[str, str, int, int], int | Blocker] = {}
@@ -1815,11 +2146,44 @@ class _Runner:
                 with contextlib.suppress(WorkspaceError, OSError):
                     spaces.release(lease)
 
+    def answer(self, plan: ExecutionPlan) -> Answer | None:
+        """The run's answer: what its last read-only steps reported, in the plan's order.
+
+        The last steps are those no other step depends on; a writer's work is the patch,
+        and a review the gate demands is a record of the review, not an answer. A step that
+        reported nothing is no part of it. ``None`` when the plan ends in none, one of them
+        has not reported, or none said anything. The whole is made safe again, the titles
+        the planner gave the steps included, then bounded.
+        """
+        needed = {dependency for node in plan.nodes for dependency in node.depends_on}
+        last = [
+            node
+            for node in plan.nodes
+            if node.id not in needed
+            and Role(node.role) not in WRITING_ROLES
+            and node.id not in self._schedule.reviews
+        ]
+        if not last or any(node.id not in self._found for node in last):
+            return None
+        said = [node for node in last if node.id in self._said]
+        if not said:
+            return None
+        if len(said) == 1:
+            text = self._found[said[0].id]
+        else:
+            text = "\n\n".join(f"## {node.title}\n\n{self._found[node.id]}" for node in said)
+        text, _ = redact(text)
+        if len(text) > MAX_ANSWER:
+            text = text[: MAX_ANSWER - len(CUT)] + CUT
+        return Answer(text=text, digest=text_digest(text), nodes=tuple(node.id for node in said))
+
     def _keep_found(self, attempt: Attempt, plan: PlanNode, answer: str | None) -> None:
         """Keep what a reader reported, made safe and bounded, for the nodes that depend on it."""
         clean, _ = redact(answer or "")
         if not clean.strip():
             clean = "(it reported nothing)"
+        else:
+            self._said.add(plan.id)
         if tokens(clean) > FOUND_TOKENS:
             # Cut on a character, the mark included in the bound.
             room = FOUND_TOKENS - tokens(CUT)
@@ -2224,23 +2588,89 @@ def _ended(agent_run: AgentRun, began: datetime, error: NormalizedError) -> Agen
     )
 
 
-def _where(head: str, published: bool | None, branch: str) -> str:
-    """Where a run's work is: on its branch only once the branch is known to be made."""
-    if published is None:
-        return f"its work is the commit {head} (whether {branch} was made could not be verified)"
-    if not published:
-        return f"its work is the commit {head} (in the router's state; the branch was not made)"
-    return f"its work is the commit {head} on {branch}"
+def _where(head: str, repository: os.PathLike[str] | str, file: str | None) -> str:
+    """Where a run's work is: its commit in the run's repository, and the patch file if any."""
+    where = f"its work is the commit {head} in the run's repository {os.fspath(repository)}"
+    return where + (f"; the patch is {file}" if file else "")
 
 
 def _handed(
-    problems: Iterable[str], head: str, published: bool | None, branch: str
+    problems: Iterable[str], head: str, repository: os.PathLike[str] | str, file: str | None
 ) -> tuple[Blocker, ...]:
-    """What failed of a hand-over, each naming the commit and where it is, as far as known."""
-    where = _where(head, published, branch)
+    """What failed of a hand-over, each naming the commit and where the work is."""
+    where = _where(head, repository, file)
     return tuple(
         Blocker(code="router_error", message=f"{problem}; {where}"[:500]) for problem in problems
     )
+
+
+def _outcome(delivery: Delivery) -> ProbeResult:
+    """What a delivery that ended is as an external action: something of it is in the tree
+    exactly when it was applied or names what it left."""
+    return "present" if delivery.state == "applied" or delivery.paths or delivery.left else "absent"
+
+
+def _literal(path: str) -> str:
+    """A path as a pattern of git's that matches it alone (``git apply --exclude``)."""
+    return "".join("\\" + one if one in "\\*?[" else one for one in path)
+
+
+def _not_delivered(delivery: Delivery, file: str | None, removed: Sequence[str] = ()) -> str:
+    """What a run blocked by its delivery says: why, and how the caller applies the patch.
+
+    ``git apply --3way`` takes a file's version from the index and refuses one whose
+    working copy differs from it, so the person's own changes of those files are
+    added first; a file the working tree removed (``removed``: one the base had) is not
+    in the index, and is left out of the command, which keeps the removal. A command
+    is given whole or not at all: when it does not fit, the advice names the fields
+    that hold the file and the paths. A failed delivery may have left changes in the
+    paths it names: those are looked at before anything is applied.
+    """
+    if file is None:
+        how = "; no patch file could be written"
+    elif delivery.state == "failed" and (delivery.paths or delivery.left):
+        how = (
+            "; the paths it names (paths, left) may hold changes of the run's, left in "
+            "place: look at them before applying the patch (patch.file)"
+        )
+    else:
+        excluded = "".join(f" --exclude={shlex.quote(_literal(path))}" for path in removed)
+        how = (
+            f"; to apply it in {delivery.directory}, git add the files it changes that are "
+            f"there, then: git apply --3way{excluded} {shlex.quote(file)}"
+        )
+        if removed:
+            how += " (a file the working tree removed is left out)"
+        if len(how) > 400:
+            how = (
+                "; to apply it, in the checkout (delivery.directory) git add the files it "
+                "changes that are there, then run git apply --3way on the file patch.file "
+                "names"
+            )
+            if removed:
+                how += (
+                    ", with --exclude for each conflict the working tree removed, its "
+                    "*, ?, [ and \\ escaped with \\"
+                )
+    # The way to apply the patch first: the explanation is the delivery's own as well.
+    return delivery.explanation[: 500 - len(how)] + how
+
+
+def _patch_file(directory: Path, run_id: str, diff: bytes) -> str:
+    """Write the run's patch where its caller can read it, whole or not at all. Its path."""
+    path = directory / f"{run_id}.patch"
+    partial = directory / f".{run_id}.patch.{secrets.token_hex(4)}"
+    handle = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(handle, "wb") as written:
+            written.write(diff)
+            written.flush()
+            os.fsync(written.fileno())
+        os.replace(partial, path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    return os.fspath(path)
 
 
 def _contributors(recorded: Iterable[AgentRun]) -> dict[str, Contributor]:

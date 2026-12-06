@@ -25,8 +25,13 @@ the user why.
    - tell the user the run id;
    - follow the run with `task_status`, at the pace the block names, until the
      state is `completed`, `blocked`, `failed` or `cancelled`;
-   - then call `task_result` and report that result as it is, with its
-     blockers and its cost;
+   - then call `task_result`. Its `answer`, when it has one, is the answer to
+     the user's prompt: give it as it is. A `delivery` that was `applied` means
+     the files it names are changed in the working tree, uncommitted, as if you
+     had changed them: say which. A `conflicted` one wrote nothing: say why,
+     with the blockers and the patch file (`patch.file`). A `failed` one may
+     have left changes in the paths it names: give its explanation and those
+     paths, then the blockers and the patch file. Report the cost too;
    - call `task_cancel` only when the user asks for it.
 2. The tools belong to the MCP server `agent-router`. A client may show them
    under a longer name (`mcp__agent-router__task_status`). Through a gateway

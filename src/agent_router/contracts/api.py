@@ -87,7 +87,9 @@ class CancelRequest(Contract):
 
 
 class CancelResponse(VersionedContract):
-    """``effective`` is false when the run had already finished: completion won."""
+    """``effective`` is false when the run had already finished, completion won, or when the
+    accepted patch is being written into the caller's working tree: the run ends with that
+    delivery (ADR 0023)."""
 
     run_id: RunId
     state: RunState

@@ -1,0 +1,12 @@
+{
+  "why": "A completed run that answered changed nothing the gate was asked about.",
+  "base": "run-finished-answered.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/gate",
+      "value": "blocked"
+    }
+  ],
+  "error": "an execute run is completed with a patch the gate accepted, or with an answer"
+}
