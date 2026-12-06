@@ -1,0 +1,13 @@
+contract_version: '1'
+default_branch_protected: true
+pipeline_must_succeed: true
+approvals_required: 1
+author_may_approve: false
+approvals_reset_on_push: true
+code_owner_paths:
+- .agent-router/**
+- .gitlab-ci.yml
+- ci/**
+run_branch_secrets: false
+deployment_approval_required: true
+router_may_deploy: false

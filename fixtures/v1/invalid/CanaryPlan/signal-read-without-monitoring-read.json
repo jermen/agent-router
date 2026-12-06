@@ -1,0 +1,12 @@
+{
+  "why": "A signal is read through the monitoring-read capability and no other.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/signals/0/source/capability",
+      "value": "infra-write"
+    }
+  ],
+  "error": "monitoring-read"
+}

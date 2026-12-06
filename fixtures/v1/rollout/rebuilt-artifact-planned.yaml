@@ -1,0 +1,11 @@
+why: >-
+  A plan that names an artifact built again from the accepted revision is not a
+  rollout of what was accepted: a revision names its source, not its build.
+plan: web-tier.yaml
+plan_patch:
+- {op: add, path: /binding/deployable, value: "sha256:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"}
+acceptance_patch:
+- {op: add, path: /deployable, value: "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"}
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: refuse, reason: artifact_substitution}

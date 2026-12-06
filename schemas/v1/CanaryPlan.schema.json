@@ -1,0 +1,392 @@
+{
+  "$defs": {
+    "CanaryBinding": {
+      "additionalProperties": false,
+      "description": "The accepted change a rollout is of. Every part must be the acceptance's.",
+      "properties": {
+        "deployable": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deployable"
+        },
+        "plan_digests": {
+          "default": [],
+          "items": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "title": "Plan Digests",
+          "type": "array"
+        },
+        "policy_version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^run_[0-9a-f]{32}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/RevisionSubject"
+        },
+        "thresholds_from": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Thresholds From",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "subject",
+        "policy_version",
+        "thresholds_from"
+      ],
+      "title": "CanaryBinding",
+      "type": "object"
+    },
+    "Resource": {
+      "additionalProperties": false,
+      "description": "Something the change touches. Only a ``scoped`` one is limited by a step.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "scoped",
+            "shared",
+            "global",
+            "irreversible_data"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "title": "Resource",
+      "type": "object"
+    },
+    "RevisionSubject": {
+      "additionalProperties": false,
+      "description": "The exact change a review or a check looked at.",
+      "properties": {
+        "base_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Base Revision",
+          "type": "string"
+        },
+        "diff_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Diff Digest",
+          "type": "string"
+        },
+        "head_revision": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "title": "Head Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_revision",
+        "head_revision",
+        "diff_digest"
+      ],
+      "title": "RevisionSubject",
+      "type": "object"
+    },
+    "RollbackProcedure": {
+      "additionalProperties": false,
+      "description": "How a step is undone, how soon the deploy identity says it was, and the signals that\nmust show it was.",
+      "properties": {
+        "acknowledge_within_s": {
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Acknowledge Within S",
+          "type": "integer"
+        },
+        "steps": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        },
+        "verify_for_s": {
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Verify For S",
+          "type": "integer"
+        },
+        "verify_with": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Verify With",
+          "type": "array"
+        }
+      },
+      "required": [
+        "steps",
+        "acknowledge_within_s",
+        "verify_with",
+        "verify_for_s"
+      ],
+      "title": "RollbackProcedure",
+      "type": "object"
+    },
+    "ServiceRunbook": {
+      "additionalProperties": false,
+      "description": "The service owners' procedure for what a step cannot limit.",
+      "properties": {
+        "covers": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Covers",
+          "type": "array"
+        },
+        "owner": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
+        },
+        "url": {
+          "pattern": "^https://[^\\s]{1,2000}$",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "owner",
+        "covers"
+      ],
+      "title": "ServiceRunbook",
+      "type": "object"
+    },
+    "Signal": {
+      "additionalProperties": false,
+      "description": "One measurement of the service, and the value that aborts a step.",
+      "properties": {
+        "abort_at": {
+          "title": "Abort At",
+          "type": "number"
+        },
+        "abort_when": {
+          "enum": [
+            "above",
+            "below"
+          ],
+          "title": "Abort When",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Query",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/SignalSource"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "query",
+        "abort_when",
+        "abort_at"
+      ],
+      "title": "Signal",
+      "type": "object"
+    },
+    "SignalSource": {
+      "additionalProperties": false,
+      "description": "Where a signal is read: an endpoint the operator binds, read through ``monitoring-read``.",
+      "properties": {
+        "capability": {
+          "const": "monitoring-read",
+          "title": "Capability",
+          "type": "string"
+        },
+        "endpoint": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "server": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "endpoint",
+        "server",
+        "capability"
+      ],
+      "title": "SignalSource",
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "description": "What one step of the rollout reaches: its targets and the share of traffic.",
+      "properties": {
+        "targets": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Targets",
+          "type": "array"
+        },
+        "traffic_percent": {
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Traffic Percent",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "targets",
+        "traffic_percent"
+      ],
+      "title": "Step",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agent-router:schema:v1:CanaryPlan",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A progressive rollout of one accepted change, its signals and its way back.\n\nIts digest (``content_digest``) is what is authorized and what a person\napproves: a plan changed in any part is another plan.",
+  "properties": {
+    "activation": {
+      "const": "simulation",
+      "title": "Activation",
+      "type": "string"
+    },
+    "binding": {
+      "$ref": "#/$defs/CanaryBinding"
+    },
+    "canary_id": {
+      "pattern": "^canary_[0-9a-f]{32}$",
+      "title": "Canary Id",
+      "type": "string"
+    },
+    "contract_version": {
+      "const": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "deploy_identity": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Deploy Identity",
+      "type": "string"
+    },
+    "hold_limit_s": {
+      "maximum": 86400,
+      "minimum": 60,
+      "title": "Hold Limit S",
+      "type": "integer"
+    },
+    "max_staleness_s": {
+      "maximum": 3600,
+      "minimum": 10,
+      "title": "Max Staleness S",
+      "type": "integer"
+    },
+    "observe_for_s": {
+      "maximum": 86400,
+      "minimum": 60,
+      "title": "Observe For S",
+      "type": "integer"
+    },
+    "resources": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Resource"
+      },
+      "title": "Resources",
+      "type": "array"
+    },
+    "rollback": {
+      "$ref": "#/$defs/RollbackProcedure"
+    },
+    "runbook": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ServiceRunbook"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "signals": {
+      "items": {
+        "$ref": "#/$defs/Signal"
+      },
+      "minItems": 1,
+      "title": "Signals",
+      "type": "array"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/Step"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "title": "Steps",
+      "type": "array"
+    }
+  },
+  "required": [
+    "contract_version",
+    "canary_id",
+    "binding",
+    "deploy_identity",
+    "steps",
+    "signals",
+    "observe_for_s",
+    "max_staleness_s",
+    "hold_limit_s",
+    "rollback",
+    "activation"
+  ],
+  "title": "CanaryPlan",
+  "type": "object"
+}

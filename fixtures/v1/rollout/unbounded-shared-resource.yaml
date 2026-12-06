@@ -1,0 +1,10 @@
+why: >-
+  A change that reaches a shared database reaches it in every step, whatever
+  share of traffic the step names: without a runbook that covers it, the rollout
+  is refused.
+plan: web-tier.yaml
+plan_patch:
+- {op: add, path: /resources/-, value: {name: session database, kind: shared}}
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: refuse, reason: unbounded_shared_resource}

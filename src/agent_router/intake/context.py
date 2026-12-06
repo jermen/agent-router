@@ -500,7 +500,8 @@ def admit(
     content: bytes,
     clock: Callable[[], datetime],
 ) -> ContextItem:
-    """A plan or a diff of the run as a context item. Raises ``NotAdmitted`` when it does not fit.
+    """A plan, a diff or an infrastructure plan of the run as a context item. Raises
+    ``NotAdmitted`` when it does not fit.
 
     Made safe to show, labelled with the project's ceiling, as everything the
     run read, and counted against what the context left of its budget: it is
@@ -510,8 +511,8 @@ def admit(
     and the digest of ``content`` (``subject_uri``), which is what a
     classifier's word on it is held to (``classify.judge``).
     """
-    if kind not in ("plan", "diff"):
-        raise ValueError("a subject is a plan or a diff")
+    if kind not in ("plan", "diff", "iac_plan"):
+        raise ValueError("a subject is a plan, a diff or an infrastructure plan")
     clean, redactions = redact(_subject_text(content))
     size = tokens(clean)
     if context.tokens_used + size > context.token_budget:

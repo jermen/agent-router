@@ -120,9 +120,15 @@ class Ended:
 class _Lines:
     """Whole lines out of chunks, with a bound on one line and on all of them."""
 
-    def __init__(self, limits: Limits, deliver: Callable[[bytes], None]) -> None:
+    def __init__(
+        self,
+        limits: Limits,
+        deliver: Callable[[bytes], None],
+        raw: Callable[[bytes], None] | None = None,
+    ) -> None:
         self._limits = limits
         self._deliver = deliver
+        self._raw = raw
         self._rest = b""
         self._seen = 0
         self.over = False
@@ -146,6 +152,8 @@ class _Lines:
         if self._seen > self._limits.output_bytes:
             self.over = True
             return
+        if self._raw is not None:
+            self._raw(chunk)
         *whole, self._rest = (self._rest + chunk).split(b"\n")
         for line in whole:
             if len(line) > self._limits.line_bytes:
@@ -172,13 +180,16 @@ def run(
     line: Callable[[bytes], None],
     cancel: threading.Event | None = None,
     python: str = sys.executable,
+    raw: Callable[[bytes], None] | None = None,
 ) -> Ended:
     """Run a program to the end of everything it started. Raises nothing for what the program does.
 
     ``said`` is the file the program reads as its standard input, or a
     standard input held open (``Held``). ``line`` is called with each line of
     its standard output as it comes, in this thread; when it raises, the run
-    is ended (``unread``). ``cancel`` ends the run when it is set.
+    is ended (``unread``). ``raw``, when given, is called first with the bytes
+    exactly as they came, within the output limit: a line loses whether it
+    ended with a newline. ``cancel`` ends the run when it is set.
 
     The run is over when the supervisor has said so, or is gone. Until then
     this call does not return: a caller that was told "cancelled" while
@@ -256,7 +267,7 @@ def run(
     os.close(control_read)
     assert child.stdout is not None and child.stderr is not None and open_streams is not None
 
-    lines = _Lines(limits, line)
+    lines = _Lines(limits, line, raw)
     kept_error = bytearray()
     said_at_end = bytearray()
     how: How = "exited"

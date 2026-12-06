@@ -1,0 +1,9 @@
+why: >-
+  Thresholds read from the change's own revision would let the change set the
+  bar it is measured by: only the pinned base's count.
+plan: web-tier.yaml
+plan_patch:
+- {op: replace, path: /binding/thresholds_from, value: "2222222222222222222222222222222222222222"}
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: refuse, reason: threshold_bypass}

@@ -1,0 +1,9 @@
+why: >-
+  A rollback report the rollout's state does not hold a rollback for means the
+  state is not the rollout's: it halts for a person instead of going on.
+plan: web-tier.yaml
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: promote}
+- {at: 100, rolled_back: {succeeded: true}}
+- {at: 101, expect: halt_and_escalate, reason: state_mismatch, escalate: true}

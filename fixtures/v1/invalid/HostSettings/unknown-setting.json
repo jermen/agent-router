@@ -1,0 +1,12 @@
+{
+  "why": "A setting the contract does not name is not quietly ignored: what it would mean is not known.",
+  "base": "gitlab-protected.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/allow_force_push",
+      "value": true
+    }
+  ],
+  "error": "Extra inputs are not permitted"
+}

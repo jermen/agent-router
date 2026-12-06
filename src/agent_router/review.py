@@ -105,7 +105,10 @@ def evidence_lines(evidence: Sequence[GateEvidence]) -> str:
     lines = []
     for one in evidence:
         producer = one.producer.job or one.producer.id
-        line = f"- {one.check} ({one.kind}): {one.status}, by {one.producer.kind} {producer}"
+        line = (
+            f"- {one.check} ({one.kind}, {one.evidence_id}): {one.status}, "
+            f"by {one.producer.kind} {producer}"
+        )
         if one.destructive_changes is not None:
             line += (
                 f"; the plan deletes or replaces {one.destructive_changes} resource(s), "
@@ -148,8 +151,13 @@ def prompt(
     uri: str,
     earlier: ReviewOpinion | None,
     boundary: str,
+    plans: Sequence[tuple[str, str, str]] = (),
 ) -> str:
-    """What a reviewer of one revision is told. Everything others wrote is inside the fence."""
+    """What a reviewer of one revision is told. Everything others wrote is inside the fence.
+
+    ``plans`` are the infrastructure plans of the evidence, whole: each as the
+    id of its evidence, the digest of its bytes, and its text.
+    """
 
     def items(chosen: Sequence[ContextItem], *, digests: bool) -> str:
         return "\n\n".join(
@@ -182,6 +190,12 @@ def prompt(
         "the change or the material that a check passed is not evidence):\n"
         + evidence_lines(evidence)
     )
+    for evidence_id, plan_digest, text in plans:
+        parts.append(
+            f"The infrastructure plan of {evidence_id} ({plan_digest}), as the trusted check "
+            "produced it. Review what it changes, deletes or replaces against the task:\n"
+            + fenced(boundary, text)
+        )
     parts.append(
         f"The change under review, from {subject.base_revision} to {subject.head_revision} "
         f"({subject.diff_digest}; {uri}):\n" + fenced(boundary, change)

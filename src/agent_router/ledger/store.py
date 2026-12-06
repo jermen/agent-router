@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -451,16 +451,33 @@ class SqliteLedger:
     def note(self, run_id: str, name: str, body: str) -> None:
         """Keep a note with a run (its pin, its workspace). A note is written once."""
         with self._writing() as db:
-            found = db.execute(
-                "SELECT body FROM run_notes WHERE run_id = ? AND name = ?", (run_id, name)
-            ).fetchone()
-            if found is not None:
-                if found[0] != body:
-                    raise LedgerError(ErrorCode.INTERNAL, f"the run's note '{name}' was written")
-                return
-            db.execute(
-                "INSERT INTO run_notes (run_id, name, body) VALUES (?, ?, ?)", (run_id, name, body)
-            )
+            self._note(db, run_id, name, body)
+
+    @staticmethod
+    def _note(db: sqlite3.Connection, run_id: str, name: str, body: str) -> None:
+        found = db.execute(
+            "SELECT body FROM run_notes WHERE run_id = ? AND name = ?", (run_id, name)
+        ).fetchone()
+        if found is not None:
+            if found[0] != body:
+                raise LedgerError(ErrorCode.INTERNAL, f"the run's note '{name}' was written")
+            return
+        db.execute(
+            "INSERT INTO run_notes (run_id, name, body) VALUES (?, ?, ?)", (run_id, name, body)
+        )
+
+    def keep_evidence(
+        self, run_id: str, artifacts: Sequence[Artifact], name: str, body: str
+    ) -> None:
+        """Bind a piece of evidence's artifacts and keep its note, all or nothing.
+
+        A name is bound once: bound without the note, a try that ran again
+        would find its name taken by output it never recorded.
+        """
+        with self._writing() as db:
+            for artifact in artifacts:
+                self._bind(db, artifact)
+            self._note(db, run_id, name, body)
 
     def read_note(self, run_id: str, name: str) -> str | None:
         with self._file.reading() as db:
@@ -509,30 +526,34 @@ class SqliteLedger:
     def keep_artifact(self, artifact: Artifact) -> None:
         """Bind an artifact to its run and revisions. A name is bound once, to one digest."""
         with self._writing() as db:
-            found = db.execute(
-                "SELECT digest FROM artifacts WHERE run_id = ? AND name = ?",
-                (artifact.run_id, artifact.name),
-            ).fetchone()
-            if found is not None:
-                if found[0] != artifact.digest:
-                    raise LedgerError(
-                        ErrorCode.INTERNAL, f"the run's artifact '{artifact.name}' is another"
-                    )
-                return
-            db.execute(
-                "INSERT INTO artifacts"
-                " (run_id, name, kind, digest, size, base_revision, head_revision)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    artifact.run_id,
-                    artifact.name,
-                    artifact.kind,
-                    artifact.digest,
-                    artifact.size,
-                    artifact.base_revision,
-                    artifact.head_revision,
-                ),
-            )
+            self._bind(db, artifact)
+
+    @staticmethod
+    def _bind(db: sqlite3.Connection, artifact: Artifact) -> None:
+        found = db.execute(
+            "SELECT digest FROM artifacts WHERE run_id = ? AND name = ?",
+            (artifact.run_id, artifact.name),
+        ).fetchone()
+        if found is not None:
+            if found[0] != artifact.digest:
+                raise LedgerError(
+                    ErrorCode.INTERNAL, f"the run's artifact '{artifact.name}' is another"
+                )
+            return
+        db.execute(
+            "INSERT INTO artifacts"
+            " (run_id, name, kind, digest, size, base_revision, head_revision)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                artifact.run_id,
+                artifact.name,
+                artifact.kind,
+                artifact.digest,
+                artifact.size,
+                artifact.base_revision,
+                artifact.head_revision,
+            ),
+        )
 
     def artifacts(self, run_id: str) -> list[Artifact]:
         with self._file.reading() as db:

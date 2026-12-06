@@ -1,0 +1,10 @@
+why: >-
+  The operator changed a rollback instruction after the plan was authorized.
+  The canary and the revision are the same, the plan is not: it needs an
+  authorization of its own.
+plan: web-tier.yaml
+edit_patch:
+- {op: replace, path: /rollback/steps/0, value: restart the web servers}
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: refuse, reason: plan_not_authorized}

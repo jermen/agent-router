@@ -1,0 +1,11 @@
+{
+  "why": "A rollback with no time by which the deploy identity reports it would be awaited for ever.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/rollback/acknowledge_within_s"
+    }
+  ],
+  "error": "acknowledge_within_s"
+}

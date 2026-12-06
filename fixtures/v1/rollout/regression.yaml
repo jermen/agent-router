@@ -1,0 +1,14 @@
+why: >-
+  An abort threshold crossed in the first step rolls it back at once, and the
+  rollout ends only when readings after the rollback show the signals back.
+plan: web-tier.yaml
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: promote}
+- {at: 240, series: {from: 0, values: {error-rate: 0.001, p95-latency-ms: 300}}}
+- {at: 300, read: {signal: error-rate, value: 0.05}}
+- {at: 300, expect: rollback, reason: threshold_crossed, escalate: true}
+- {at: 400, rolled_back: {succeeded: true}}
+- {at: 500, expect: hold, reason: rollback_verifying}
+- {at: 700, series: {from: 400, values: {error-rate: 0.001, p95-latency-ms: 300}}}
+- {at: 700, expect: rolled_back, reason: rollback_verified, escalate: true}

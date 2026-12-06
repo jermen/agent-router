@@ -1,0 +1,22 @@
+{
+  "why": "A local check runs the program its pinned argument vector names, and that program reads files of the revision it checks. The project names the linter's configuration as part of the lint check; a patch that changes it is judged by a check it rewrote, so that check's result is no evidence for it, whoever ran it.",
+  "journey": "execute-accepted",
+  "patch": {
+    "project": [
+      {
+        "op": "add",
+        "path": "/checks/0/definition",
+        "value": [
+          ".tflint.hcl"
+        ]
+      }
+    ]
+  },
+  "blockers": [
+    "missing_evidence"
+  ],
+  "changed_paths": [
+    "modules/network/staging/sg.tf",
+    ".tflint.hcl"
+  ]
+}

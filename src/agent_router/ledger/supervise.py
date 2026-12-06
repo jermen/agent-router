@@ -278,6 +278,7 @@ class Supervisor:
             adapters=self._made(),
             clock=self._clock,
             reload=reload,
+            sandbox=Sandbox(),
         )
         # What an earlier supervisor left under way: a run whose hand-over was recorded ends with
         # it, every other is recovered (interrupted, nothing dispatched again). What ended

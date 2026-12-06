@@ -1,0 +1,12 @@
+{
+  "why": "Steps only grow and the last reaches all traffic: a rollout that ends at half is not finished.",
+  "base": "web-tier.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/steps/2/traffic_percent",
+      "value": 40
+    }
+  ],
+  "error": "only grow"
+}

@@ -1,0 +1,12 @@
+why: >-
+  A rollback that reports success while the signals stay out of bounds is not
+  a rollback that worked: the rollout halts for a person.
+plan: web-tier.yaml
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: promote}
+- {at: 300, read: {signal: error-rate, value: 0.05}}
+- {at: 300, expect: rollback, reason: threshold_crossed}
+- {at: 400, rolled_back: {succeeded: true}}
+- {at: 700, series: {from: 400, values: {error-rate: 0.04, p95-latency-ms: 300}}}
+- {at: 700, expect: halt_and_escalate, reason: rollback_unverified, escalate: true}

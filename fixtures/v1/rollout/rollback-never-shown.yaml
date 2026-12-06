@@ -1,0 +1,12 @@
+why: >-
+  A rollback that nothing shows to have worked, because no readings come after
+  it, halts for a person once the verification and the hold limit are over.
+plan: web-tier.yaml
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: promote}
+- {at: 300, read: {signal: p95-latency-ms, value: 2400}}
+- {at: 300, expect: rollback, reason: threshold_crossed}
+- {at: 400, rolled_back: {succeeded: true}}
+- {at: 1600, expect: hold, reason: rollback_verifying}
+- {at: 1601, expect: halt_and_escalate, reason: rollback_unverified}

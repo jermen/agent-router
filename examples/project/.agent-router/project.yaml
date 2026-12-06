@@ -14,6 +14,11 @@ checks:
   argv:
   - make
   - test
+  # make is no tool the router knows: the files that decide how the check
+  # judges are named, so a patch that changes them goes to a person.
+  definition:
+  - Makefile
+  - tests/conftest.py
 context:
   jira_projects:
   - EX

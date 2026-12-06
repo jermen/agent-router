@@ -17,6 +17,7 @@ from .api import (
     SubmitResponse,
 )
 from .base import CONTRACT_VERSION, Contract, Cost, Mode, RiskLevel, Role, Sensitivity, UseMode
+from .ci import HostSettings, host_blockers
 from .evaluation import (
     EvalAnnotation,
     EvalCase,
@@ -46,6 +47,7 @@ from .registry import ModelRegistry
 from .result import Candidate, GateDecision, TaskResult
 from .review import ReviewOpinion, ReviewResult
 from .risk import RiskAssessment
+from .rollout import CanaryPlan, RolloutAcceptance, accept, advance, next_step
 from .run import AgentRun
 from .task import TaskContext, TaskRequest
 from .telemetry import UsageEvent
@@ -62,6 +64,9 @@ CONTRACTS: dict[str, type[Contract]] = {
     "ReviewOpinion": ReviewOpinion,
     "ReviewResult": ReviewResult,
     "GateEvidence": GateEvidence,
+    "HostSettings": HostSettings,
+    "CanaryPlan": CanaryPlan,
+    "RolloutAcceptance": RolloutAcceptance,
     "Candidate": Candidate,
     "TaskResult": TaskResult,
     "ProjectConfig": ProjectConfig,
@@ -92,6 +97,8 @@ __all__ = [
     "CONTRACT_VERSION",
     "AgentRun",
     "ArtifactRef",
+    "CanaryPlan",
+    "RolloutAcceptance",
     "CancelRequest",
     "CancelResponse",
     "Candidate",
@@ -111,6 +118,7 @@ __all__ = [
     "GateDecision",
     "GateEvidence",
     "GateInputs",
+    "HostSettings",
     "LocalBindings",
     "Mode",
     "ModelRegistry",
@@ -145,6 +153,10 @@ __all__ = [
     "effective_policy",
     "restricted",
     "gate_blockers",
+    "host_blockers",
+    "next_step",
+    "accept",
+    "advance",
     "push_blockers",
     "source_allowed",
 ]

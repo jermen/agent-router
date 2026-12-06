@@ -41,7 +41,7 @@ from agent_router.contracts.base import (
     restricting_part,
     text_digest,
 )
-from agent_router.contracts.gate import GateInputs, gate_blockers, pin_blockers
+from agent_router.contracts.gate import GateInputs, gate_blockers, pin_blockers, redefined_checks
 from agent_router.contracts.plan import ProposedNode
 from agent_router.contracts.result import FOREIGN_INPUT_BLOCKERS, CostSummary
 from agent_router.contracts.run import AgentRun
@@ -220,6 +220,62 @@ def test_a_patch_that_redefines_its_ci_job_is_not_pushed_for_ci() -> None:
     for path in (".gitlab-ci.yml", "ci/terraform/plan.yml"):
         changed = dataclasses.replace(inputs, changed_paths=inputs.changed_paths | {path})
         assert [blocker.code for blocker in push_blockers(changed)] == ["missing_evidence"], path
+
+
+@pytest.mark.parametrize(
+    ("argv", "defining"),
+    [
+        (["ruff", "check", "--config", "ci/style.toml", "."], "ci/style.toml"),
+        (["ruff", "check", "--config=ci/style.toml", "."], "ci/style.toml"),
+        (["python3", "-I", "ci/verify.py"], "ci/verify.py"),
+        (["python", "-m", "pytest", "-c", "ci/pytest.ini"], "ci/pytest.ini"),
+        (["pytest", "-cci/pytest.ini"], "ci/pytest.ini"),
+        (["pytest", "-q"], "pytest.toml"),
+        (["pytest", "-q"], "sub/.pytest.toml"),
+        (["mypy", "--config-file", "ci/mypy.ini", "src"], "ci/mypy.ini"),
+        # A configuration ruff's own one extends, of any name.
+        (["ruff", "check", "."], "ci/lint/base.toml"),
+        # A directory Python runs, and what it imports beside its ``__main__.py``.
+        (["python3", "tools/checker"], "tools/checker/__main__.py"),
+        (["python3", "tools/checker"], "tools/checker/rules.py"),
+    ],
+)
+def test_a_file_a_known_tool_is_given_to_judge_by_redefines_the_check(
+    argv: list[str], defining: str
+) -> None:
+    """What the gate sees as the check's own: the file its invocation names, and the names
+    the tool looks for by itself."""
+    inputs = ACCEPTED.gate_inputs()
+    document = _yaml("ProjectConfig/infra.yaml")
+    [lint] = [one for one in document["checks"] if one["id"] == "lint"]
+    lint["argv"] = argv
+    pinned = dataclasses.replace(inputs, project=ProjectConfig.parse(document))
+    assert "lint" not in redefined_checks(pinned)
+    changed = dataclasses.replace(pinned, changed_paths=pinned.changed_paths | {defining})
+    assert "lint" in redefined_checks(changed)
+
+
+@pytest.mark.parametrize(
+    ("argv", "declared", "defining"),
+    [
+        # A form the router does not follow names its definition; what it knows stays.
+        (["pytest", "-p", "tests.plugin"], ["tests/plugin.py"], "pytest.ini"),
+        (["pytest", "-p", "tests.plugin"], ["tests/plugin.py"], "tests/plugin.py"),
+        (["pytest", "@ci/args.txt"], ["tests/**"], "ci/args.txt"),
+        (["pytest", "@ci/args.txt"], ["tests/**"], "conftest.py"),
+    ],
+)
+def test_a_declared_definition_keeps_what_the_router_knows_the_tool_reads(
+    argv: list[str], declared: list[str], defining: str
+) -> None:
+    inputs = ACCEPTED.gate_inputs()
+    document = _yaml("ProjectConfig/infra.yaml")
+    [lint] = [one for one in document["checks"] if one["id"] == "lint"]
+    lint.update(argv=argv, definition=declared)
+    pinned = dataclasses.replace(inputs, project=ProjectConfig.parse(document))
+    assert "lint" not in redefined_checks(pinned)
+    changed = dataclasses.replace(pinned, changed_paths=pinned.changed_paths | {defining})
+    assert "lint" in redefined_checks(changed)
 
 
 def test_decisions_are_made_with_the_configuration_the_run_pinned() -> None:
@@ -1176,7 +1232,9 @@ def test_a_locally_checked_revision_is_reviewed_before_its_first_push() -> None:
     local = tuple(
         check
         if check.ci_job is None
-        else type(check).parse({"id": check.id, "kind": check.kind.value, "argv": ["true"]})
+        else type(check).parse(
+            {"id": check.id, "kind": check.kind.value, "argv": ["true"], "definition": ["ci/**"]}
+        )
         for check in REQUIRED
     )
     assert any(check.ci_job for check in REQUIRED) and not any(check.ci_job for check in local)

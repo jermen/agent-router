@@ -2,7 +2,7 @@
   "$defs": {
     "CheckDef": {
       "additionalProperties": false,
-      "description": "A deterministic check: an argument vector run by the trusted runner, or a CI job.\n\nThe argument vector of a local check is read from the pinned base revision,\nso a patch cannot change it. A CI job is different: the pipeline runs whatever\nthe pushed revision defines. ``ci_definition`` therefore names the files that\ndefine the job; a patch that changes one of them is not accepted on that job's\nevidence (``agent_router.contracts.gate``).",
+      "description": "A deterministic check: an argument vector run by the trusted runner, or a CI job.\n\nThe argument vector of a local check is read from the pinned base revision,\nso a patch cannot change it. What the program it names reads from the\nrevision can: a script, a linter's configuration, a test helper. Those\nfiles are the check's definition: what ``definition`` names, and for a tool\nthe router knows, what it reads besides (``TOOL_DEFINITIONS``). A local\ncheck of another program names its definition: one that names none is not\ntaken, as nothing would tell a patch that changes how it judges from one\nit judges. Everything else the check reads is what it judges.\n\nA CI job is different again: the pipeline runs whatever the pushed\nrevision defines, and ``ci_definition`` names the files that define the\njob. A patch that changes a file of either list is not accepted on that\ncheck's evidence (``agent_router.contracts.gate``): the change goes to a\nperson.",
       "properties": {
         "argv": {
           "anyOf": [
@@ -42,6 +42,14 @@
           ],
           "default": null,
           "title": "Ci Job"
+        },
+        "definition": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Definition",
+          "type": "array"
         },
         "id": {
           "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",

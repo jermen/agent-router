@@ -1,0 +1,9 @@
+why: A rollback that reports it failed halts for a person; nothing is tried again by itself.
+plan: web-tier.yaml
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: promote}
+- {at: 300, read: {signal: error-rate, value: 0.05}}
+- {at: 300, expect: rollback}
+- {at: 400, rolled_back: {succeeded: false}}
+- {at: 401, expect: halt_and_escalate, reason: rollback_failed, escalate: true}

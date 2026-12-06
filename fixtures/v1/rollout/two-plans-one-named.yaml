@@ -1,0 +1,9 @@
+why: >-
+  The gate accepted two infrastructure plans; the rollout names one of them. A
+  rollout of half the accepted change is refused.
+plan: web-tier.yaml
+acceptance_patch:
+- {op: add, path: /plan_digests/-, value: "sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"}
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: refuse, reason: artifact_substitution}

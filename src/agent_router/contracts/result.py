@@ -174,6 +174,18 @@ FOREIGN_INPUT_BLOCKERS: Mapping[GateInput, Blocker] = MappingProxyType(
 )
 
 
+def unproven_checks(required: Iterable[str], cited: Iterable[GateEvidence]) -> tuple[str, ...]:
+    """The required checks the cited evidence does not show passed: with no result of the
+    check, or with any result of it that is not a pass. An acceptance rests on none."""
+    cited = tuple(cited)
+    return tuple(
+        check
+        for check in required
+        if not (results := [one.status for one in cited if one.check == check])
+        or any(status != "passed" for status in results)
+    )
+
+
 class GateDecision(Contract):
     """Deterministic decision about one revision of one run's patch. Never a model's vote.
 
@@ -570,10 +582,8 @@ class TaskResult(_RunRecords):
         # The evidence the decision rests on, and no other: a result of the same
         # name from a runner the project did not choose neither helps nor hurts.
         cited = [e for e in current if e.evidence_id in gate.evidence]
-        for check in gate.required_checks:
-            results = [e.status for e in cited if e.check == check]
-            if not results or any(status != "passed" for status in results):
-                raise ValueError(f"required check '{check}' has no passing evidence for this diff")
+        for check in unproven_checks(gate.required_checks, cited):
+            raise ValueError(f"required check '{check}' has no passing evidence for this diff")
         if any(e.kind is CheckKind.TERRAFORM_PLAN and e.destructive_changes for e in current):
             raise ValueError("a destructive infrastructure plan is not accepted automatically")
         if risk.effective.requires_independent_review and not any(

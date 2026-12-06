@@ -1,0 +1,14 @@
+{
+  "why": "A CI job's files are named by ci_definition. A CI job that also names local definition files mixes the two runners' rules.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/checks/2/definition",
+      "value": [
+        "scripts/plan.sh"
+      ]
+    }
+  ],
+  "error": "a CI job's files are its ci_definition; definition is a local check's"
+}

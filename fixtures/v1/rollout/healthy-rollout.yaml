@@ -1,0 +1,16 @@
+why: >-
+  Each step is promoted only after it was watched for its whole observation with
+  fresh readings throughout, and the last step completes the rollout.
+plan: web-tier.yaml
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: promote}
+- {at: 600, series: {from: 0, values: {error-rate: 0.001, p95-latency-ms: 310}}}
+- {at: 600, expect: promote, reason: observed}
+- {at: 1199, series: {from: 660, values: {error-rate: 0.002, p95-latency-ms: 330}}}
+- {at: 1199, expect: hold, reason: observing}
+- {at: 1200, read: {signal: error-rate, value: 0.002}}
+- {at: 1200, read: {signal: p95-latency-ms, value: 330}}
+- {at: 1200, expect: promote}
+- {at: 1800, series: {from: 1260, values: {error-rate: 0.001, p95-latency-ms: 320}}}
+- {at: 1800, expect: complete, escalate: false}

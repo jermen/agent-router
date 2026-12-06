@@ -1,0 +1,17 @@
+why: >-
+  The monitoring source stops answering. A step is never promoted on readings it
+  does not have: it holds, and once it has held for longer than the plan allows,
+  it is rolled back and a person is told.
+plan: web-tier.yaml
+start: 2026-12-06T10:00:00Z
+events:
+- {at: 0, expect: promote}
+- {at: 300, series: {from: 0, values: {error-rate: 0.001, p95-latency-ms: 300}}}
+- {at: 420, expect: hold, reason: observing}
+- {at: 480, expect: hold, reason: stale_signal}
+- {at: 900, expect: hold, reason: stale_signal}
+- {at: 1320, expect: hold, reason: stale_signal}
+- {at: 1321, expect: rollback, reason: stale_signal, escalate: true}
+- {at: 1500, rolled_back: {succeeded: true}}
+- {at: 1800, series: {from: 1500, values: {error-rate: 0.001, p95-latency-ms: 300}}}
+- {at: 1800, expect: rolled_back, reason: rollback_verified}

@@ -1,0 +1,21 @@
+{
+  "why": "A check whose program is a file of the repository that its definition does not name could be rewritten by the change it judges, and nothing would tell.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/checks/0/argv",
+      "value": [
+        "scripts/lint.sh"
+      ]
+    },
+    {
+      "op": "add",
+      "path": "/checks/0/definition",
+      "value": [
+        ".tflint.hcl"
+      ]
+    }
+  ],
+  "error": "a check's program in the repository is part of its definition"
+}
