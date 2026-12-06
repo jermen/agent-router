@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_router.config.repository import GitDirectory, git_directory
 from agent_router.ledger.artifacts import ArtifactError, Artifacts, digest
 from agent_router.ledger.workspaces import (
     Change,
@@ -20,6 +21,13 @@ from agent_router.ledger.workspaces import (
 )
 
 RUN = "run_" + "5" * 32
+
+
+def _into(spaces: Workspaces) -> GitDirectory:
+    """The person's repository as a run is accepted for it: which directory it is now."""
+    found = git_directory(os.fspath(spaces.person))
+    assert found is not None
+    return found
 
 
 def _git(root: Path, *arguments: str) -> str:
@@ -109,9 +117,9 @@ def test_a_writer_s_work_is_checked_committed_and_handed_over_once(
     assert _git(repository, "for-each-ref") == refs
     with pytest.raises(subprocess.CalledProcessError):
         _git(repository, "cat-file", "-e", head)
-    branch = spaces.publish(head)
+    branch = spaces.publish(head, _into(spaces))
     assert branch == f"refs/heads/autoroute/{RUN}"
-    assert spaces.publish(head) == branch
+    assert spaces.publish(head, _into(spaces)) == branch
     assert _git(repository, "rev-parse", branch) == head
     assert _git(repository, "fsck", "--no-progress", "--connectivity-only") == ""
     # The person's checkout, edit and branch are as they were; only the run branch is new.
@@ -151,7 +159,7 @@ def test_the_repository_s_own_programs_are_never_run(repository: Path, tmp_path:
     assert isinstance(head, str)
     spaces.snapshot(head)
     spaces.diff(spaces.base, head)
-    spaces.publish(head)
+    spaces.publish(head, _into(spaces))
     assert spaces.contains_base()
     assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith("ran")) == []
     # Written as the writer left it, not as a clean filter would have made it.
@@ -316,7 +324,7 @@ def test_the_published_branch_is_never_moved_under_a_checkout(
     assert isinstance(one, Change)
     head = spaces.integrate(one, "one")
     assert isinstance(head, str)
-    branch = spaces.publish(head)
+    branch = spaces.publish(head, _into(spaces))
     _git(repository, "checkout", "-q", branch.removeprefix("refs/heads/"))
     second = spaces.worktree("arun_2", head)
     (second.path / "docs" / "a.md").write_text("edit 2\n")
@@ -325,7 +333,7 @@ def test_the_published_branch_is_never_moved_under_a_checkout(
     later = spaces.integrate(two, "two")
     assert isinstance(later, str) and later != head
     with pytest.raises(WorkspaceError):
-        spaces.publish(later)
+        spaces.publish(later, _into(spaces))
     assert _git(repository, "rev-parse", "HEAD") == head
     assert _git(repository, "status", "--porcelain") == ""
     assert (repository / "docs" / "a.md").read_text() == "edit 1\n"
@@ -509,7 +517,7 @@ def test_published_objects_are_all_there_also_when_the_run_s_were_packed(
     assert isinstance(two, Change)
     later = spaces.integrate(two, "two")
     assert isinstance(later, str)
-    branch = spaces.publish(later)
+    branch = spaces.publish(later, _into(spaces))
     assert _git(repository, "rev-parse", branch) == later
     assert _git(repository, "fsck", "--no-progress", "--connectivity-only") == ""
 
@@ -527,7 +535,7 @@ def test_a_run_branch_name_that_is_a_symbolic_ref_is_not_written_through(
     head = spaces.integrate(change, "one")
     assert isinstance(head, str)
     with pytest.raises(WorkspaceError):
-        spaces.publish(head)
+        spaces.publish(head, _into(spaces))
     assert _git(repository, "rev-parse", "refs/heads/main") == main
 
 

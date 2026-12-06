@@ -1,0 +1,15 @@
+{
+  "why": "A project's documents come from one place: the operator's directory or the commits of its repositories.",
+  "base": "laptop-every-repository.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/projects/0/workspaces/1",
+      "value": {
+        "repository": "infra-live",
+        "path": "/home/bob/src/infra-live"
+      }
+    }
+  ],
+  "error": "a project whose documents the operator holds is bound by one 'under' and nothing else"
+}

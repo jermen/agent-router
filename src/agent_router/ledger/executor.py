@@ -66,6 +66,7 @@ from typing import Any
 from .. import review as reviewing
 from ..budget.account import BudgetError, NoAccount
 from ..config import CredentialError, Secret, resolve_credential
+from ..config.repository import GitDirectory
 from ..config.resolve import Configuration, Refused, RunConfiguration
 from ..contracts.api import RunState
 from ..contracts.base import WRITING_ROLES, Cost, RiskLevel, Role, UseMode
@@ -106,7 +107,7 @@ from ..routing.schedule import Attempt, Schedule, attempt_id, drive
 from ..runtime import dispatch as dispatching
 from ..runtime.base import Adapter, Task
 from .artifacts import ArtifactError, Artifacts, digest
-from .store import REVIEW_NOTE, Artifact, Recorded, SqliteLedger
+from .store import REPOSITORY_NOTE, REVIEW_NOTE, Artifact, Recorded, SqliteLedger
 from .workspaces import Change, Conflict, Lease, WorkspaceError, Workspaces
 from .workspaces import Refused as Unkept
 
@@ -420,7 +421,9 @@ class Executor:
             )
             return
         try:
-            pinned = self._configuration.restore(identity)
+            pinned = self._configuration.restore(
+                identity, GitDirectory.from_json(self._ledger.read_note(run_id, REPOSITORY_NOTE))
+            )
         except Refused as refused:
             self._fail(run_id, "policy_denied", str(refused))
             return
@@ -773,12 +776,22 @@ class Executor:
             ),
         )
         published = None
-        try:
-            published = spaces.publish(head)
-        except (WorkspaceError, OSError) as refused:
-            problems.append(f"the run's commits are not in the repository ({refused})")
+        # Where the commits go is bound again right before they go: the checkout and the
+        # repository it keeps them in (``Configuration.refresh``), which must be the very
+        # directory the run was accepted for. ``publish`` writes to that directory, opened.
+        refreshed = self._refresh(run.pinned)
+        if refreshed is None or refreshed.repository is None:
+            problems.append(
+                "the run's repository is no longer bound to the project as it was; its commits "
+                "are not given to it"
+            )
         else:
-            self._say(run, "integration", f"the run's commits are on {published} ({head[:12]})")
+            try:
+                published = spaces.publish(head, refreshed.repository)
+            except (WorkspaceError, OSError) as refused:
+                problems.append(f"the run's commits are not in the repository ({refused})")
+            else:
+                self._say(run, "integration", f"the run's commits are on {published} ({head[:12]})")
         return _Formed(
             head,
             patch,

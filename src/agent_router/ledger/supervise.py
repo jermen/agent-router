@@ -61,7 +61,7 @@ from ..runtime.claude_code import ClaudeCode
 from ..runtime.codex import Codex
 from ..runtime.sandbox import Sandbox
 from .executor import Executor
-from .store import Recorded, SqliteLedger, SqliteStore
+from .store import REPOSITORY_NOTE, Recorded, SqliteLedger, SqliteStore
 from .workspaces import sweep
 
 log = logging.getLogger(__name__)
@@ -150,6 +150,7 @@ class Served:
                 self._clock(),
                 versions=run.versions,
                 authority=run.authority(),
+                notes={} if run.repository is None else {REPOSITORY_NOTE: run.repository.to_json()},
             )
         )
         if answer.created:
