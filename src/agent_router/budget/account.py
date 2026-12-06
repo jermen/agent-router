@@ -1069,6 +1069,7 @@ def finished(
         mode=result.mode,
         status=result.status,
         gate=None if result.gate is None else result.gate.decision,
+        answered=result.answer is not None,
         blockers=blockers,
         error=None if result.error is None else result.error.code,
         claimed_risk=None if risk is None or risk.claim is None else risk.claim.risk,

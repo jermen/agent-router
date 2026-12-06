@@ -1,0 +1,16 @@
+{
+  "why": "A failed delivery that names paths it left wrote into the working tree.",
+  "base": "execute-blocked-delivery-unknown.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/external_actions/0/state",
+      "value": "absent"
+    },
+    {
+      "op": "remove",
+      "path": "/blockers/1"
+    }
+  ],
+  "error": "a delivery is the outcome of the run's write into the working tree"
+}

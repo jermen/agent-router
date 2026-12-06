@@ -223,8 +223,14 @@ def routed(answer: SubmitResponse, asked: TaskRequest, installation: str | os.Pa
         "do the task yourself, and do not read, change or run anything for it.\n"
         f"Tell the user the run id. Then follow the run with the agent-router tools: "
         f"task_status about every {answer.poll_after_s} s until the state is completed, "
-        "blocked, failed or cancelled, then task_result, and report that result as it is, "
-        "with its blockers and its cost. Use task_cancel only when the user asks for it.\n"
+        "blocked, failed or cancelled, then task_result. Its answer, when it has one, is the "
+        "answer to the user's prompt: give it as it is. A delivery that was applied means the "
+        "files it names are changed in the working tree, uncommitted, as if this session had "
+        "changed them: say which. A conflicted one wrote nothing: say why, with the blockers "
+        "and the patch file. A failed one may have left changes in the paths it names: give "
+        "its explanation and those paths, then the blockers and the patch file. A patch without "
+        "a delivery is not in the tree: give its file. Report its cost too. Use task_cancel "
+        "only when the user asks for it.\n"
         "Without those tools, stop after the run id and give the user this command: "
         + command_line(installation, "status", answer.run_id)
     )

@@ -46,7 +46,7 @@ from pathlib import Path
 
 from ..budget.store import USAGE_FILE, SqliteUsageStore
 from ..config import ConfigError, ConfigStore, Configuration
-from ..config.repository import workspace_root
+from ..config.repository import git_directory, workspace_root
 from ..config.resolve import Refused as NotPinned
 from ..config.snapshot import Snapshot
 from ..contracts import Principal
@@ -61,7 +61,7 @@ from ..runtime.claude_code import ClaudeCode
 from ..runtime.codex import Codex
 from ..runtime.sandbox import Sandbox
 from .executor import Executor
-from .store import REPOSITORY_NOTE, Recorded, SqliteLedger, SqliteStore
+from .store import REPOSITORY_NOTE, WORKTREE_NOTE, Recorded, SqliteLedger, SqliteStore
 from .workspaces import sweep
 
 log = logging.getLogger(__name__)
@@ -147,6 +147,11 @@ class Served:
             run = self._configuration.pin(self._caller.principal, request, capture=not answered)
         except NotPinned as refused:
             raise refusal(refused.code, str(refused)) from None
+        notes = {} if run.repository is None else {REPOSITORY_NOTE: run.repository.to_json()}
+        # The checkout's root as it is now: its patch is written there and nowhere else.
+        worktree = git_directory(run.workspace.root)
+        if worktree is not None:
+            notes[WORKTREE_NOTE] = worktree.to_json()
 
         def keep() -> None:
             # A directory's snapshot is kept for a run this request makes, and for no other.
@@ -164,7 +169,7 @@ class Served:
                 self._clock(),
                 versions=run.versions,
                 authority=run.authority(),
-                notes={} if run.repository is None else {REPOSITORY_NOTE: run.repository.to_json()},
+                notes=notes,
                 accepted=keep,
             )
         except LedgerError as error:
@@ -181,7 +186,10 @@ class Served:
 
     def cancel(self, run_id: str, reason: str | None = None) -> CancelResponse:
         answer = self._ask(lambda: self._ledger.cancel(self._caller, run_id, self._clock()), run_id)
-        self._cancelled(run_id)
+        if answer.effective:
+            # A cancellation that did not take effect (the accepted patch is being written
+            # into the working tree) stops nothing: the run ends with its delivery.
+            self._cancelled(run_id)
         return answer
 
 

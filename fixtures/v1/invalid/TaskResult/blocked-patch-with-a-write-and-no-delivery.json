@@ -1,0 +1,15 @@
+{
+  "why": "A result that returns the patch says what became of its write into the tree.",
+  "base": "execute-blocked-delivery-unknown.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/delivery"
+    },
+    {
+      "op": "remove",
+      "path": "/blockers/0"
+    }
+  ],
+  "error": "a write into the working tree is reported with its delivery"
+}

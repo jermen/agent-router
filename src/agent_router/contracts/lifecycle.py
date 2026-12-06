@@ -297,6 +297,13 @@ class ReferenceLedger:
             return CancelResponse(
                 contract_version="1", run_id=run_id, state=run.state, effective=effective
             )
+        if ("write-working-tree", None) in run.actions:
+            # The accepted patch is being written into the caller's working tree, or was,
+            # whatever came of it (a conflict wrote nothing): what became of it stands, and
+            # the run ends with it (ADR 0023).
+            return CancelResponse(
+                contract_version="1", run_id=run_id, state=run.state, effective=False
+            )
         run.cancel_requested = True
         if run.state is RunState.ACCEPTED:
             self._terminate(run, self._own_result(run, "cancelled", now), now)
@@ -415,10 +422,14 @@ class ReferenceLedger:
 
         The offered result must be this run's. What the client then receives is
         decided here, not by the caller: a late completion of a cancelled run is
-        ``cancelled``, an action with an unknown outcome makes the run ``blocked``,
+        ``cancelled``, an action with an unknown outcome makes the run ``blocked``
+        (the ledger's own result; for a write into the working tree, the offered one
+        when it says so, blocked by the uncertainty, so the person keeps the patch
+        and what the tree showed),
         the external actions and the cost in the stored result are the ledger's
         own, and its gate decision and dispatches are exactly the ones the ledger
-        holds: none left out, none added, none changed.
+        holds: none left out, none added, none changed. A run whose write into the
+        working tree began is ended only with its delivery.
         """
         run = self._state.runs[run_id]
         if run.state in TERMINAL_STATES:
@@ -440,7 +451,8 @@ class ReferenceLedger:
             raise LedgerError(
                 ErrorCode.INTERNAL, "a dispatch has no recorded end; record it before finishing"
             )
-        if "uncertain" in run.actions.values():
+        uncertain = {key for (key, _), state in run.actions.items() if state == "uncertain"}
+        if uncertain - {"write-working-tree"}:
             stored = self._own_result(run, "blocked", now, blockers=(_UNCERTAIN,))
         elif run.state is RunState.CANCELLING:
             # The reviews of a cancelled run are the ones on record, not the offered copies.
@@ -458,6 +470,11 @@ class ReferenceLedger:
                     ErrorCode.INTERNAL,
                     "the result contradicts the recorded gate decision or dispatches",
                 )
+            if ("write-working-tree", None) in run.actions and result.delivery is None:
+                # Only the ledger's own end of a run names that write without a delivery.
+                raise LedgerError(
+                    ErrorCode.INTERNAL, "the result leaves out the delivery the run began"
+                )
             try:
                 stored = TaskResult.parse(
                     {
@@ -467,14 +484,19 @@ class ReferenceLedger:
                     }
                 )
             except ValidationError as error:
-                raise LedgerError(
-                    ErrorCode.INTERNAL, "the result contradicts the run's external actions"
-                ) from error
+                if not uncertain:
+                    raise LedgerError(
+                        ErrorCode.INTERNAL, "the result contradicts the run's external actions"
+                    ) from error
+                # A write into the working tree whose outcome is not known: the offered
+                # result does not hold that, and the ledger's own does.
+                stored = self._own_result(run, "blocked", now, blockers=(_UNCERTAIN,))
         self._terminate(run, stored, now)
         return run.state
 
     def begin_action(self, run_id: str, key: ActionKey, revision: str | None = None) -> ActionState:
-        """Record the intent before an external side effect (push, merge request).
+        """Record the intent before an external side effect (push, merge request, the
+        delivery of an accepted patch into the working tree).
 
         A push is identified by the head it pushes: pushing a corrected revision
         is a new action, pushing the same head again is not. Returns ``confirmed``
@@ -506,6 +528,13 @@ class ReferenceLedger:
         if key == "push-run-branch" and self._handing_over(run):
             raise LedgerError(
                 ErrorCode.DISPATCH_DENIED, "the run branch is frozen once the hand-over has begun"
+            )
+        if key == "write-working-tree" and (run.gate is None or run.gate.decision != "accepted"):
+            # Begun only while the run is running: a cancellation that took effect first
+            # leaves the working tree alone.
+            raise LedgerError(
+                ErrorCode.DISPATCH_DENIED,
+                "only a patch the gate accepted is written into the working tree",
             )
         if key == "open-merge-request":
             gate = run.gate

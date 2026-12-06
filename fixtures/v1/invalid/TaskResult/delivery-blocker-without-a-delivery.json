@@ -1,0 +1,11 @@
+{
+  "why": "A delivery blocker says what became of the delivery.",
+  "base": "execute-blocked-delivery-conflict.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/delivery"
+    }
+  ],
+  "error": "a run blocked by its delivery says what became of it"
+}

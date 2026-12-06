@@ -14,7 +14,7 @@ from decimal import Decimal
 from enum import StrEnum
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -44,6 +44,12 @@ class Contract(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
+    #: Fields added to a contract after documents of it were digested and kept (a run's
+    #: result in its budget account, for one). Holding their default, they are left out
+    #: of the canonical form, so a document that does not use them has the digest it had
+    #: before they were added.
+    added_fields: ClassVar[frozenset[str]] = frozenset()
+
     @classmethod
     def parse(cls, document: Any) -> Self:
         """Validate a decoded JSON/YAML document.
@@ -56,12 +62,31 @@ class Contract(BaseModel):
 
     def canonical_json(self, *, exclude: set[str] | None = None) -> str:
         """Stable serialization used for digests and fingerprints."""
-        data = self.model_dump(mode="json", exclude=exclude)
+        data = _without_added(self, self.model_dump(mode="json", exclude=exclude))
         return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
     def content_digest(self, *, exclude: set[str] | None = None) -> str:
         payload = self.canonical_json(exclude=exclude).encode()
         return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def _without_added(value: Any, dumped: Any) -> Any:
+    """``dumped`` (the JSON form of ``value``) without the added fields that hold their default."""
+    if isinstance(value, Contract) and isinstance(dumped, dict):
+        fields = type(value).model_fields
+        for name in list(dumped):
+            held = getattr(value, name, None)
+            if name in type(value).added_fields and held == fields[name].get_default(
+                call_default_factory=True
+            ):
+                del dumped[name]
+            else:
+                dumped[name] = _without_added(held, dumped[name])
+    elif isinstance(value, tuple | list) and isinstance(dumped, list):
+        return [_without_added(one, form) for one, form in zip(value, dumped, strict=True)]
+    elif isinstance(value, dict) and isinstance(dumped, dict):
+        return {key: _without_added(value.get(key), form) for key, form in dumped.items()}
+    return dumped
 
 
 def text_digest(text: str) -> str:
@@ -247,6 +272,21 @@ def is_relative_glob(pattern: str) -> bool:
     if not pattern or pattern.startswith(("/", "~")) or "\\" in pattern or "\x00" in pattern:
         return False
     return ".." not in PurePosixPath(pattern).parts
+
+
+def is_repository_path(path: str) -> bool:
+    """A file's path as git keeps it: relative, ``/``-separated, without an empty, ``.`` or
+    ``..`` component and outside ``.git``. Any other character is a file name's, a backslash
+    and a leading ``~`` included."""
+    try:
+        size = len(path.encode())
+    except UnicodeEncodeError:
+        return False  # bytes that are not text: no document can name it
+    if not path or size > 4096 or "\x00" in path or path.startswith("/"):
+        return False
+    return all(
+        part not in ("", ".", "..") and part.casefold() != ".git" for part in path.split("/")
+    )
 
 
 def glob_matches(pattern: str, path: str) -> bool:

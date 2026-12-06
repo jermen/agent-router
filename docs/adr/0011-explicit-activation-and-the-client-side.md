@@ -1,6 +1,7 @@
 # ADR 0011: Explicit activation and the client side
 
-Status: accepted (TCD-70)
+Status: accepted (TCD-70). Amended by ADR 0023 (TCD-88): what the session does
+with a result's answer and its delivery into the working tree.
 
 ## Context
 

@@ -1,0 +1,14 @@
+{
+  "why": "A delivery names repository-relative paths.",
+  "base": "execute-delivered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/delivery/paths",
+      "value": [
+        "../outside.md"
+      ]
+    }
+  ],
+  "error": "a delivery names repository paths, each once"
+}

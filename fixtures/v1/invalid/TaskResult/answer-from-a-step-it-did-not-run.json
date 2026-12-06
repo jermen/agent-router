@@ -1,0 +1,15 @@
+{
+  "why": "An answer comes only from steps of the plan that reported.",
+  "base": "execute-answered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/answer/nodes",
+      "value": [
+        "alpha",
+        "gamma"
+      ]
+    }
+  ],
+  "error": "an answer comes from read-only steps of the plan that succeeded"
+}

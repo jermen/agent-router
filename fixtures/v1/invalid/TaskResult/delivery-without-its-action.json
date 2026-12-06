@@ -1,0 +1,12 @@
+{
+  "why": "Writing the working tree is an external action of the run, reported with it.",
+  "base": "execute-delivered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/external_actions",
+      "value": []
+    }
+  ],
+  "error": "a delivery is an external action of the run"
+}

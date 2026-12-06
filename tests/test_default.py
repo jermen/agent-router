@@ -1600,13 +1600,23 @@ def test_a_run_in_a_directory_is_carried_out_on_the_router_s_snapshot(tmp_path: 
     assert _git(store, "rev-parse", f"refs/directories/{subject.base_revision}") == (
         subject.base_revision
     )
-    # The run's work is published where its commits are: the router's store.
+    # The run's work is its patch and the patch's file; no branch is made, the store's
+    # included (ADR 0023).
+    assert result.patch.file is not None
+    assert "+The monitoring role checks the disks." in Path(result.patch.file).read_text()
     branch = f"refs/heads/autoroute/{submitted.run_id}"
-    assert _git(store, "rev-parse", branch) == subject.head_revision
-    diff = _git(store, "diff", subject.base_revision, subject.head_revision)
-    assert "+The monitoring role checks the disks." in diff
-    # The directory is as it was: delivery is not this run's (ADR 0023).
+    assert (
+        subprocess.run(
+            ["git", "-C", str(store), "rev-parse", "--verify", "--quiet", branch],
+            capture_output=True,
+            check=False,
+        ).returncode
+        != 0
+    )
+    # The directory is as it was, and nothing was begun to write it: delivery into a
+    # directory in no repository is TCD-93's.
     assert {p: p.read_bytes() for p in notes.rglob("*") if p.is_file()} == before
+    assert result.delivery is None and result.external_actions == ()
     identity = here.ledger.identity(submitted.run_id)
     assert (identity.project, identity.workspace.root) == ("anywhere", str(notes))
     # The snapshot is in no branch of the person's: nothing is said of one.

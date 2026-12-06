@@ -1,0 +1,12 @@
+{
+  "why": "A delivery is of the patch the result returns.",
+  "base": "execute-delivered.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/delivery/subject/head_revision",
+      "value": "3333333333333333333333333333333333333333"
+    }
+  ],
+  "error": "a delivery is of the patch the result returns"
+}

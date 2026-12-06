@@ -1,0 +1,18 @@
+{
+  "why": "A plan run returns its plan, not an answer.",
+  "base": "plan-completed.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/answer",
+      "value": {
+        "text": "Done.",
+        "digest": "sha256:ed251864987c367e9641fbdc89c1d83e9bf0fa2e3eecef8f301c79f619bfac81",
+        "nodes": [
+          "inspect-network"
+        ]
+      }
+    }
+  ],
+  "error": "an answer is the work of an execute run's plan"
+}

@@ -136,8 +136,9 @@ OPERATIONS: Mapping[str, Operation] = {
             "task_result",
             RunRef,
             TaskResult,
-            "The result of a finished run of the caller: what was done, by which models, "
-            "at what cost, with what evidence, and what is blocked. not_ready while it runs.",
+            "The result of a finished run of the caller: its answer, or its patch and what "
+            "became of it in the working tree; by which models, at what cost, with what "
+            "evidence, and what is blocked. not_ready while it runs.",
             read_only=True,
             run=lambda tasks, given: tasks.result(given.run_id),
         ),

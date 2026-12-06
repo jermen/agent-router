@@ -174,6 +174,10 @@ REVIEW_NOTE = "review/"
 #: Where the run's commits go, as it was accepted (``config.repository.GitDirectory``): kept
 #: with the run when it is made, in the same transaction, and never changed.
 REPOSITORY_NOTE = "repository"
+#: The root of the checkout the run was accepted for, and which directory it was
+#: (``config.repository.GitDirectory``): the only working tree its patch is written into
+#: (ADR 0023). Kept with the run when it is made, like ``REPOSITORY_NOTE``.
+WORKTREE_NOTE = "worktree"
 
 
 def _reviews(db: sqlite3.Connection, run_id: str) -> tuple[ReviewResult, ...]:

@@ -1,6 +1,9 @@
 # ADR 0024: A run without project documents
 
-Status: accepted (TCD-89)
+Status: accepted (TCD-89). Amended by ADR 0023 (TCD-88): no branch is handed
+over, the store's included; until TCD-93 writes into the directory, a
+directory run's result is its patch and the patch's file, and nothing is
+begun to write.
 
 ## Context
 
@@ -538,7 +541,7 @@ In `tests/test_default.py` unless named otherwise.
 | Only a run the request makes keeps a snapshot, also with many at once | `test_only_a_run_the_request_makes_keeps_a_snapshot`, `test_a_directory_s_snapshot_is_kept_once_its_run_is_accepted` |
 | The command line shows a default run without writing the state | `test_the_command_line_shows_a_default_run` |
 | The snapshot's git runs no filter of the person's and leaves ignored files out | `test_the_git_of_a_snapshot_reads_nothing_of_the_person_s` |
-| A run in a directory is carried out on the snapshot, published to the store, and the directory is untouched | `test_a_run_in_a_directory_is_carried_out_on_the_router_s_snapshot` |
+| A run in a directory is carried out on the snapshot, returns its patch and the patch's file with no branch, and the directory is untouched | `test_a_run_in_a_directory_is_carried_out_on_the_router_s_snapshot` |
 | A plan that splits a directory's edits, or reviews before the writer, is turned down; in a checkout it is taken | `test_a_plan_that_splits_the_edits_of_a_directory_is_turned_down` |
 | The hook sends no project where it finds none, and refuses where it cannot read one | `tests/test_hook.py::test_what_the_router_refuses_stops_the_prompt_with_the_blocker`, `tests/test_hook.py::test_a_project_is_the_nearest_definition_above_the_directory` |
 | The new fields in the model and in the exported schema | `fixtures/v1/valid/TrustedPolicy/acme-with-default.yaml`, `fixtures/v1/valid/TaskRequest/execute-text-no-project.json`, `fixtures/v1/valid/ProjectPolicy/infra-models.yaml`, `fixtures/v1/invalid/ProjectPolicy/no-models.json` |

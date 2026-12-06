@@ -1,0 +1,12 @@
+{
+  "why": "A plan run returns its plan, not an answer.",
+  "base": "run-finished-plan.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/answered",
+      "value": true
+    }
+  ],
+  "error": "only an execute run that completed or was blocked answers"
+}

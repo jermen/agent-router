@@ -9,8 +9,10 @@ state directory, the gate.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import stat
 import subprocess
 import threading
 from collections.abc import Callable
@@ -36,9 +38,11 @@ from agent_router.config.repository import (
 from agent_router.config.snapshot import BINDINGS_FILE, REGISTRY_FILE, TRUSTED_POLICY_FILE
 from agent_router.contracts import Principal
 from agent_router.contracts.api import ErrorCode, RunState
+from agent_router.contracts.evidence import RevisionSubject
 from agent_router.contracts.identity import ConfigVersions
 from agent_router.contracts.lifecycle import Caller
 from agent_router.contracts.registry import ModelRegistry
+from agent_router.contracts.result import Delivery
 from agent_router.contracts.run import NormalizedError
 from agent_router.contracts.task import TaskRequest
 from agent_router.interface import Refused
@@ -394,6 +398,22 @@ def _seen(root: Path) -> tuple[str, str, str]:
     )
 
 
+def _run_git(here: Machine, run_id: str, *arguments: str) -> str:
+    """git on the run's own repository in the router's state, where the run's commits are."""
+    done = subprocess.run(
+        ["git", "--git-dir", str(here.state / "runs" / run_id / "git"), *arguments],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def _no_branch(here: Machine) -> None:
+    """The person's repository has no branch of the router's (ADR 0023)."""
+    assert _git(here.repository, "for-each-ref", "--format=%(refname)") == "refs/heads/master"
+
+
 def test_a_run_is_carried_out_to_a_patch_the_gate_accepts(here: Machine) -> None:
     (here.repository / "docs" / "notes.txt").write_text("the person's own, uncommitted\n")
     before = _seen(here.repository)
@@ -405,10 +425,9 @@ def test_a_run_is_carried_out_to_a_patch_the_gate_accepts(here: Machine) -> None
     assert result.patch is not None and result.gate is not None
     assert result.gate.decision == "accepted"
     subject = result.patch.subject
-    branch = f"refs/heads/autoroute/{submitted.run_id}"
-    assert _git(here.repository, "rev-parse", branch) == subject.head_revision
     assert subject.base_revision == before[0]
-    diff = _git(here.repository, "diff", subject.base_revision, subject.head_revision)
+    run_id = submitted.run_id
+    diff = _run_git(here, run_id, "diff", subject.base_revision, subject.head_revision)
     assert "+The monitoring role checks the disks." in diff
     assert [one.node for one in result.agent_runs] == ["classify", "implement", "reassess"]
     assert {one.model.registry_id for one in result.agent_runs} == {
@@ -416,9 +435,36 @@ def test_a_run_is_carried_out_to_a_patch_the_gate_accepts(here: Machine) -> None
         "claude-sonnet",
     }
     assert result.risk is not None and result.risk.subject.kind == "diff"
-    # The person's checkout, branch and uncommitted file are as they were.
-    assert _seen(here.repository) == before
-    assert (here.repository / "docs" / "README.md").read_text().endswith("teh disks.\n")
+    # The project defines checks but requires none: none runs, and the gate accepts without.
+    assert result.evidence == () and result.answer is None
+    # The patch is in the working tree, uncommitted, as the session would have left it: the
+    # checkout's commit, branch and index as they were, the person's own file untouched, and
+    # no branch or object of the run's in the person's repository.
+    assert result.delivery is not None and result.delivery.state == "applied"
+    assert result.delivery.subject == subject
+    assert (result.delivery.directory, result.delivery.paths) == (
+        str(here.repository),
+        ("docs/README.md",),
+    )
+    readme = here.repository / "docs" / "README.md"
+    assert readme.read_text() == "The monitoring role checks the disks.\n"
+    assert _seen(here.repository)[:2] == before[:2]
+    assert _git(here.repository, "status", "--porcelain").splitlines() == [
+        "M docs/README.md",
+        "?? docs/notes.txt",
+    ]
+    assert _git(here.repository, "diff", "--cached", "--name-only") == ""
+    assert (here.repository / "docs" / "notes.txt").read_text() == "the person's own, uncommitted\n"
+    _no_branch(here)
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(here.repository, "cat-file", "-e", subject.head_revision)
+    # The patch file is the diff, which git applies to the base in the person's checkout.
+    assert result.patch.file == str(here.state / "runs" / run_id / f"{run_id}.patch")
+    patch = Path(result.patch.file).read_bytes()
+    assert stat.S_IMODE(Path(result.patch.file).stat().st_mode) == 0o600
+    assert "sha256:" + hashlib.sha256(patch).hexdigest() == subject.diff_digest
+    _git(here.repository, "stash", "-q")
+    _git(here.repository, "apply", "--check", "--3way", result.patch.file)
     # What the run kept: the diff by its digest, bound to the run and both revisions.
     [kept] = here.ledger.artifacts(submitted.run_id)
     assert (kept.digest, kept.base_revision, kept.head_revision) == (
@@ -711,12 +757,17 @@ def test_writers_of_files_apart_work_side_by_side_and_both_works_are_on_the_run_
     assert {one.workspace.base_revision for one in writers} == {before[0]}
     assert result.patch is not None
     head = result.patch.subject.head_revision
-    assert _git(here.repository, "diff", "--name-only", before[0], head).split() == [
+    run_id = submitted.run_id
+    assert _run_git(here, run_id, "diff", "--name-only", before[0], head).split() == [
         "docs/a.md",
         "docs/b.md",
     ]
-    assert _git(here.repository, "rev-list", "--count", f"{before[0]}..{head}") == "2"
-    assert _seen(here.repository) == before
+    assert _run_git(here, run_id, "rev-list", "--count", f"{before[0]}..{head}") == "2"
+    # Both works are in the working tree, uncommitted.
+    assert result.delivery is not None and result.delivery.paths == ("docs/a.md", "docs/b.md")
+    assert _seen(here.repository)[:2] == before[:2]
+    assert (here.repository / "docs" / "a.md").read_text() == "a fixed\n"
+    assert (here.repository / "docs" / "b.md").read_text() == "b fixed\n"
 
 
 def test_the_same_request_again_is_the_same_run_and_is_not_carried_out_twice(
@@ -765,13 +816,14 @@ def test_a_run_that_changes_nothing_says_so(tmp_path: Path) -> None:
     assert [blocker.code for blocker in result.blockers] == ["no_change"]
 
 
-def test_a_commit_the_person_makes_after_the_submission_is_neither_in_the_patch_nor_touched(
+def test_a_commit_the_person_makes_after_the_submission_is_not_in_the_patch_and_stays(
     here: Machine,
 ) -> None:
     submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
     pinned = _git(here.repository, "rev-parse", "HEAD")
     (here.repository / "later.txt").write_text("the person's next commit\n")
-    _git(here.repository, "add", "later.txt")
+    (here.repository / "docs" / "a.md").write_text("Alpha, the person's.\n")
+    _git(here.repository, "add", "later.txt", "docs/a.md")
     _git(here.repository, "commit", "-q", "-m", "later")
     after = _seen(here.repository)
     here.run(submitted.run_id)
@@ -779,8 +831,47 @@ def test_a_commit_the_person_makes_after_the_submission_is_neither_in_the_patch_
     assert result.status == "completed", (result.blockers, result.error)
     assert result.patch is not None and result.patch.subject.base_revision == pinned
     head = result.patch.subject.head_revision
-    assert _git(here.repository, "diff", "--name-only", pinned, head) == "docs/README.md"
-    assert _seen(here.repository) == after
+    assert _run_git(here, submitted.run_id, "diff", "--name-only", pinned, head) == (
+        "docs/README.md"
+    )
+    # The commit stays where it is, and what it changed with it: the files are compared, not
+    # the commits, and the patch is left on top, uncommitted.
+    assert _seen(here.repository)[:2] == after[:2]
+    assert result.delivery is not None and result.delivery.paths == ("docs/README.md",)
+    assert (here.repository / "docs" / "README.md").read_text() == (
+        "The monitoring role checks the disks.\n"
+    )
+    assert (here.repository / "docs" / "a.md").read_text() == "Alpha, the person's.\n"
+    assert _git(here.repository, "status", "--porcelain") == "M docs/README.md"
+
+
+def test_a_change_of_the_person_s_that_clashes_leaves_the_tree_as_it_was_and_returns_the_patch(
+    here: Machine,
+) -> None:
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    readme = here.repository / "docs" / "README.md"
+    readme.write_text("The monitoring role checks the discs.\n")
+    (here.repository / "docs" / "a.md").write_text("Alpha, the person's own.\n")
+    before = _seen(here.repository)
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked"
+    assert result.gate is not None and result.gate.decision == "accepted"
+    assert result.delivery is not None and result.delivery.state == "conflicted"
+    assert result.delivery.conflicts == ("docs/README.md",) and result.delivery.paths == ()
+    [blocker] = result.blockers
+    assert blocker.code == "delivery_conflict"
+    assert result.patch is not None and result.patch.file is not None
+    assert f"to apply it in {here.repository}, git add" in blocker.message
+    assert blocker.message.endswith(f"then: git apply --3way {result.patch.file}")
+    # Nothing was written: the person's changes are as they were.
+    assert _seen(here.repository) == before
+    assert readme.read_text() == "The monitoring role checks the discs.\n"
+    # The patch file applies three ways, as the blocker says, and leaves the conflict there.
+    _git(here.repository, "add", "docs/README.md")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(here.repository, "apply", "--3way", result.patch.file)
+    assert "<<<<<<<" in readme.read_text()
 
 
 def test_a_run_whose_pinned_commit_is_gone_dispatches_nothing(here: Machine) -> None:
@@ -945,10 +1036,11 @@ def test_a_patch_is_not_accepted_under_terms_withdrawn_after_the_last_question(
     result = here.served.result(submitted.run_id)
     assert result.status == "blocked" and result.gate is None
     assert [blocker.code for blocker in result.blockers] == ["policy_denied"]
-    # The work done is handed over all the same.
-    assert result.patch is not None
-    branch = f"refs/heads/autoroute/{submitted.run_id}"
-    assert _git(here.repository, "rev-parse", branch) == result.patch.subject.head_revision
+    # The work done is handed over all the same, as a patch file and never into the tree.
+    assert result.patch is not None and result.patch.file is not None
+    assert result.delivery is None
+    assert (here.repository / "docs" / "README.md").read_text().endswith("teh disks.\n")
+    _no_branch(here)
 
 
 def test_a_submission_is_pinned_to_the_operator_s_documents_as_they_are_now(
@@ -1075,13 +1167,15 @@ def test_work_on_the_run_branch_is_handed_over_when_a_later_step_fails(tmp_path:
     assert {one.node: one.state for one in result.agent_runs}["first"] == "succeeded"
     assert result.patch is not None and result.gate is None
     head = result.patch.subject.head_revision
-    branch = f"refs/heads/autoroute/{submitted.run_id}"
-    assert _git(here.repository, "rev-parse", branch) == head
-    assert _git(
-        here.repository, "diff", "--name-only", result.patch.subject.base_revision, head
+    assert _run_git(
+        here, submitted.run_id, "diff", "--name-only", result.patch.subject.base_revision, head
     ) == ("docs/a.md")
     [kept] = here.ledger.artifacts(submitted.run_id)
     assert kept.digest == result.patch.subject.diff_digest
+    # Work of a run blocked half way is a patch file; it never reaches the working tree.
+    assert result.delivery is None and result.patch.file is not None
+    assert (here.repository / "docs" / "a.md").read_text() == "Alpha has a typo: teh.\n"
+    _no_branch(here)
 
 
 def test_work_that_undoes_itself_changed_nothing(tmp_path: Path) -> None:
@@ -1136,6 +1230,626 @@ def test_what_an_investigator_found_is_given_to_the_step_that_depends_on_it(
         if seen["input"] and "WRITE:" in seen["input"]
     ]
     assert "The magic word is PLUGH." in write and "hunter2hunter2" not in write
+    # What the investigator found went to the writer; the run's answer is its patch.
+    assert result.answer is None
+
+
+def _reader(name: str, instructions: str) -> dict[str, Any]:
+    return {
+        "id": name,
+        "role": "investigator",
+        "title": f"Look at {name}",
+        "instructions": instructions,
+        "write_scope": [],
+        "capabilities": ["read-repo"],
+    }
+
+
+def test_a_run_that_only_reads_answers_with_what_its_last_steps_found(tmp_path: Path) -> None:
+    here = machine(
+        tmp_path,
+        writes={},
+        plan=_plan(_reader("alpha", "ALPHA: what does docs/a.md say?"), _reader("beta", "BETA:")),
+        says_if=[
+            {"seen": "ALPHA:", "says": "docs/a.md says Alpha. password=hunter2hunter2"},
+            {"seen": "BETA:", "says": "docs/b.md says Beta."},
+        ],
+    )
+    before = _seen(here.repository)
+    submitted = here.served.submit(here.request("What do the documents in docs say?"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    # The answer is the session's answer: no patch, no gate, nothing written.
+    assert result.patch is None and result.gate is None and result.delivery is None
+    assert result.answer is not None and result.answer.nodes == ("alpha", "beta")
+    text = result.answer.text
+    assert text.startswith("## Look at alpha\n\ndocs/a.md says Alpha.")
+    assert "## Look at beta\n\ndocs/b.md says Beta." in text
+    assert "hunter2hunter2" not in text
+    assert _seen(here.repository) == before
+
+
+def test_a_run_that_writes_and_reads_returns_its_patch_and_its_reader_s_answer(
+    tmp_path: Path,
+) -> None:
+    """A writer and a reader that are both last steps: the patch lands, the reader answers."""
+    here = machine(
+        tmp_path,
+        writes={},
+        plan=_plan(
+            _writer("write", "WRITE: replace 'teh' in docs/a.md."),
+            _reader("look", "LOOK: what does docs/b.md say?"),
+        ),
+        says_if=[{"seen": "LOOK:", "says": "docs/b.md says Beta."}],
+        writes_if=[{"seen": "WRITE:", "writes": {"docs/a.md": "Alpha has a typo: the.\n"}}],
+    )
+    submitted = here.served.submit(here.request("Fix docs/a.md and tell me what docs/b.md says."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.delivery is not None and result.delivery.state == "applied"
+    assert (here.repository / "docs" / "a.md").read_text() == "Alpha has a typo: the.\n"
+    # The writer's own account is not part of the answer: only the reader's report is.
+    assert result.answer is not None and result.answer.nodes == ("look",)
+    assert result.answer.text == "docs/b.md says Beta."
+
+
+def test_a_reader_that_reports_nothing_is_no_answer(tmp_path: Path) -> None:
+    here = machine(
+        tmp_path,
+        writes={},
+        plan=_plan(_reader("alpha", "ALPHA: what does docs/a.md say?")),
+        says_if=[{"seen": "ALPHA:", "says": "  \n "}],
+    )
+    submitted = here.served.submit(here.request("What does docs/a.md say?"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.answer is None and result.patch is None
+    assert result.status == "blocked", (result.blockers, result.error)
+    assert [blocker.code for blocker in result.blockers] == ["no_change"]
+
+
+def test_the_titles_an_answer_is_put_under_are_made_safe_too(tmp_path: Path) -> None:
+    titled = _reader("alpha", "ALPHA: what does docs/a.md say?")
+    titled["title"] = "Look at alpha with password=hunter2hunter2"
+    here = machine(
+        tmp_path,
+        writes={},
+        plan=_plan(titled, _reader("beta", "BETA:")),
+        says_if=[
+            {"seen": "ALPHA:", "says": "docs/a.md says Alpha."},
+            {"seen": "BETA:", "says": "docs/b.md says Beta."},
+        ],
+    )
+    submitted = here.served.submit(here.request("What do the documents in docs say?"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.answer is not None and result.answer.text.startswith("## Look at alpha with")
+    assert "hunter2hunter2" not in result.answer.text
+
+
+def test_a_run_cancelled_once_its_patch_is_accepted_leaves_the_working_tree_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here: Machine | None = None
+    runs: list[str] = []
+    answers: list[Any] = []
+
+    def cancel() -> None:
+        assert here is not None
+        answers.append(here.served.cancel(runs[0]))
+
+    _after_the_gate(monkeypatch, cancel)
+    here = machine(tmp_path)
+    before = _seen(here.repository)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    runs.append(submitted.run_id)
+    here.run(submitted.run_id)
+    [answer] = answers
+    assert answer.effective
+    result = here.served.result(submitted.run_id)
+    assert result.status == "cancelled" and result.delivery is None
+    assert _seen(here.repository) == before
+    assert ("write-working-tree", None) not in here.ledger.run(submitted.run_id).actions
+
+
+def test_a_cancellation_after_the_delivery_began_does_not_take_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import executor
+
+    deliver = executor.deliver
+    here: Machine | None = None
+    runs: list[str] = []
+    answers: list[Any] = []
+
+    def cancelled_first(**named: Any) -> Any:
+        assert here is not None
+        answers.append(here.served.cancel(runs[0]))
+        return deliver(**named)
+
+    monkeypatch.setattr(executor, "deliver", cancelled_first)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    runs.append(submitted.run_id)
+    # The run as the supervisor runs it: a cancellation that takes effect stops it.
+    stop = threading.Event()
+    monkeypatch.setattr(here.served, "_cancelled", lambda _: stop.set())
+    here.run(submitted.run_id, stop)
+    [answer] = answers
+    assert not answer.effective and answer.state == "running"
+    assert not stop.is_set()
+    result = here.served.result(submitted.run_id)
+    # What the caller was told holds: the run went on, and its outcome is the delivery's.
+    assert result.status == "completed" and result.delivery is not None
+    assert result.delivery.state == "applied"
+    fixed = "The monitoring role checks the disks.\n"
+    assert (here.repository / "docs" / "README.md").read_text() == fixed
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "confirmed"
+
+
+def test_a_patch_file_is_written_when_the_diff_cannot_be_kept_as_an_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    def full(*_: Any) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(SqliteLedger, "keep_artifact", full)
+    here = machine(tmp_path)
+    before = _seen(here.repository)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is None
+    file = here.state / "runs" / submitted.run_id / f"{submitted.run_id}.patch"
+    assert file.is_file()
+    [blocker] = [one for one in result.blockers if "is not kept" in one.message]
+    assert "database or disk is full" in blocker.message
+    assert f"the patch is {file}" in blocker.message
+    assert _seen(here.repository) == before
+
+
+def test_a_file_the_person_removed_is_left_out_of_the_advice_that_applies_the_rest(
+    tmp_path: Path,
+) -> None:
+    here = _two_files(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typos in docs/a.md and docs/b.md."))
+    _git(here.repository, "rm", "-q", "docs/b.md")
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.delivery is not None and result.delivery.state == "conflicted"
+    assert result.delivery.conflicts == ("docs/b.md",)
+    assert result.patch is not None and result.patch.file is not None
+    [blocker] = result.blockers
+    assert f"git apply --3way --exclude=docs/b.md {result.patch.file}" in blocker.message
+    # The advice, followed: the rest of the patch is applied and the removal stays.
+    _git(here.repository, "add", "docs/a.md")
+    _git(here.repository, "apply", "--3way", "--exclude=docs/b.md", result.patch.file)
+    assert (here.repository / "docs" / "a.md").read_text() == "a fixed\n"
+    assert not (here.repository / "docs" / "b.md").exists()
+
+
+def test_a_restart_ends_a_run_with_the_answer_its_readers_gave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    undo = _stopped_after_the_patch(monkeypatch)
+    here = machine(
+        tmp_path,
+        writes={},
+        plan=_plan(
+            _writer("write", "WRITE: replace 'teh' in docs/a.md."),
+            _reader("look", "LOOK: what does docs/b.md say?"),
+        ),
+        says_if=[{"seen": "LOOK:", "says": "docs/b.md says Beta."}],
+        writes_if=[{"seen": "WRITE:", "writes": {"docs/a.md": "Alpha has a typo: the.\n"}}],
+    )
+    submitted = here.served.submit(here.request("Fix docs/a.md and tell me what docs/b.md says."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    undo()
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked"
+    assert result.answer is not None and result.answer.text == "docs/b.md says Beta."
+
+
+def test_a_restart_after_the_write_s_outcome_is_recorded_ends_with_it_and_looks_no_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import delivery
+
+    def full(*_: Any) -> Any:
+        raise OSError(28, "No space left on device")
+
+    resolve = SqliteLedger.resolve_action
+
+    def stopped(self: Any, run_id: str, key: Any, outcome: Any, revision: Any = None) -> Any:
+        resolve(self, run_id, key, outcome, revision)
+        if key == "write-working-tree":
+            raise _Stopped
+
+    monkeypatch.setattr(delivery, "_stage", full)
+    monkeypatch.setattr(SqliteLedger, "resolve_action", stopped)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.undo()
+    # The person makes the same fix themselves before the next start.
+    fixed = "The monitoring role checks the disks.\n"
+    (here.repository / "docs" / "README.md").write_text(fixed)
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is not None
+    assert result.delivery is not None and result.delivery.state == "failed"
+    assert "No space left" in result.delivery.explanation
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "absent"
+    assert "after the accepted patch's delivery" in result.blockers[0].message
+
+
+def test_a_restart_after_a_write_whose_account_could_not_be_kept_names_its_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.contracts.lifecycle import LedgerError
+
+    note = SqliteLedger.note
+    resolve = SqliteLedger.resolve_action
+
+    def unkept(self: Any, run_id: str, key: str, body: str) -> Any:
+        if key == "handover/delivered":
+            raise LedgerError(ErrorCode.INTERNAL, "the disk is full")
+        return note(self, run_id, key, body)
+
+    def stopped(self: Any, run_id: str, key: Any, outcome: Any, revision: Any = None) -> Any:
+        resolve(self, run_id, key, outcome, revision)
+        if key == "write-working-tree":
+            raise _Stopped
+
+    monkeypatch.setattr(SqliteLedger, "note", unkept)
+    monkeypatch.setattr(SqliteLedger, "resolve_action", stopped)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.undo()
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "confirmed"
+    assert result.status == "blocked" and result.patch is not None
+    assert result.delivery is not None and result.delivery.state == "failed"
+    assert result.delivery.paths == ("docs/README.md",)
+    assert "recorded as confirmed" in result.delivery.explanation
+    assert (here.repository / "docs" / "README.md").read_text().endswith("the disks.\n")
+
+
+def test_a_failure_after_the_write_ends_the_run_with_its_patch_and_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: Any, **__: Any) -> None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(Executor, "_end", broken)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is not None
+    assert result.patch.file is not None and Path(result.patch.file).is_file()
+    assert result.gate is not None and result.gate.decision == "accepted"
+    assert result.delivery is not None and result.delivery.state == "applied"
+    assert [(one.key, one.state) for one in result.external_actions] == [
+        ("write-working-tree", "confirmed")
+    ]
+    assert result.blockers[0].code == "router_error"
+    assert result.blockers[0].message.startswith("the router failed: OSError")
+    assert (here.repository / "docs" / "README.md").read_text().endswith("the disks.\n")
+
+
+@pytest.mark.parametrize("error", ["store", "sqlite"])
+def test_an_account_of_the_delivery_that_cannot_be_kept_loses_nothing_of_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    import sqlite3
+
+    from agent_router.budget.store import UsageStoreError
+
+    note = SqliteLedger.note
+
+    def unkept(self: Any, run_id: str, key: str, body: str) -> Any:
+        if key == "handover/delivered":
+            raise UsageStoreError("disk I/O error") if error == "store" else sqlite3.Error("full")
+        return note(self, run_id, key, body)
+
+    monkeypatch.setattr(SqliteLedger, "note", unkept)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed" and result.patch is not None
+    assert result.delivery is not None and result.delivery.state == "applied"
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "confirmed"
+
+
+def test_a_second_restart_says_what_the_first_saw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import delivery
+
+    place = delivery._place
+    placed: list[str] = []
+
+    def stopped(root: int, step: Any, stage: str, done: Any) -> None:
+        if placed:
+            raise _Stopped
+        placed.append(stage)
+        place(root, step, stage, done)
+
+    monkeypatch.setattr(delivery, "_place", stopped)
+    here = _two_files(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typos in docs/a.md and docs/b.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.undo()
+    resolve = SqliteLedger.resolve_action
+
+    def resolved(self: Any, run_id: str, key: Any, outcome: Any, revision: Any = None) -> Any:
+        resolve(self, run_id, key, outcome, revision)
+        raise _Stopped
+
+    monkeypatch.setattr(SqliteLedger, "resolve_action", resolved)
+    with pytest.raises(_Stopped):
+        _restart(here)
+    monkeypatch.undo()
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert result.delivery is not None and result.delivery.state == "failed"
+    assert result.delivery.paths == ("docs/a.md",) and len(result.delivery.left) == 1
+    assert "while the accepted patch was written" in result.blockers[0].message
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "confirmed"
+    assert (here.repository / "docs" / "b.md").read_text() == "Beta has a typo: teh.\n"
+
+
+def test_a_file_found_at_a_name_the_router_chose_is_neither_its_own_nor_a_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import delivery
+
+    def stopped(*_: Any) -> Any:
+        raise _Stopped
+
+    monkeypatch.setattr(delivery, "_stage", stopped)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.undo()
+    journal = json.loads(here.ledger.read_note(submitted.run_id, "handover/delivery") or "{}")
+    [stage] = [one["stage"] for one in journal["paths"].values()]
+    (here.repository / stage).write_text("the person's own backup\n")
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert result.delivery is not None and result.delivery.state == "failed"
+    assert result.delivery.left == () and result.delivery.unverified == (stage,)
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "uncertain"
+    assert result.patch is not None
+    assert (here.repository / stage).read_text() == "the person's own backup\n"
+
+
+#: Ways to make a file the router cannot read: one root cannot read either, and one only
+#: a user cannot (root reads any file whatever its bits).
+_UNREADABLE = [
+    "link",
+    pytest.param(
+        "permissions",
+        marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file"),
+    ),
+]
+
+
+@pytest.mark.parametrize("unreadable", ["directory", *_UNREADABLE[1:]])
+def test_a_restart_that_cannot_read_one_path_does_not_take_the_write_for_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: str
+) -> None:
+    from agent_router.ledger import delivery
+
+    def stopped(*_: Any) -> None:
+        raise _Stopped
+
+    monkeypatch.setattr(delivery, "_place", stopped)
+    here = _two_files(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typos in docs/a.md and docs/b.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.undo()
+    path = here.repository / "docs" / "a.md"
+    if unreadable == "directory":
+        # A directory where the file is: what it holds cannot be read as the file, by root
+        # either.
+        path.unlink()
+        path.mkdir()
+    else:
+        path.chmod(0)
+    try:
+        _restart(here)
+    finally:
+        if unreadable == "permissions":
+            path.chmod(0o644)
+    result = here.served.result(submitted.run_id)
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "uncertain"
+    assert result.delivery is not None and result.delivery.paths == ("docs/a.md",)
+    assert "uncertain_external_action" in [blocker.code for blocker in result.blockers]
+    assert result.patch is not None and result.patch.file is not None
+    assert (here.repository / "docs" / "b.md").read_text() == "Beta has a typo: teh.\n"
+
+
+def test_a_path_the_person_already_changed_as_the_patch_does_is_no_evidence_of_a_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import delivery
+
+    def stopped(*_: Any) -> None:
+        raise _Stopped
+
+    monkeypatch.setattr(delivery, "_place", stopped)
+    here = _two_files(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typos in docs/a.md and docs/b.md."))
+    # The person makes one of the fixes themselves: that path needs no write.
+    (here.repository / "docs" / "a.md").write_text("a fixed\n")
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.undo()
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "absent"
+    assert result.delivery is not None and result.delivery.state == "failed"
+    assert result.delivery.paths == () and result.delivery.left == ()
+    assert "nothing of it is there" in result.delivery.explanation
+
+
+def test_a_new_file_a_checkout_converts_is_not_left_out_of_the_advice(tmp_path: Path) -> None:
+    adding = {**_writer("write", "WRITE: add docs/new.txt."), "write_scope": ["docs/new.txt"]}
+    here = machine(
+        tmp_path,
+        writes={},
+        plan=_plan(adding),
+        writes_if=[{"seen": "WRITE:", "writes": {"docs/new.txt": "hello\n"}}],
+    )
+    (here.repository / ".gitattributes").write_text("*.txt working-tree-encoding=UTF-16LE\n")
+    _git(here.repository, "add", ".gitattributes")
+    _git(here.repository, "commit", "-q", "-m", "attributes")
+    submitted = here.served.submit(here.request("Add docs/new.txt."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.delivery is not None, (result.status, result.blockers, result.error)
+    assert result.delivery.state == "conflicted"
+    assert result.delivery.conflicts == ("docs/new.txt",)
+    assert result.patch is not None and result.patch.file is not None
+    [blocker] = result.blockers
+    assert "--exclude" not in blocker.message
+    assert blocker.message.endswith(f"then: git apply --3way {result.patch.file}")
+
+
+@pytest.mark.parametrize("unreadable", _UNREADABLE)
+def test_checkout_attributes_git_cannot_read_leave_the_tree_unwritten(
+    tmp_path: Path, unreadable: str
+) -> None:
+    adding = {**_writer("write", "WRITE: add docs/new.txt."), "write_scope": ["docs/new.txt"]}
+    here = machine(
+        tmp_path,
+        writes={},
+        plan=_plan(adding),
+        writes_if=[{"seen": "WRITE:", "writes": {"docs/new.txt": "hello\n"}}],
+    )
+    submitted = here.served.submit(here.request("Add docs/new.txt."))
+    # The person's own attributes, not committed, that git cannot read.
+    attributes = here.repository / ".gitattributes"
+    if unreadable == "link":
+        # Git does not follow a link in the working tree's place of an attributes file.
+        (here.repository / "rules").write_text("*.txt working-tree-encoding=UTF-16LE\n")
+        attributes.symlink_to("rules")
+    else:
+        attributes.write_text("*.txt working-tree-encoding=UTF-16LE\n")
+        attributes.chmod(0)
+    try:
+        here.run(submitted.run_id)
+    finally:
+        if unreadable == "permissions":
+            attributes.chmod(0o644)
+    result = here.served.result(submitted.run_id)
+    assert result.delivery is not None and result.delivery.state == "failed"
+    assert "could not read everything" in result.delivery.explanation
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "absent"
+    assert result.patch is not None and result.patch.file is not None
+    assert not (here.repository / "docs" / "new.txt").exists()
+
+
+def test_the_advice_leaves_out_exactly_the_files_removed_whatever_their_names(
+    tmp_path: Path,
+) -> None:
+    from agent_router.ledger.executor import _not_delivered
+
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    _git(repository, "init", "-q")
+    for name in ("doc*.md", "doc1.md", "doc[1].md", "doc a.md"):
+        (repository / name).write_text("one\n")
+    _git(repository, "add", "-A")
+    _git(repository, "commit", "-q", "-m", "first")
+    for name in ("doc*.md", "doc1.md", "doc[1].md", "doc a.md"):
+        (repository / name).write_text("two\n")
+    patch = tmp_path / "the run's.patch"
+    patch.write_bytes(
+        subprocess.run(
+            ["git", "-C", str(repository), "diff", "--full-index"], capture_output=True, check=True
+        ).stdout
+    )
+    _git(repository, "checkout", "-q", "--", ".")
+    removed = ("doc*.md", "doc[1].md")
+    for name in removed:
+        _git(repository, "--literal-pathspecs", "rm", "-q", "--", name)
+    told = Delivery(
+        subject=RevisionSubject(
+            base_revision="1" * 40, head_revision="2" * 40, diff_digest="sha256:" + "3" * 64
+        ),
+        directory=str(repository),
+        state="conflicted",
+        conflicts=removed,
+        explanation="nothing was written",
+    )
+    message = _not_delivered(told, str(patch), removed)
+    command = message.split("then: ", 1)[1].split(" (a file", 1)[0]
+    subprocess.run(["sh", "-c", command], cwd=repository, check=True, capture_output=True)
+    assert (repository / "doc1.md").read_text() == "two\n"
+    assert (repository / "doc a.md").read_text() == "two\n"
+    assert not (repository / "doc*.md").exists() and not (repository / "doc[1].md").exists()
+
+
+def test_advice_that_does_not_fit_names_the_fields_and_cuts_no_command() -> None:
+    from agent_router.ledger.executor import _not_delivered
+
+    told = Delivery(
+        subject=RevisionSubject(
+            base_revision="1" * 40, head_revision="2" * 40, diff_digest="sha256:" + "3" * 64
+        ),
+        directory="/srv/work",
+        state="conflicted",
+        conflicts=("docs/gone.md",),
+        explanation="nothing was written: " + "x" * 300,
+    )
+    file = "/var/lib/agent-router/" + "deep/" * 110 + "run.patch"
+    message = _not_delivered(told, file, ("docs/gone.md",))
+    assert len(message) <= 500 and file not in message and "/var/lib" not in message
+    assert "patch.file" in message and "delivery.directory" in message
+    assert message.endswith("escaped with \\")
+
+
+def test_a_patch_the_gate_does_not_accept_is_never_written_into_the_working_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    begin = SqliteLedger.begin_action
+    begun: list[str] = []
+
+    def asked(self: Any, run_id: str, key: Any, revision: Any = None) -> Any:
+        begun.append(key)
+        return begin(self, run_id, key, revision)
+
+    monkeypatch.setattr(SqliteLedger, "begin_action", asked)
+    here = machine(tmp_path, required_checks=["terraform-plan"])
+    before = _seen(here.repository)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is not None
+    assert result.gate is not None and result.gate.decision != "accepted"
+    assert "missing_evidence" in [blocker.code for blocker in result.blockers]
+    assert result.delivery is None and result.patch.file is not None
+    assert _seen(here.repository) == before
+    _no_branch(here)
+    # Not even begun: the executor asks for the write only with the gate's acceptance.
+    assert begun == []
 
 
 def test_a_reviewer_is_shown_the_change_made_safe_and_whole_or_not_at_all(
@@ -1327,6 +2041,10 @@ def test_a_run_whose_end_cannot_be_written_is_recovered_not_left_running(
     assert result.status == "failed" and result.error is not None
     assert result.error.code == "interrupted"
     assert all(one.state not in ("queued", "running") for one in result.agent_runs)
+    # The tree was written before the end failed: the ledger's own result says so.
+    assert [(one.key, one.state) for one in result.external_actions] == [
+        ("write-working-tree", "confirmed")
+    ]
 
 
 def test_a_plan_is_not_offered_under_terms_changed_while_it_was_made(tmp_path: Path) -> None:
@@ -1786,61 +2504,79 @@ def test_a_run_with_no_dispatch_left_is_blocked_by_its_budget(tmp_path: Path) ->
     assert [blocker.code for blocker in result.blockers] == ["budget_exhausted"]
 
 
-def test_a_patch_whose_branch_cannot_be_made_is_handed_over_all_the_same(
+def test_a_patch_whose_file_cannot_be_written_is_handed_over_all_the_same(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_router.ledger import workspaces
+    from agent_router.ledger import executor
 
     def refused(*_: Any) -> str:
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(workspaces.Workspaces, "publish", refused)
+    monkeypatch.setattr(executor, "_patch_file", refused)
     here = machine(tmp_path)
     submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
     here.run(submitted.run_id)
     result = here.served.result(submitted.run_id)
     assert result.status == "blocked" and result.patch is not None
+    assert result.patch.file is None and result.delivery is None
     assert [blocker.code for blocker in result.blockers] == ["router_error"]
-    assert "not in the repository" in result.blockers[0].message
+    assert "patch file is not written" in result.blockers[0].message
     [kept] = here.ledger.artifacts(submitted.run_id)
     assert kept.digest == result.patch.subject.diff_digest
+    assert (here.repository / "docs" / "README.md").read_text().endswith("teh disks.\n")
 
 
-def test_commits_go_to_no_repository_that_is_no_longer_bound_when_they_would(
+def _after_the_gate(monkeypatch: pytest.MonkeyPatch, then: Callable[[], None]) -> None:
+    """Do something right after the gate's acceptance is recorded, before the delivery."""
+    record = SqliteLedger.record_gate
+
+    def recorded(self: Any, run_id: str, decision: Any) -> None:
+        record(self, run_id, decision)
+        then()
+
+    monkeypatch.setattr(SqliteLedger, "record_gate", recorded)
+
+
+def _not_delivered(result: Any, here: Machine, said: str) -> None:
+    assert result.status == "blocked" and result.patch is not None
+    assert result.gate is not None and result.gate.decision == "accepted"
+    assert result.delivery is not None and result.delivery.state == "failed"
+    assert said in result.delivery.explanation, result.delivery.explanation
+    assert [blocker.code for blocker in result.blockers] == ["delivery_failed"]
+
+
+def test_a_working_tree_no_longer_bound_when_it_would_be_written_is_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The destination is bound again right before the commits are given to it."""
-    from agent_router.ledger import workspaces
-
-    contains_base = workspaces.Workspaces.contains_base
+    """The destination is bound again right before the patch is written into it."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
+    here: Machine | None = None
 
-    def unbound_now(self: Any) -> bool:
+    def unbind() -> None:
+        assert here is not None
         bindings = yaml.safe_load((here.directory / BINDINGS_FILE).read_text())
         bindings["projects"][0]["workspaces"][0]["path"] = str(elsewhere)
         _yaml(here.directory / BINDINGS_FILE, bindings)
-        return contains_base(self)
 
+    _after_the_gate(monkeypatch, unbind)
     here = machine(tmp_path)
-    monkeypatch.setattr(workspaces.Workspaces, "contains_base", unbound_now)
     submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
     here.run(submitted.run_id)
     result = here.served.result(submitted.run_id)
-    assert result.status == "blocked" and result.patch is not None
-    assert any("no longer bound" in one.message for one in result.blockers), result.blockers
-    branches = _git(here.repository, "branch", "--list", "autoroute/*")
-    assert branches.strip() == ""
+    _not_delivered(result, here, "no longer bound")
+    assert (here.repository / "docs" / "README.md").read_text().endswith("teh disks.\n")
 
 
-def _swapped(here: Machine, tmp_path: Path) -> Path:
-    """Put another repository under the name of the person's: where the original went."""
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir(exist_ok=True)
-    _git(elsewhere, "init", "-q", "-b", "master")
-    aside = tmp_path / "aside.git"
-    (here.repository / ".git").rename(aside)
-    (elsewhere / ".git").rename(here.repository / ".git")
+def _swapped_tree(here: Machine, tmp_path: Path) -> Path:
+    """Put another directory under the checkout's name, with the same files and the same .git:
+    the project still binds it, and it is not the directory the run was accepted for."""
+    aside = tmp_path / "aside"
+    here.repository.rename(aside)
+    here.repository.mkdir()
+    (aside / ".git").rename(here.repository / ".git")
+    for name in ("docs", ".agent-router"):
+        subprocess.run(["cp", "-a", str(aside / name), str(here.repository / name)], check=True)
     return aside
 
 
@@ -1853,95 +2589,81 @@ def _refs(git_dir: Path) -> str:
     ).stdout
 
 
-def _loose_objects(git_dir: Path) -> int:
-    return sum(1 for one in (git_dir / "objects").glob("??/*"))
-
-
-def test_commits_go_only_to_the_repository_the_run_was_accepted_for(
+def test_only_the_working_tree_the_run_was_accepted_for_is_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another directory under the same name once the patch is formed: refresh says no."""
-    from agent_router.ledger import workspaces
-    from agent_router.ledger.executor import HANDOVER_PATCH
-
-    note = SqliteLedger.note
-    here: Machine | None = None
-
-    def swapped_after(self: Any, run_id: str, name: str, body: str) -> None:
-        note(self, run_id, name, body)
-        if name == HANDOVER_PATCH:
-            assert here is not None
-            _swapped(here, tmp_path)
-
-    published: list[str] = []
-    publish = workspaces.Workspaces.publish
-
-    def recorded(self: Any, head: str, into: Any) -> str:
-        published.append(head)
-        return publish(self, head, into)
-
-    monkeypatch.setattr(SqliteLedger, "note", swapped_after)
-    monkeypatch.setattr(workspaces.Workspaces, "publish", recorded)
-    here = machine(tmp_path)
-    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
-    here.run(submitted.run_id)
-    result = here.served.result(submitted.run_id)
-    assert published == []
-    assert result.status == "blocked" and result.patch is not None
-    assert any("no longer bound" in one.message for one in result.blockers), result.blockers
-    assert _refs(here.repository / ".git") == ""
-
-
-def test_a_directory_put_under_the_name_right_before_the_hand_over_is_not_written_to(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agent_router.ledger import workspaces
-
-    publish = workspaces.Workspaces.publish
-    here: Machine | None = None
-
-    def swapped_first(self: Any, head: str, into: Any) -> str:
-        assert here is not None
-        _swapped(here, tmp_path)
-        return publish(self, head, into)
-
-    monkeypatch.setattr(workspaces.Workspaces, "publish", swapped_first)
-    here = machine(tmp_path)
-    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
-    here.run(submitted.run_id)
-    result = here.served.result(submitted.run_id)
-    assert result.status == "blocked" and result.patch is not None
-    assert any("not the one the run was accepted for" in one.message for one in result.blockers)
-    substitute = here.repository / ".git"
-    assert _refs(substitute) == "" and _loose_objects(substitute) == 0
-
-
-def test_objects_and_branch_go_to_the_directory_that_was_opened_whatever_its_name_becomes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The directory is swapped between the objects' import and the branch: both go to one."""
-    from agent_router.ledger import workspaces
-
-    git = workspaces.git
     here: Machine | None = None
     moved: list[Path] = []
 
-    def swapping(arguments: Any, **options: Any) -> bytes:
-        answer = git(arguments, **options)
-        if arguments[0] == "unpack-objects":
-            assert here is not None
-            moved.append(_swapped(here, tmp_path))
-        return answer
+    def swap() -> None:
+        assert here is not None
+        moved.append(_swapped_tree(here, tmp_path))
 
-    monkeypatch.setattr(workspaces, "git", swapping)
+    _after_the_gate(monkeypatch, swap)
     here = machine(tmp_path)
     submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
     here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    _not_delivered(result, here, "not the directory the run was accepted for")
     [aside] = moved
-    branch = f"refs/heads/autoroute/{submitted.run_id}"
-    assert branch in _refs(aside)
-    substitute = here.repository / ".git"
-    assert _refs(substitute) == "" and _loose_objects(substitute) == 0
+    for root in (here.repository, aside):
+        assert (root / "docs" / "README.md").read_text().endswith("teh disks.\n")
+
+
+def test_the_patch_is_written_through_the_directory_that_was_opened_whatever_its_name_becomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checkout is swapped once its root is opened: the patch goes to the one opened."""
+    from agent_router.ledger import delivery
+
+    write = delivery._write
+    here: Machine | None = None
+    moved: list[Path] = []
+
+    def swapping(root: int, *rest: Any) -> Any:
+        assert here is not None
+        moved.append(_swapped_tree(here, tmp_path))
+        return write(root, *rest)
+
+    monkeypatch.setattr(delivery, "_write", swapping)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.delivery is not None and result.delivery.state == "applied"
+    [aside] = moved
+    fixed = "The monitoring role checks the disks.\n"
+    assert (aside / "docs" / "README.md").read_text() == fixed
+    assert (here.repository / "docs" / "README.md").read_text().endswith("teh disks.\n")
+
+
+def test_a_run_accepted_without_its_working_tree_recorded_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger.store import WORKTREE_NOTE
+
+    submit = SqliteLedger.submit
+
+    def unkept(self: Any, *arguments: Any, notes: Any = None, **named: Any) -> Any:
+        notes = {name: body for name, body in (notes or {}).items() if name != WORKTREE_NOTE}
+        return submit(self, *arguments, notes=notes, **named)
+
+    monkeypatch.setattr(SqliteLedger, "submit", unkept)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    _not_delivered(result, here, "not recorded when the run was accepted")
+    assert (here.repository / "docs" / "README.md").read_text().endswith("teh disks.\n")
+
+
+def test_the_working_tree_is_recorded_when_the_run_is_accepted(here: Machine) -> None:
+    from agent_router.ledger.store import WORKTREE_NOTE
+
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    recorded = GitDirectory.from_json(here.ledger.read_note(submitted.run_id, WORKTREE_NOTE))
+    status = here.repository.stat()
+    assert recorded == GitDirectory(str(here.repository), status.st_dev, status.st_ino)
 
 
 def _restarted(here: Machine) -> Executor:
@@ -2002,7 +2724,7 @@ def test_a_queued_run_without_its_repository_kept_is_not_run(
     assert _refs(here.repository / ".git").splitlines() == ["refs/heads/master"]
 
 
-def test_work_whose_diff_is_too_large_to_keep_is_on_its_branch(
+def test_work_whose_diff_is_too_large_to_keep_is_in_the_run_s_repository_and_its_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agent_router.ledger import artifacts
@@ -2012,39 +2734,46 @@ def test_work_whose_diff_is_too_large_to_keep_is_on_its_branch(
     submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
     here.run(submitted.run_id)
     result = here.served.result(submitted.run_id)
-    assert result.status == "blocked" and result.patch is None
+    assert result.status == "blocked" and result.patch is None and result.delivery is None
     [blocker] = result.blockers
     assert blocker.code == "router_error" and "is not kept" in blocker.message
-    branch = f"refs/heads/autoroute/{submitted.run_id}"
-    head = _git(here.repository, "rev-parse", branch)
-    assert head in blocker.message
-    assert "+The monitoring role checks the disks." in _git(
-        here.repository, "diff", f"{head}^", head
-    )
+    head = _run_git(here, submitted.run_id, "rev-parse", f"refs/heads/autoroute/{submitted.run_id}")
+    assert f"its work is the commit {head} in the run's repository" in blocker.message
+    file = here.state / "runs" / submitted.run_id / f"{submitted.run_id}.patch"
+    assert f"the patch is {file}" in blocker.message
+    assert "+The monitoring role checks the disks." in file.read_text()
+    _no_branch(here)
 
 
 class _Stopped(BaseException):
     """The supervisor's process ends here."""
 
 
+def _stopped_after_the_patch(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """The supervisor ends right after the patch and its file are recorded. Returns the undo."""
+    from agent_router.ledger.executor import HANDOVER_PATCH
+
+    note = SqliteLedger.note
+
+    def stopped(self: Any, run_id: str, name: str, body: str) -> None:
+        note(self, run_id, name, body)
+        if name == HANDOVER_PATCH:
+            raise _Stopped
+
+    monkeypatch.setattr(SqliteLedger, "note", stopped)
+    return lambda: monkeypatch.setattr(SqliteLedger, "note", note)
+
+
 def test_a_run_stopped_after_its_hand_over_ends_with_it_on_the_next_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_router.ledger import workspaces
-
-    publish = workspaces.Workspaces.publish
-
-    def stopped(self: Any, head: str, into: Any) -> str:
-        publish(self, head, into)
-        raise _Stopped
-
-    monkeypatch.setattr(workspaces.Workspaces, "publish", stopped)
+    undo = _stopped_after_the_patch(monkeypatch)
     here = machine(tmp_path)
     submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
     with pytest.raises(_Stopped):
         here.run(submitted.run_id)
     assert here.served.status(submitted.run_id).state == "running"
-    monkeypatch.setattr(workspaces.Workspaces, "publish", publish)
+    undo()
     # The next supervisor: hand-overs first, then the ledger's recovery, then the budgets.
     again = here.executor_again()
     again.salvage()
@@ -2052,14 +2781,96 @@ def test_a_run_stopped_after_its_hand_over_ends_with_it_on_the_next_start(
     again.reconcile()
     result = here.served.result(submitted.run_id)
     assert result.status == "blocked" and result.patch is not None
-    assert result.gate is None
-    branch = f"refs/heads/autoroute/{submitted.run_id}"
-    assert _git(here.repository, "rev-parse", branch) == result.patch.subject.head_revision
+    assert result.gate is None and result.delivery is None
     assert "before the gate decided" in result.blockers[0].message
-    assert f"on autoroute/{submitted.run_id}" in result.blockers[0].message
+    assert result.patch.file is not None
+    assert f"the patch is {result.patch.file}" in result.blockers[0].message
+    head = result.patch.subject.head_revision
+    assert f"its work is the commit {head} in the run's repository" in result.blockers[0].message
     _ended(here, submitted.run_id)
-    # Nothing was dispatched again.
+    # Nothing was dispatched again, and nothing written into the tree.
     assert "reassess" not in _nodes(result)
+    assert (here.repository / "docs" / "README.md").read_text().endswith("teh disks.\n")
+
+
+def _two_files(tmp_path: Path) -> Machine:
+    return machine(
+        tmp_path,
+        writes={},
+        plan={
+            "contract_version": "1",
+            "nodes": [_fixing("a"), _fixing("b")],
+            "rationale": "Two files that nothing shares.",
+        },
+        writes_if=[
+            {"seen": f"match: docs/{name}.md.", "writes": {f"docs/{name}.md": f"{name} fixed\n"}}
+            for name in ("a", "b")
+        ],
+    )
+
+
+def test_a_restart_during_the_delivery_says_what_is_in_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import delivery
+
+    place = delivery._place
+    written: list[str] = []
+
+    def stopped(root: int, step: Any, stage: str, done: Any) -> None:
+        if written:
+            raise _Stopped
+        place(root, step, stage, done)
+        written.append(stage)
+
+    monkeypatch.setattr(delivery, "_place", stopped)
+    here = _two_files(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typos in docs/a.md and docs/b.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.setattr(delivery, "_place", place)
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is not None
+    assert result.gate is not None and result.gate.decision == "accepted"
+    assert result.delivery is not None and result.delivery.state == "failed"
+    # The file written, and the tree's former version of it, kept beside it under its stage name.
+    [former] = written
+    assert result.delivery.paths == ("docs/a.md",) and result.delivery.left == (former,)
+    assert "docs/a.md (written)" in result.delivery.explanation
+    assert (here.repository / former).read_text() == "Alpha has a typo: teh.\n"
+    # The outcome of the external action is what the tree shows.
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "confirmed"
+    assert [blocker.code for blocker in result.blockers] == ["router_error", "delivery_failed"]
+    assert "while the accepted patch was written" in result.blockers[0].message
+    # Nothing is written again: docs/b.md stays as it was.
+    assert (here.repository / "docs" / "a.md").read_text() == "a fixed\n"
+    assert (here.repository / "docs" / "b.md").read_text() == "Beta has a typo: teh.\n"
+
+
+def test_a_restart_after_the_whole_delivery_says_it_was_applied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.ledger import executor
+
+    deliver = executor.deliver
+
+    def stopped(**named: Any) -> Any:
+        deliver(**named)
+        raise _Stopped
+
+    monkeypatch.setattr(executor, "deliver", stopped)
+    here = _two_files(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typos in docs/a.md and docs/b.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.setattr(executor, "deliver", deliver)
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked"
+    assert result.delivery is not None and result.delivery.state == "applied"
+    assert result.delivery.paths == ("docs/a.md", "docs/b.md")
+    assert [blocker.code for blocker in result.blockers] == ["router_error"]
 
 
 def test_an_account_ends_with_the_registry_its_run_kept_whatever_changed_since(
@@ -2126,6 +2937,7 @@ def test_a_finding_is_cut_within_its_bound(tmp_path: Path) -> None:
 
     runner = object.__new__(executing._Runner)
     runner._found = {}
+    runner._said = set()
     runner._run = type("R", (), {"run_id": "run_" + "1" * 32})()
     runner._executor = type("E", (), {"_ledger": type("L", (), {"note": print})()})()
     attempt = type("A", (), {"run": type("AR", (), {"agent_run_id": "arun_1"})()})()
@@ -2311,15 +3123,7 @@ def test_a_restart_after_the_gate_reports_the_risk_it_decided_at(tmp_path: Path)
 def test_a_restart_after_a_partial_hand_over_keeps_what_blocked_the_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_router.ledger import workspaces
-
-    publish = workspaces.Workspaces.publish
-
-    def stopped(self: Any, head: str, into: Any) -> str:
-        publish(self, head, into)
-        raise _Stopped
-
-    monkeypatch.setattr(workspaces.Workspaces, "publish", stopped)
+    undo = _stopped_after_the_patch(monkeypatch)
     here = machine(
         tmp_path,
         writes={},
@@ -2335,7 +3139,7 @@ def test_a_restart_after_a_partial_hand_over_keeps_what_blocked_the_work(
     submitted = here.served.submit(here.request("Fix docs/a.md, then look at docs/b.md."))
     with pytest.raises(_Stopped):
         here.run(submitted.run_id)
-    monkeypatch.setattr(workspaces.Workspaces, "publish", publish)
+    undo()
     _restart(here)
     result = here.served.result(submitted.run_id)
     assert result.status == "blocked" and result.patch is not None
@@ -2344,27 +3148,36 @@ def test_a_restart_after_a_partial_hand_over_keeps_what_blocked_the_work(
     assert len(codes) >= 2 and codes[0] == "router_error", result.blockers
 
 
-def test_a_restart_that_cannot_look_for_the_branch_keeps_the_patch(
+def test_a_restart_that_cannot_find_the_working_tree_leaves_the_write_unknown_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_router.ledger import workspaces
+    from agent_router.ledger import delivery
 
-    publish = workspaces.Workspaces.publish
+    place = delivery._place
 
-    def stopped(self: Any, head: str, into: Any) -> str:
-        publish(self, head, into)
+    def stopped(*_: Any) -> None:
         raise _Stopped
 
-    monkeypatch.setattr(workspaces.Workspaces, "publish", stopped)
+    monkeypatch.setattr(delivery, "_place", stopped)
     here = machine(tmp_path)
     submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
     with pytest.raises(_Stopped):
         here.run(submitted.run_id)
+    monkeypatch.setattr(delivery, "_place", place)
     here.repository.rename(here.repository.with_name("moved"))
     _restart(here)
     result = here.served.result(submitted.run_id)
+    # What the write left is not known: the run is blocked by that, and the person keeps the
+    # patch and its file, and what the tree showed.
     assert result.status == "blocked" and result.patch is not None
-    assert "could not be verified" in result.blockers[0].message
+    assert result.patch.file is not None and Path(result.patch.file).is_file()
+    assert result.delivery is not None and result.delivery.state == "failed"
+    assert "docs/README.md (unknown)" in result.delivery.explanation
+    codes = [blocker.code for blocker in result.blockers]
+    assert codes == ["router_error", "delivery_failed", "uncertain_external_action"]
+    assert here.ledger.run(submitted.run_id).actions[("write-working-tree", None)] == "uncertain"
+    moved = here.repository.with_name("moved")
+    assert (moved / "docs" / "README.md").read_text().endswith("teh disks.\n")
 
 
 def _from(name: str) -> bool:
@@ -2396,7 +3209,7 @@ def test_a_run_branch_that_cannot_be_read_is_not_taken_for_no_change(
     assert "could not be read" in result.blockers[0].message
 
 
-def test_a_diff_that_cannot_be_read_leaves_the_commit_handed_over(
+def test_a_diff_that_cannot_be_read_leaves_the_commit_in_the_run_s_repository(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agent_router.ledger import workspaces
@@ -2415,28 +3228,10 @@ def test_a_diff_that_cannot_be_read_leaves_the_commit_handed_over(
     result = here.served.result(submitted.run_id)
     assert result.status == "blocked" and result.patch is None
     [blocker] = result.blockers
-    head = _git(here.repository, "rev-parse", f"refs/heads/autoroute/{submitted.run_id}")
+    head = _run_git(here, submitted.run_id, "rev-parse", f"refs/heads/autoroute/{submitted.run_id}")
     assert "could not be read" in blocker.message
-    assert f"commit {head} on autoroute/{submitted.run_id}" in blocker.message
-
-
-def test_a_branch_is_named_only_once_it_is_made(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agent_router.ledger import artifacts, workspaces
-
-    def refused(*_: Any) -> str:
-        raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr(artifacts, "MAX_BYTES", 10)
-    monkeypatch.setattr(workspaces.Workspaces, "publish", refused)
-    here = machine(tmp_path)
-    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
-    here.run(submitted.run_id)
-    result = here.served.result(submitted.run_id)
-    assert result.status == "blocked" and result.patch is None
-    messages = [blocker.message for blocker in result.blockers]
-    assert len(messages) == 2, messages
-    assert "is not kept" in messages[0] and "not in the repository" in messages[1]
-    assert not any(f"on autoroute/{submitted.run_id}" in message for message in messages)
-    assert all("the branch was not made" in message for message in messages)
+    git_dir = here.state / "runs" / submitted.run_id / "git"
+    assert f"commit {head} in the run's repository {git_dir}" in blocker.message
+    # No file is named for a diff nobody read.
+    assert "the patch is" not in blocker.message
+    _no_branch(here)

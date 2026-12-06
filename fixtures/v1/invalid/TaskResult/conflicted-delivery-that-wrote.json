@@ -1,0 +1,14 @@
+{
+  "why": "A conflicted delivery writes nothing.",
+  "base": "execute-blocked-delivery-conflict.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/delivery/paths",
+      "value": [
+        "docs/network.md"
+      ]
+    }
+  ],
+  "error": "a conflicted delivery names its conflicts and wrote nothing"
+}

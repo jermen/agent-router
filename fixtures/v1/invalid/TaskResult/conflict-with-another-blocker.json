@@ -1,0 +1,12 @@
+{
+  "why": "A conflicted delivery blocks the run as a conflict.",
+  "base": "execute-blocked-delivery-conflict.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/blockers/0/code",
+      "value": "delivery_failed"
+    }
+  ],
+  "error": "a patch that was not applied blocks the run, as its delivery says"
+}

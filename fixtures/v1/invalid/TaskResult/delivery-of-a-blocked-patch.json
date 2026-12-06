@@ -1,0 +1,24 @@
+{
+  "why": "Only a patch the gate accepted reaches the working tree.",
+  "base": "execute-blocked-mixed-manufacturers.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/delivery",
+      "value": {
+        "subject": {
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "2222222222222222222222222222222222222222",
+          "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+        },
+        "directory": "/srv/work/infra-live",
+        "state": "applied",
+        "paths": [
+          "docs/network.md"
+        ],
+        "explanation": "1 path(s) as the patch leaves them, uncommitted"
+      }
+    }
+  ],
+  "error": "only a patch the gate accepted reaches the working tree"
+}

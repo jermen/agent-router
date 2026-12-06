@@ -1,0 +1,18 @@
+{
+  "why": "A writer's work is a patch, not an answer.",
+  "base": "execute-delivered.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/answer",
+      "value": {
+        "text": "Done.",
+        "digest": "sha256:ed251864987c367e9641fbdc89c1d83e9bf0fa2e3eecef8f301c79f619bfac81",
+        "nodes": [
+          "add-rule"
+        ]
+      }
+    }
+  ],
+  "error": "an answer comes from read-only steps of the plan that succeeded"
+}

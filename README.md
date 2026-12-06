@@ -16,12 +16,14 @@ Contracts and architecture (TCD-62), configuration (TCD-63), the runtime adapter
 (TCD-68), the supervisor and the run's workspaces (TCD-69), the client side with
 the task interface (TCD-70), budgets and usage (TCD-73) and the evaluation (TCD-74).
 
-A run is carried out to a patch on a local `autoroute/<run>` branch, which the gate
-judges. A risk that needs a review gets one from a model of another manufacturer,
+A run returns what the calling session would have produced (ADR 0023): a patch the
+gate accepted lands in the caller's working tree as uncommitted changes, and text its
+read-only steps found is returned as the answer. A risk that needs a review gets one
+from a model of another manufacturer,
 and fixes it asks for are reviewed again (ADR 0018). Required local checks run in
 the router's sandbox before each review, and the gate joins both (ADR 0020). A
 required CI job has no evidence yet: such a project ends `blocked` with the patch
-there and the missing evidence named. Nothing is pushed, and nothing deploys. The context is the request's
+file and the missing evidence named. Nothing is pushed, and nothing deploys. The context is the request's
 own words: a request that names a Jira issue is refused for now (ADR 0017). Models are
 run by subscription: a model paid by use is refused until a client can be held to a
 dispatch's token limits.
@@ -96,12 +98,15 @@ agent-router task result <run>
 The first request starts the installation's supervisor (`agent-router supervise`),
 which ends after 15 minutes with nothing to do. Its log is `supervisor.log` beside
 its socket. Claude Code children run inside bubblewrap (`/usr/bin/bwrap`), and
-where it cannot make a box they are not run. The person's checkout is never
-touched and no program the repository configures runs: git works for a run in a
-repository of its own in the state directory. At the end the work is handed over as
-a new branch `autoroute/<run>`, against the commit that was checked out at the
-submission, also when the run is blocked after some of it was done
-([ADR 0017](docs/adr/0017-supervisor-workspaces-and-the-run-boundary.md)).
+where it cannot make a box they are not run. No program the repository configures
+runs: git works for a run in a repository of its own in the state directory
+([ADR 0017](docs/adr/0017-supervisor-workspaces-and-the-run-boundary.md)). Once the
+gate accepts, the patch is written into the checkout's files, merged three ways with
+the person's own changes, or not written at all; the index, `HEAD` and branches are
+not touched, and no branch is made. Every patch is also kept as
+`<state>/runs/<run>/<run>.patch`, also when the run is blocked after some of its work
+was done or the patch does not merge
+([ADR 0023](docs/adr/0023-what-a-run-returns.md)).
 
 ## Development
 
