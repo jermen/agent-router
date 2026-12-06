@@ -25,7 +25,7 @@
     },
     "ClientInfo": {
       "additionalProperties": false,
-      "description": "Self-declared labels for telemetry. They never select or grant access.",
+      "description": "Self-declared labels. They never grant access nor pass a rule.\n\n``name`` orders what the rules leave: every step but a review prefers the\nmodels of the client's manufacturer, Anthropic's for ``claude-code`` and\nOpenAI's for ``codex`` (ADR 0021). ``cli`` and ``other`` prefer none.",
       "properties": {
         "bundle_version": {
           "anyOf": [

@@ -86,16 +86,26 @@ def command_line(installation: str | os.PathLike[str], *words: str) -> str:
 
 
 def replay(
-    command: str, key: str, cwd: str, installation: str | os.PathLike[str], router: str | None
+    command: str,
+    key: str,
+    cwd: str,
+    installation: str | os.PathLike[str],
+    router: str | None,
+    client: str = "cli",
 ) -> str:
     """The command that asks for a request again, with its key: the same run, or the one start.
 
     It names the installation and, when one is known, the router the request
     was sent to. A supervisor with another store at that place is then not
-    asked: it would not know the key, and would start the task anew.
+    asked: it would not know the key, and would start the task anew. It names
+    the client the request came from, whose models the run prefers when the
+    command is what first reaches a router (ADR 0021).
     """
     meant = ["--router", router] if router else []
-    return command_line(installation, "submit", *meant, "--key", key, "--cwd", cwd, "--", command)
+    named = ["--client", client] if client != "cli" else []
+    return command_line(
+        installation, "submit", *meant, *named, "--key", key, "--cwd", cwd, "--", command
+    )
 
 
 def for_event(
@@ -122,4 +132,5 @@ def for_event(
         cwd,
         installation or os.path.abspath(installed_directory(config_dir)),
         router,
+        client,
     )

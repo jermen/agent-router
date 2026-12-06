@@ -72,13 +72,14 @@ from pathlib import Path
 from typing import Any
 
 from .. import review as reviewing
-from ..budget.account import BudgetError, NoAccount
+from ..budget.account import BudgetError, BudgetRefused, NoAccount
 from ..budget.store import UsageStoreError
 from ..config import CredentialError, Secret, resolve_credential
 from ..config.repository import GitDirectory
 from ..config.resolve import Configuration, Refused, RunConfiguration
 from ..contracts.api import RunState
 from ..contracts.base import WRITING_ROLES, CheckKind, Cost, RiskLevel, Role, UseMode
+from ..contracts.dispatch import DispatchTerms
 from ..contracts.evaluation import EvalRequest
 from ..contracts.evidence import ArtifactRef, GateEvidence, RevisionSubject
 from ..contracts.gate import decide, pin_blockers, redefined_checks, review_evidence
@@ -109,6 +110,7 @@ from ..contracts.run import (
     Usage,
 )
 from ..contracts.task import TaskContext, TaskRequest
+from ..contracts.telemetry import RoutingReason
 from ..intake import assess, classify
 from ..intake import context as contexts
 from ..routing import planning
@@ -236,9 +238,19 @@ class _Run:
     directory: Path
     cancel: threading.Event
     context: TaskContext | None = None
+    #: The identities of each of the router's own nodes' dispatches, one for every reservation
+    #: asked for, refused or held: what a refusal is recorded under is never a dispatch's.
     numbers: dict[str, itertools.count[int]] = field(default_factory=dict)
+    #: How many dispatches of each of the router's own nodes the budget held: the attempt
+    #: number of the next is one more (``_asker``).
+    held: dict[str, int] = field(default_factory=dict)
     #: The last dispatch of each of the router's own nodes, for a fallback to name.
     last: dict[str, str] = field(default_factory=dict)
+    #: How the last dispatch of each of the router's own nodes ended, when it failed.
+    causes: dict[str, str] = field(default_factory=dict)
+    #: Models a dispatch of the run saw run out of quota or be rate-limited, its own
+    #: questions' and its schedule's: none of them is chosen again (``route.Signals``).
+    exhausted: set[str] = field(default_factory=set)
 
     @property
     def run_id(self) -> str:
@@ -486,6 +498,8 @@ class Executor:
             use_mode=run.use_mode,
             refresh=lambda: self._refresh(pinned),
             tokens=self._tokens,
+            seen=self._seen(run),
+            purse=self._purse(run, work=identity.mode != "plan"),
         )
         assessment = assess.assess(
             refreshed, identity, run.context, request, claim, clock=self._clock
@@ -509,6 +523,8 @@ class Executor:
             tokens=self._tokens,
             clock=self._clock,
             refresh=lambda: self._refresh(pinned),
+            seen=self._seen(run),
+            purse=self._purse(run, work=identity.mode != "plan"),
         )
         risk = planned.assessment or assessment
         if identity.mode == "plan" or planned.plan is None or planned.blockers:
@@ -579,6 +595,8 @@ class Executor:
         runner = _Runner(self, run, schedule, spaces)
         schedule.reads = runner.reads
         schedule.opinion = runner.opinion
+        # What the run's own questions saw run out, and what cannot be launched here.
+        schedule.seen = self._seen(run)
         reached = [risk]
 
         def terms() -> Any:
@@ -637,6 +655,8 @@ class Executor:
             )
         finally:
             runner.close()
+            # The final diff's classifier passes over what the work saw run out too.
+            run.exhausted |= schedule.exhausted
             with contextlib.suppress(WorkspaceError, OSError):
                 spaces.close()
         reviews = runner.reviews()
@@ -911,6 +931,8 @@ class Executor:
                 subject=shown,
                 refresh=lambda: self._refresh(pinned),
                 tokens=self._tokens,
+                seen=self._seen(run),
+                purse=self._purse(run, work=False),
             )
         # The gate decides under the documents in force after the last model answered.
         refreshed = self._refresh(pinned)
@@ -1072,10 +1094,88 @@ class Executor:
 
     # --- the router's own dispatches -------------------------------------------------------------
 
-    def _asker(self, run: _Run, node: str) -> classify.Ask:
-        """Asks a model one question as a dispatch of the run's own node, or gives ``None``."""
+    def _unlaunchable(self, terms: DispatchTerms) -> frozenset[str]:
+        """Models no dispatch may be launched on here, as the machine's bindings and the
+        router's adapters show it now: one with no adapter, no client or no login bound
+        (``dispatch.seat``), subscription or not, and one paid by use through a client that
+        cannot be held to the dispatch's token limits (``dispatch.unheld``)."""
+        bindings = self._configuration.snapshot.bindings
+        found: set[str] = set()
+        for entry in terms.registry.models:
+            adapter = self._adapter(entry)
+            if (
+                adapter is None
+                or isinstance(dispatching.seat(entry, bindings), str)
+                or (
+                    entry.cost.kind != "subscription"
+                    and dispatching.unheld(entry, adapter) is not None
+                )
+            ):
+                found.add(entry.id)
+        return frozenset(found)
 
-        def ask(model: str, question: EvalRequest, replaces: str | None) -> object:
+    def _seen(self, run: _Run) -> classify.Seen:
+        """What the run observed of its models under some terms, for every choice it makes."""
+
+        def seen(terms: DispatchTerms) -> routing.Signals:
+            return routing.Signals(
+                exhausted=frozenset(run.exhausted), unlaunchable=self._unlaunchable(terms)
+            )
+
+        return seen
+
+    def _purse(self, run: _Run, *, work: bool) -> classify.Purse:
+        """What the run may still spend, and what its mandatory work needs of that at least.
+
+        What it may spend is the lower of its account's ceiling and the policy's
+        in force, less what counts against it now. With ``work``, an execute run
+        before its work: one attempt of the cheapest writer that may do any of
+        it, at the lowest risk, by cost alone; nothing otherwise.
+        """
+
+        def purse(configuration: RunConfiguration) -> tuple[Decimal, Decimal] | None:
+            try:
+                account = self._budgets.account(run.run_id)
+            except NoAccount:
+                return None
+            terms = configuration.terms
+            ceiling = min(account.ceiling_usd, terms.policy.budget.max_cost_usd)
+            left = max(ceiling - account.committed, Decimal(0))
+            if not work or run.context is None:
+                return left, Decimal(0)
+            consent = run.request.budget is not None and run.request.budget.max_cost_usd > 0
+            need = planning._need(
+                run.context,
+                run.use_mode,
+                RiskLevel.LOW,
+                self._tokens,
+                consent,
+                Role.IMPLEMENTER,
+            )
+            cheapest = routing.route(terms, need, self._seen(run)(terms))
+            return left, cheapest.attempt_usd or Decimal(0)
+
+        return purse
+
+    def _asker(self, run: _Run, node: str) -> classify.Ask:
+        """Asks a model one question as a dispatch of the run's own node, or gives ``None``.
+
+        A model it cannot launch, or the budget has no place for, is not sent the
+        question (``classify.UNSENT``): it is no try, and the next is chosen. A limit of
+        the whole run, which no other model would pass, sends no question at all
+        (``classify.Declined``). A question the budget refused is recorded under an
+        identity of its own and takes no attempt number: the first one held is
+        attempt 1, and its fallback 2.
+        """
+
+        def ask(
+            model: str,
+            question: EvalRequest,
+            replaces: str | None,
+            /,
+            *,
+            reasons: tuple[RoutingReason, ...] = (),
+        ) -> object:
             if run.cancel.is_set():
                 return None
             refreshed = self._refresh(run.pinned)
@@ -1094,14 +1194,28 @@ class Executor:
             if sized is None or classify.handed(question) > sized.input:
                 log.warning("run %s: %s not asked: the question does not fit it", run.run_id, model)
                 return classify.UNFIT
+            # As the bindings are now, not as they were when it was chosen: known before
+            # anything is numbered or held, and the next model is chosen.
+            seated = dispatching.seat(entry, refreshed.snapshot.bindings)
+            unbounded = (
+                seated
+                if isinstance(seated, str)
+                else dispatching.unheld(entry, self._adapter(entry))
+                if self._adapter(entry) is not None
+                else f"the router has no adapter '{entry.runtime_adapter}'"
+            )
+            if unbounded is not None:
+                log.warning("run %s: %s not asked: %s", run.run_id, model, unbounded)
+                return classify.UNSENT
             number = next(run.numbers.setdefault(node, itertools.count(1)))
+            ordinal = run.held.get(node, 0) + 1
             role = ROUTER_NODES[node]
             agent_run = AgentRun(
                 contract_version="1",
                 agent_run_id=attempt_id(run.run_id, node, number),
                 run_id=run.run_id,
                 node=node,
-                attempt=min(number, 6),
+                attempt=min(ordinal, 6),
                 role=role,
                 model=ModelBinding(
                     registry_id=entry.id,
@@ -1118,10 +1232,6 @@ class Executor:
             )
             if replaces is not None and agent_run.fallback_of is None:
                 return None
-            unbounded = dispatching.unheld(entry, self._adapter(entry))
-            if unbounded is not None:
-                log.warning("run %s: %s not asked: %s", run.run_id, model, unbounded)
-                return None
             try:
                 held = self._budgets.reserve(
                     run.run_id,
@@ -1132,11 +1242,21 @@ class Executor:
                     output_tokens=sized.output,
                     decision="fallback" if replaces else "initial",
                     replaces=replaces,
-                    reasons=("cheapest_qualified",),
+                    reasons=_why(reasons, run.causes.get(node, "failure") if replaces else None),
                 )
+            except BudgetRefused as refused:
+                log.warning("run %s: %s not asked: %s", run.run_id, model, refused)
+                if refused.reason in _RUN_WIDE:
+                    # No other model would be given a place: nothing more is asked.
+                    return classify.Declined(refused.blocker())
+                # No money for it: the next model is chosen, which may be held.
+                return classify.Unsent(refused.blocker())
             except (BudgetError, LedgerError) as refused:
+                # The identity may have a place already: its attempt number is not given again.
+                run.held[node] = ordinal
                 log.warning("run %s: %s not asked: %s", run.run_id, model, refused)
                 return None
+            run.held[node] = ordinal
             if held.outcome != "new":
                 # Held before, by an earlier attempt of the same name: never dispatched twice.
                 # One still open ends here: as never launched, or as nobody can know.
@@ -1154,6 +1274,9 @@ class Executor:
                     return None
                 assert run.context is not None
                 self._budgets.launch(run.run_id, agent_run.agent_run_id, self._clock())
+                # Whatever comes of it, what takes over from it takes over from a failure,
+                # unless its end says otherwise (``_why``).
+                run.causes[node] = "failure"
             except Exception:  # noqa: BLE001 - the question never ends without an end
                 log.exception(
                     "run %s: question %s not launched", run.run_id, agent_run.agent_run_id
@@ -1193,6 +1316,10 @@ class Executor:
                 self._close(run.run_id, agent_run)
                 return None
             if outcome.run.state != "succeeded":
+                code = outcome.run.error.code if outcome.run.error is not None else "failure"
+                run.causes[node] = code
+                if code in _OUT:
+                    run.exhausted.add(model)
                 return None
             return answer_document(outcome.answer)
 
@@ -2029,6 +2156,35 @@ def _lineage(identity: RunIdentity) -> Lineage:
 
 def _consent(request: TaskRequest) -> bool:
     return request.budget is not None and request.budget.max_cost_usd > 0
+
+
+#: Errors that say a model is unavailable to the run, not that the work failed.
+_OUT = frozenset({"quota_exhausted", "rate_limited"})
+#: The reason a fallback gives, by how the attempt it takes over from ended.
+_FALLBACKS: dict[str, RoutingReason] = {
+    "quota_exhausted": "fallback_quota_exhausted",
+    "rate_limited": "fallback_after_rate_limit",
+}
+
+
+#: Budget refusals of the whole run, whichever model is asked.
+_RUN_WIDE = frozenset({"agent_runs", "parallel"})
+
+
+def _why(reasons: tuple[RoutingReason, ...], cause: str | None) -> tuple[RoutingReason, ...]:
+    """Why the router's own question went to its model: as it was chosen, and for a fallback,
+    how the attempt it takes over from ended, as this run saw it."""
+    found: list[RoutingReason] = [
+        reason for reason in reasons if not reason.startswith("fallback_")
+    ] or ["cheapest_qualified"]
+    if cause is not None:
+        # In the place a route gives it: before whether it is of the caller's manufacturer.
+        at = next(
+            (place for place, reason in enumerate(found) if reason.startswith("caller_")),
+            len(found),
+        )
+        found.insert(at, _FALLBACKS.get(cause, "fallback_after_failure"))
+    return tuple(found)
 
 
 def _error(code: str, message: str, *, retryable: bool = False) -> NormalizedError:

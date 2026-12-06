@@ -49,7 +49,7 @@ The rules:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Self
@@ -603,13 +603,34 @@ def set_reserve(account: Account, node: str, usd: Decimal) -> tuple[Account, Res
     fit is the same refusal as a dispatch that does not: the run cannot afford
     its own required steps and does not start the work.
     """
+    after, (made,) = set_reserves(account, {node: usd})
+    return after, made
+
+
+def set_reserves(
+    account: Account, wanted: Mapping[str, Decimal]
+) -> tuple[Account, tuple[ReserveSet, ...]]:
+    """Keep money back for several steps at once (``set_reserve``). Raises ``BudgetRefused``.
+
+    They are measured together, against what all the reserves come to once
+    every one is set: one lowered makes room for one raised, in whatever order
+    they are named. Refused, none is set. Reserves that keep back nothing ask
+    for no money and are not refused, also when charges have gone past the
+    ceiling, as a dispatch that holds nothing is not (``reserve``).
+    """
     _going(account)
-    others = tuple(reserve for reserve in account.reserves if reserve.node != node)
-    available = account.ceiling_usd - account.committed - sum((r.usd for r in others), ZERO)
-    if usd > available:
-        raise BudgetRefused("ceiling", usd, account)
-    after = _revised(account, reserves=(*others, Reserve(node=node, usd=usd)))
-    return after, ReserveSet(kind="reserve_set", usd=usd, reserved_usd=after.reserved)
+    others = tuple(reserve for reserve in account.reserves if reserve.node not in wanted)
+    total = sum(wanted.values(), ZERO) + sum((r.usd for r in others), ZERO)
+    if total > 0 and total > account.ceiling_usd - account.committed:
+        asked = sum(wanted.values(), ZERO)
+        raise BudgetRefused("ceiling", asked, account)
+    after = account
+    made: list[ReserveSet] = []
+    for node, usd in wanted.items():
+        rest = tuple(reserve for reserve in after.reserves if reserve.node != node)
+        after = _revised(after, reserves=(*rest, Reserve(node=node, usd=usd)))
+        made.append(ReserveSet(kind="reserve_set", usd=usd, reserved_usd=after.reserved))
+    return after, tuple(made)
 
 
 def reserve(

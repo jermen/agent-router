@@ -15,7 +15,7 @@ record. A step that is repeated after a crash changes nothing.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -205,6 +205,21 @@ class Budgets:
         """
         return self._step(
             run_id, now, lambda account, _: rules.set_reserve(account, node, usd), policy
+        ).account
+
+    def keep_all(
+        self,
+        run_id: str,
+        wanted: Mapping[str, Decimal],
+        now: datetime,
+        *,
+        policy: EffectivePolicy,
+    ) -> Account:
+        """Keep money back for several steps in one step (``rules.set_reserves``): measured
+        against what they all come to, and none set when refused. Raises ``BudgetRefused``.
+        """
+        return self._step(
+            run_id, now, lambda account, _: rules.set_reserves(account, wanted), policy
         ).account
 
     def reserve(

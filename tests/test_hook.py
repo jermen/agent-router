@@ -2334,20 +2334,53 @@ def test_the_recovery_command_is_the_same_request(
     asked = routing.request(found, cwd=cwd, client="codex", key="prompt-" + "0" * 48)
     words = shlex.split(routing.replay(asked, "/etc/agent router", "ab" * 16))
     assert words[:5] == ["agent-router", "task", "submit", "--dir", "/etc/agent router"]
-    assert words[5:7] == ["--router", "ab" * 16]
-    assert words[7:12] == ["--key", asked.idempotency_key, "--cwd", cwd, "--"]
-    (typed,) = words[12:]
+    assert words[5:9] == ["--router", "ab" * 16, "--client", "codex"]
+    assert words[9:14] == ["--key", asked.idempotency_key, "--cwd", cwd, "--"]
+    (typed,) = words[14:]
     # A request that no router greeted names none, and the installation by its whole path.
     assert shlex.split(routing.replay(asked, "relative", None))[3:6] == [
         "--dir",
         os.path.abspath("relative"),
-        "--key",
+        "--client",
     ]
+    # A request of the command line names no client: it has none to prefer.
+    typed_in = routing.request(found, cwd=cwd, client="cli", key=asked.idempotency_key)
+    assert "--client" not in shlex.split(routing.replay(typed_in, "/etc/agent router", None))
     again = match(typed)
     assert isinstance(again, Activation)
     replay = routing.request(again, cwd=cwd, client="cli", key=asked.idempotency_key)
     assert replay.fingerprint() == asked.fingerprint()
     assert (replay.mode, replay.task, replay.budget) == (asked.mode, asked.task, asked.budget)
+
+
+def test_the_recovery_command_starts_the_run_as_the_client_it_came_from(
+    served: Served, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The reviewer's case: the printed command is what first reaches a router.
+
+    The run is the client's all the same: its manufacturer's models are the ones
+    it prefers (ADR 0021). Asked again, it is the same run.
+    """
+    here = [*CODEX, "--config-dir", str(served.installation.directory)]
+    event = codex(served, "autoroute OPS-1240 only the staging group")
+    # Nobody listens: the hook reaches no router, and says how to ask.
+    words = keyed(stopped(hook.run(here, event)[1]))
+    assert words[words.index("--client") + 1] == "codex"
+    assert runs(served) == []
+    with Listener(served.socket, served.tasks, router=served.router):
+        assert cli.main(words) == 0
+        first = SubmitResponse.parse(json.loads(capsys.readouterr().out))
+        assert first.created
+        (asked,) = runs(served)
+        assert asked.client.name == "codex"
+        # Its version is not known here, and is not the router's.
+        assert asked.client.version == "unknown"
+        assert cli.main(words) == 0
+        again = SubmitResponse.parse(json.loads(capsys.readouterr().out))
+        assert (again.run_id, again.created) == (first.run_id, False)
+        # The hook run again for the same prompt finds that run too.
+        assert first.run_id in told(hook.run(here, event)[1])
+    assert len(runs(served)) == 1
 
 
 def test_the_hook_reaches_the_supervisor_of_its_installation(served: Served) -> None:

@@ -3,8 +3,14 @@
 Every model of the pinned registry is considered, in the registry's order, and
 each is either excluded for a stated reason or priced. Of those that remain the
 one with the least expected cost is chosen; a tie goes to the higher qualified
-tier, then to the registry's order. Nothing here asks a model, reads a clock or
-draws a random number: the same terms, need and signals give the same route.
+tier, then to the registry's order. When the task came from a client with a
+manufacturer of its own (``caller``), every role but a reviewer is chosen among
+that manufacturer's models while one of them remains, and among the others only
+when none does: one excluded for any reason below, such as a quota the run saw
+run out, leaves the choice to the rest. A reviewer is chosen by cost alone, of
+another manufacturer than the work it reviews. Nothing here asks a model, reads
+a clock or draws a random number: the same terms, need and signals give the
+same route.
 
 The exclusions, in the order they are asked:
 
@@ -21,9 +27,12 @@ The exclusions, in the order they are asked:
    known (``Need.reads``), or that its own question was found too large for
    (``Need.unfit``), does not fit;
 5. a manufacturer the work must be independent of (a reviewer of a writer), or
-   the one its review is kept for (a writer, ``Side``);
-6. what the run itself observed: a model it saw run out of quota or be
-   rate-limited, and a model whose registry concurrency its own dispatches fill;
+   one a review that may read its work is kept for (a writer, ``Side``);
+6. what the run itself observed: a model it cannot launch here (paid by use
+   through a client that cannot be held to the dispatch's limits, or passed
+   over unsent), a model it saw run out of quota or be rate-limited, in any
+   of its dispatches, and a model whose registry concurrency its own
+   dispatches fill;
 7. a price: a model whose price per use is not known cannot be held in the
    budget, so it is never chosen (the budget would refuse it as ``unpriced``).
 
@@ -44,17 +53,20 @@ before it runs, and a run without the money for one ends blocked.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Literal
 
 from ..budget.account import entries, estimate, priced
+from ..config.snapshot import ADAPTERS
 from ..contracts.base import WRITING_ROLES, RiskLevel, Role, Sensitivity, UseMode, risk_rank
 from ..contracts.dispatch import DispatchTerms
 from ..contracts.project import CHILD_PROFILES, EffectivePolicy
 from ..contracts.registry import ModelEntry
 from ..contracts.run import PROFILE_FOR_ROLE
+from ..contracts.task import TaskRequest
 from ..contracts.telemetry import RoutingReason
 
 #: Why a model was not chosen, in the router's words. Anything else is not a reason.
@@ -70,6 +82,7 @@ EXCLUSIONS = (
     "of a manufacturer the work must be independent of",
     "of the manufacturer its review is kept for",
     "not of the manufacturer the review is kept for",
+    "cannot be launched or held here",
     "quota exhausted or rate-limited in this run",
     "registry concurrency in use",
     "price per use not known",
@@ -119,8 +132,9 @@ class Need:
     independent_of: frozenset[str] = frozenset()
     #: Models this work already failed on and fell back from: a fallback does not go back.
     tried: frozenset[str] = frozenset()
-    #: A writer: the manufacturer its review is kept for, which it must not be of.
-    keep_for_review: str | None = None
+    #: A writer: the manufacturers the reviews that may read its work are kept for, which it
+    #: must be of none of.
+    keep_for_review: frozenset[str] = frozenset()
     #: A reviewer: the one manufacturer it must be of (the side kept for it).
     of_manufacturer: str | None = None
     #: A writer: what the review of its work needs (``ProposedNode.capabilities``).
@@ -130,6 +144,9 @@ class Need:
     #: The most the dispatch's prompt, when it is known, may take to read (every byte a
     #: token): a model whose sized input is less does not fit.
     reads: int = 0
+    #: The manufacturer of the client the task came from (``caller``): any role but a
+    #: reviewer goes to one of its models while one is left to choose.
+    prefer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,12 +154,16 @@ class Signals:
     """What the run itself observed about its models. Never a model's or a client's word.
 
     ``exhausted`` holds the models an attempt of this run failed on with
-    ``quota_exhausted`` or ``rate_limited``; ``running`` the run's own
-    dispatches in flight per model.
+    ``quota_exhausted`` or ``rate_limited``, its own questions' attempts
+    included; ``running`` the run's own dispatches in flight per model;
+    ``unlaunchable`` the models it cannot launch a dispatch on here: paid by
+    use through a client that cannot be held to the dispatch's limits
+    (``runtime.dispatch.unheld``), or passed over before they were sent.
     """
 
     exhausted: frozenset[str] = frozenset()
     running: Mapping[str, int] = field(default_factory=dict)
+    unlaunchable: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -180,6 +201,8 @@ class Routed:
     note: str | None = None
     #: The token limits the dispatch is priced, held and run by on the chosen model.
     tokens: Tokens | None = None
+    #: The chosen model is of the manufacturer the dispatch prefers (``Need.prefer``).
+    preferred: bool = False
 
     def __post_init__(self) -> None:
         if self.model is not None and self.tokens is None:
@@ -202,6 +225,39 @@ class Routed:
         if not found:
             return "the registry has no model"
         return "; ".join(f"{reason}: {', '.join(models)}" for reason, models in found.items())
+
+
+def caller(request: TaskRequest) -> str | None:
+    """The manufacturer of the client a request came from; ``None`` for any other caller.
+
+    A native client is the maker's whose subscription it signs in to
+    (``config.ADAPTERS``): Claude Code is Anthropic's, Codex OpenAI's. Which
+    client asked is the request's word, so it only steers the choice among
+    models the rules leave, never whether a model may be chosen.
+    """
+    adapter = ADAPTERS.get(request.client.name)
+    return None if adapter is None else adapter.subscription_issuer
+
+
+def preferred(terms: DispatchTerms, need: Need) -> frozenset[str]:
+    """The models a dispatch goes to while one is left: its caller's manufacturer's.
+
+    None for a reviewer, which is chosen by cost among those independent of the
+    work it reviews, or for a dispatch without a caller of its own.
+    """
+    if need.prefer is None or need.role is Role.REVIEWER:
+        return frozenset()
+    return frozenset(
+        entry.id for entry in terms.registry.models if entry.manufacturer == need.prefer
+    )
+
+
+def better(one: Routed, other: Routed) -> bool:
+    """Whether one route is chosen over another: the preferred manufacturer's, then the cheaper."""
+    return (not one.preferred, one.expected_usd or Decimal(0)) < (
+        not other.preferred,
+        other.expected_usd or Decimal(0),
+    )
 
 
 def tier(entry: ModelEntry, role: Role, risk: RiskLevel | None, task_class: str | None) -> int:
@@ -286,6 +342,8 @@ def sized(found: Limits, input_tokens: int, output_tokens: int) -> Tokens | None
 
 
 def _available(signals: Signals, entry: ModelEntry, found: Limits) -> str | None:
+    if entry.id in signals.unlaunchable:
+        return "cannot be launched or held here"
     if entry.id in signals.exhausted:
         return "quota exhausted or rate-limited in this run"
     if signals.running.get(entry.id, 0) >= found.concurrency:
@@ -330,7 +388,7 @@ def _consider(terms: DispatchTerms, need: Need, signals: Signals, entry: ModelEn
         return Considered(model, "the dispatch does not fit the model's limits")
     if entry.manufacturer in need.independent_of:
         return Considered(model, "of a manufacturer the work must be independent of")
-    if need.keep_for_review is not None and entry.manufacturer == need.keep_for_review:
+    if entry.manufacturer in need.keep_for_review:
         return Considered(model, "of the manufacturer its review is kept for")
     if need.of_manufacturer is not None and entry.manufacturer != need.of_manufacturer:
         return Considered(model, "not of the manufacturer the review is kept for")
@@ -346,13 +404,21 @@ def _consider(terms: DispatchTerms, need: Need, signals: Signals, entry: ModelEn
     return Considered(model, expected_usd=usd, tier=least, tokens=tokens)
 
 
-def _cheapest(considered: Iterable[Considered], order: Mapping[str, int]) -> Considered | None:
+def _cheapest(
+    considered: Iterable[Considered], order: Mapping[str, int], mine: frozenset[str]
+) -> Considered | None:
     usable = [each for each in considered if each.excluded is None]
     if not usable:
         return None
     return min(
         usable,
-        key=lambda each: (each.expected_usd, -each.tier, order[each.model], each.model),
+        key=lambda each: (
+            bool(mine) and each.model not in mine,
+            each.expected_usd,
+            -each.tier,
+            order[each.model],
+            each.model,
+        ),
     )
 
 
@@ -364,7 +430,8 @@ def route(terms: DispatchTerms, need: Need, signals: Signals | None = None) -> R
     manufacturer (of the one kept for the review, when one is) that may have
     the data, has what the review needs and is qualified at this risk. A
     candidate without one is excluded: a missing reviewer blocks, it is never
-    a reason to go without the review.
+    a reason to go without the review. The caller's manufacturer's models go
+    first (``preferred``), each priced with its review alike.
     """
     signals = signals or Signals()
     order = {entry.id: place for place, entry in enumerate(terms.registry.models)}
@@ -389,11 +456,16 @@ def route(terms: DispatchTerms, need: Need, signals: Signals | None = None) -> R
                     output_tokens=need.output_tokens,
                     capabilities=need.review_capabilities,
                     consent=need.consent,
-                    independent_of=frozenset({entry.manufacturer}),
-                    of_manufacturer=need.keep_for_review,
+                    # Of a manufacturer kept for its reviews, when there are any.
+                    independent_of=frozenset({entry.manufacturer})
+                    | (
+                        frozenset(manufacturers(terms)) - need.keep_for_review
+                        if need.keep_for_review
+                        else frozenset()
+                    ),
                 ),
                 # A review comes after the work: what is in flight now does not bind it.
-                Signals(exhausted=signals.exhausted),
+                replace(signals, running={}),
             )
             if reviewer.model is None or reviewer.expected_usd is None:
                 priced_with_review.append(
@@ -412,17 +484,19 @@ def route(terms: DispatchTerms, need: Need, signals: Signals | None = None) -> R
                 )
             )
         considered = priced_with_review
-    chosen = _cheapest(considered, order)
+    mine = preferred(terms, need)
+    chosen = _cheapest(considered, order, mine)
     if chosen is None:
         return Routed(None, (), tuple(considered))
     return Routed(
         chosen.model,
-        _reasons(need, considered, chosen),
+        _reasons(need, considered, chosen, mine),
         tuple(considered),
         expected_usd=chosen.expected_usd,
         reviewer=chosen.reviewer,
         review_usd=chosen.review_usd,
         tokens=chosen.tokens,
+        preferred=chosen.model in mine,
     )
 
 
@@ -434,10 +508,15 @@ _FALLBACK: dict[str, RoutingReason] = {
 
 
 def _reasons(
-    need: Need, considered: list[Considered], chosen: Considered
+    need: Need, considered: list[Considered], chosen: Considered, mine: frozenset[str]
 ) -> tuple[RoutingReason, ...]:
-    """The router's own codes for a choice (``RoutingReason``), from what was considered."""
+    """The router's own codes for a choice (``RoutingReason``), from what was considered.
+
+    Of the caller's manufacturer's models, when the choice was among them.
+    """
     usable = [each for each in considered if each.excluded is None]
+    if chosen.model in mine:
+        usable = [each for each in usable if each.model in mine]
     reasons: list[RoutingReason] = ["only_qualified" if len(usable) == 1 else "cheapest_qualified"]
     if any(each.weaker for each in considered):
         reasons.append("risk_requires_stronger")
@@ -449,23 +528,36 @@ def _reasons(
         reasons.append("retry_after_failure")
     if need.replaces is not None:
         reasons.append(_FALLBACK[need.cause or "failure"])
+    if need.prefer is not None and need.role is not Role.REVIEWER:
+        reasons.append(
+            "caller_manufacturer" if chosen.model in mine else "caller_manufacturer_unavailable"
+        )
     return tuple(reasons)
 
 
 @dataclass(frozen=True)
 class Side:
-    """The manufacturer a run's review is kept for, and the routes that leave it free.
+    """The manufacturers a run's reviews are kept for, and the routes that leave them free.
 
-    Writers are routed away from it and reviews to it, so every review has a
-    reviewer independent of every writer it reviews, whatever each writer is
-    routed to. The reviews' routes are what they are expected to cost: an
-    upper bound, since the cheapest reviewer independent of the writers that
-    did the work is never dearer than one of the side kept free.
+    Each review is kept one manufacturer (``kept``, in the order of the
+    reviews), and routed to it. A writer is routed away from the manufacturer
+    of every review that may read its work (``away``, in the order of the
+    writers), so every review has a reviewer independent of every writer it
+    may read, whatever each writer is routed to. The reviews' routes are what
+    they are expected to cost: an upper bound, since the cheapest reviewer
+    independent of the writers that did the work is never dearer than one of
+    the side kept free.
     """
 
-    manufacturer: str
+    kept: tuple[str, ...]
     writers: tuple[Routed, ...]
     reviews: tuple[Routed, ...]
+    away: tuple[frozenset[str], ...]
+
+    @property
+    def manufacturer(self) -> str | None:
+        """The one manufacturer kept for every review, or ``None`` when they differ."""
+        return self.kept[0] if len(set(self.kept)) == 1 else None
 
     @property
     def usd(self) -> Decimal:
@@ -480,6 +572,11 @@ def manufacturers(terms: DispatchTerms) -> tuple[str, ...]:
     return tuple(dict.fromkeys(entry.manufacturer for entry in terms.registry.models))
 
 
+#: The most ways of keeping manufacturers for a plan's reviews that are tried; past it,
+#: only one manufacturer for every review is.
+SIDES = 1024
+
+
 def side(
     terms: DispatchTerms,
     writers: Sequence[Need],
@@ -487,42 +584,73 @@ def side(
     *,
     fixed: frozenset[str] = frozenset(),
     signals: Signals | None = None,
+    reads: Sequence[frozenset[int]] | None = None,
+    fixed_by: Sequence[frozenset[str]] | None = None,
 ) -> Side | None:
-    """The cheapest manufacturer to keep for the review, or ``None`` when none can be.
+    """The cheapest manufacturers to keep for the reviews, or ``None`` when none can be.
 
     ``writers`` are the writes still to be routed, ``reviews`` the reviews of
-    them still to be done, ``fixed`` the manufacturers of writes that are done
-    or running. A manufacturer of ``fixed`` cannot be kept. A tie goes to the
+    them still to be done. ``reads`` gives, for each writer, the reviews (by
+    index) that may read its work: every one when it is not given. ``fixed_by``
+    gives, for each review, the manufacturers of the writes it may read that
+    are done or running: ``fixed`` for every one when it is not given. A review
+    is never kept a manufacturer of its own fixed ones, nor a writer routed to
+    one kept for a review that may read it. A later writer may so be of the
+    manufacturer of a review that comes before it.
+
+    The side that leaves the most writers to the manufacturer they prefer
+    (``preferred``) is kept, so a review is another manufacturer's than the
+    caller's whenever one can do it; of those, the cheapest. A tie goes to the
     side whose writers are routed to the models the registry names first, then
-    to the registry's order of manufacturers.
+    to the registry's order of manufacturers, review by review.
     """
     order = {entry.id: place for place, entry in enumerate(terms.registry.models)}
+    makers = manufacturers(terms)
+    reading = list(reads) if reads is not None else [frozenset(range(len(reviews)))] * len(writers)
+    owned = list(fixed_by) if fixed_by is not None else [fixed] * len(reviews)
+    if len(makers) ** len(reviews) <= SIDES:
+        ways: Iterable[tuple[str, ...]] = itertools.product(makers, repeat=len(reviews))
+    else:
+        ways = ((maker,) * len(reviews) for maker in makers)
+    # A route depends on one review's manufacturer, or one writer's set: each is asked once.
+    checks: dict[tuple[int, str], Routed] = {}
+    routes: dict[tuple[int, frozenset[str]], Routed] = {}
     best: Side | None = None
-    best_key: tuple[Decimal, tuple[int, ...]] | None = None
-    for manufacturer in manufacturers(terms):
-        if manufacturer in fixed:
+    best_key: tuple[int, Decimal, tuple[int, ...]] | None = None
+    for kept in ways:
+        if any(maker in owned[index] for index, maker in enumerate(kept)):
             continue
-        routed = [
-            route(terms, replace(need, keep_for_review=manufacturer), signals) for need in writers
-        ]
-        if any(each.model is None for each in routed):
-            continue
-        checked = [
-            route(
-                terms,
-                replace(
-                    need,
-                    of_manufacturer=manufacturer,
-                    independent_of=need.independent_of | fixed,
-                ),
-                signals,
-            )
-            for need in reviews
-        ]
+        checked = []
+        for index, (need, maker) in enumerate(zip(reviews, kept, strict=True)):
+            if (index, maker) not in checks:
+                checks[index, maker] = route(
+                    terms,
+                    replace(
+                        need,
+                        of_manufacturer=maker,
+                        independent_of=need.independent_of | owned[index],
+                    ),
+                    signals,
+                )
+            checked.append(checks[index, maker])
         if any(each.model is None for each in checked):
             continue
-        found = Side(manufacturer, tuple(routed), tuple(checked))
-        key = (found.usd, tuple(order[each.model] for each in routed if each.model is not None))
+        away = tuple(frozenset(kept[index] for index in reading[at]) for at in range(len(writers)))
+        routed = []
+        for at, need in enumerate(writers):
+            if (at, away[at]) not in routes:
+                routes[at, away[at]] = route(
+                    terms, replace(need, keep_for_review=away[at]), signals
+                )
+            routed.append(routes[at, away[at]])
+        if any(each.model is None for each in routed):
+            continue
+        found = Side(tuple(kept), tuple(routed), tuple(checked), away)
+        key = (
+            sum(not each.preferred for each in routed),
+            found.usd,
+            tuple(order[each.model] for each in routed if each.model is not None),
+        )
         if best_key is None or key < best_key:
             best, best_key = found, key
     return best

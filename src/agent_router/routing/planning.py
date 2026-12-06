@@ -31,9 +31,9 @@ which the plan does not have, is added by the router as a node of its own
 (``review``) after every writer, and every review of a writer's work is given
 the router's instructions, whether a review is demanded at the risk known yet
 or not: the planner cannot plan it away or narrow it. Nodes are routed in a
-stable order of their dependencies, writers away from the manufacturer kept
-for their review (``route.side``); a plan whose reviews no one manufacturer
-can do all of says so (``missing_independent_review``). The plan is then
+stable order of their dependencies, writers away from the manufacturers kept
+for the reviews that may read them (``route.side``); a plan whose reviews
+cannot each be kept a manufacturer says so (``missing_independent_review``). The plan is then
 assessed as a plan (``assess.reassess``, its subject ``plan_content``), and
 made again at the risk it has, until the two agree. Nothing a planner writes
 sets a model, a limit, a budget or the mode: they are not fields of a
@@ -77,9 +77,20 @@ from ..contracts.task import TaskContext, TaskRequest
 from ..evaluation import prompts
 from ..evaluation.subject import read_answer
 from ..intake.assess import current, reassess
-from ..intake.classify import Ask, Refresh, Unfit, fits, handed, shown
+from ..intake.classify import (
+    Ask,
+    Declined,
+    Purse,
+    Refresh,
+    Seen,
+    Unfit,
+    Unsent,
+    fits,
+    handed,
+    shown,
+)
 from ..intake.context import bound
-from .route import Need, Routed, Tokens, allowed, route, side
+from .route import Need, Routed, Signals, Tokens, allowed, caller, route, side
 
 #: The node the router adds when the policy demands a review the plan does not have.
 REVIEW_NODE = "review"
@@ -157,6 +168,20 @@ def reviewed(nodes: Sequence[ProposedNode]) -> dict[str, frozenset[str]]:
                 stack.extend(by_id[current_id].depends_on)
         found[node.id] = frozenset(
             node_id for node_id in seen if Role(by_id[node_id].role) in WRITING_ROLES
+        )
+    return found
+
+
+def downstream(nodes: Sequence[ProposedNode]) -> dict[str, frozenset[str]]:
+    """For each node, the nodes that depend on it, transitively: they start after it ends."""
+    after: dict[str, set[str]] = {node.id: set() for node in nodes}
+    for node in topological(nodes):
+        for dependency in node.depends_on:
+            after[dependency].add(node.id)
+    found: dict[str, frozenset[str]] = {}
+    for node in reversed(topological(nodes)):
+        found[node.id] = frozenset(after[node.id]).union(
+            *(found[later] for later in after[node.id])
         )
     return found
 
@@ -325,8 +350,9 @@ def _need(
     *,
     replaces: str | None = None,
     independent_of: frozenset[str] = frozenset(),
-    keep_for_review: str | None = None,
+    keep_for_review: frozenset[str] = frozenset(),
     review_capabilities: tuple[str, ...] = (),
+    prefer: str | None = None,
 ) -> Need:
     return Need(
         role=role,
@@ -343,6 +369,7 @@ def _need(
         independent_of=independent_of,
         keep_for_review=keep_for_review,
         review_capabilities=review_capabilities,
+        prefer=prefer,
     )
 
 
@@ -398,24 +425,34 @@ def _routes(
     risk: RiskLevel,
     tokens: Tokens,
     consent: bool,
+    prefer: str | None = None,
+    signals: Signals | None = None,
+    preferring: frozenset[str] | None = None,
 ) -> dict[str, Routed]:
     """Every node routed in the order of its dependencies, whatever order it is listed in.
 
-    When the policy demands a review, writers are routed away from the
-    manufacturer kept for it (``route.side``), so that a reviewer independent
-    of all of them is left; a reviewer is independent of every writer whose
+    When the plan reviews its writers' work, writers are routed away from the
+    manufacturer kept for the reviews (``route.side``), so that a reviewer
+    independent of all of them is left, whether the policy demands the review
+    or the plan asks for it; a reviewer is independent of every writer whose
     work it reviews. Without a side to keep, nodes are routed as they come and
-    the reviews that cannot be routed say why.
+    the reviews that cannot be routed say why. Every node but a review prefers
+    the caller's manufacturer (``prefer``, ``route.caller``): of ``preferring``,
+    when it is given. ``signals`` is what the run observed of its models so far:
+    those it saw run out, and those it cannot launch here. A writer after every
+    review (``downstream``) adds nothing a review reads: the side does not bind it.
     """
+    seen = replace(signals or Signals(), running={})
     nodes = topological(proposal.nodes)
     of = reviewed(proposal.nodes)
+    later = downstream(proposal.nodes)
     demanded = terms.policy.controls(risk)[0]
 
     def need(
         node: ProposedNode,
         *,
         independent_of: frozenset[str] = frozenset(),
-        keep_for_review: str | None = None,
+        keep_for_review: frozenset[str] = frozenset(),
         review_capabilities: tuple[str, ...] = (),
     ) -> Need:
         return _need(
@@ -429,6 +466,7 @@ def _routes(
             independent_of=independent_of,
             keep_for_review=keep_for_review,
             review_capabilities=review_capabilities,
+            prefer=prefer if preferring is None or node.id in preferring else None,
         )
 
     def wanted(writer: str) -> tuple[str, ...]:
@@ -439,25 +477,40 @@ def _routes(
                 found.update(dict.fromkeys(node.capabilities))
         return tuple(found)
 
-    writers = [node for node in nodes if Role(node.role) in WRITING_ROLES]
     reviews = [node for node in nodes if of.get(node.id)]
+    writers = [
+        node
+        for node in nodes
+        if Role(node.role) in WRITING_ROLES
+        and any(node.id not in later[review.id] for review in reviews)
+    ]
     kept = None
-    if demanded and writers and reviews:
+    if writers and reviews:
         kept = side(
             terms,
             [need(node, review_capabilities=wanted(node.id)) for node in writers],
             [need(node) for node in reviews],
+            signals=seen,
+            # A review reads every writer that may have ended before it starts.
+            reads=[
+                frozenset(
+                    index
+                    for index, review in enumerate(reviews)
+                    if writer.id not in later[review.id]
+                )
+                for writer in writers
+            ],
         )
     routes: dict[str, Routed] = {}
     if demanded and writers and reviews and kept is None:
-        # The schedule keeps one manufacturer free for every review of the writers' work.
+        # The schedule keeps a manufacturer free for each review of the writers' work.
         for node in reviews:
             routes[node.id] = Routed(
                 None,
                 (),
                 (),
                 note="no one manufacturer is left to do every review of the writers' work "
-                "with what each review needs, and of none of the writers",
+                "with what each review needs, and of none of the writers it may read",
             )
     for node in nodes:
         if node.id in routes:
@@ -467,9 +520,12 @@ def _routes(
                 terms,
                 need(
                     node,
-                    keep_for_review=kept.manufacturer if kept is not None else None,
+                    keep_for_review=kept.away[writers.index(node)]
+                    if kept is not None and node in writers
+                    else frozenset(),
                     review_capabilities=wanted(node.id),
                 ),
+                seen,
             )
             continue
         independent: set[str] = set()
@@ -478,8 +534,55 @@ def _routes(
             entry = terms.registry.get(chosen) if chosen is not None else None
             if entry is not None:
                 independent.add(entry.manufacturer)
-        routes[node.id] = route(terms, need(node, independent_of=frozenset(independent)))
+        routes[node.id] = route(terms, need(node, independent_of=frozenset(independent)), seen)
     return {node.id: routes[node.id] for node in proposal.nodes}
+
+
+def _left(run: RunConfiguration, purse: Purse | None) -> Decimal | None:
+    held = purse(run) if purse is not None else None
+    return None if held is None else held[0]
+
+
+def _dear(run: RunConfiguration, purse: Purse | None, routed: Routed) -> bool:
+    """Whether a route would take money the run's known mandatory work needs (``purse``)."""
+    held = purse(run) if purse is not None else None
+    if held is None:
+        return False
+    left, mandatory = held
+    return (routed.attempt_usd or Decimal(0)) > max(left - mandatory, Decimal(0))
+
+
+def _affordable(
+    proposal: PlanProposal,
+    ceiling: Decimal,
+    route_with: Callable[[frozenset[str] | None], dict[str, Routed]],
+) -> dict[str, Routed]:
+    """The routes that prefer the caller's manufacturer where the ceiling allows it.
+
+    Every node prefers while one attempt of every node fits. Otherwise, from
+    the cheapest routes, node by node in the order of their dependencies, each
+    that prefers does so while all of it still fits: a node whose preference
+    costs nothing more keeps it. When not even the cheapest fit, they are given.
+    """
+    routes = route_with(None)
+    if _total(routes) <= ceiling:
+        return routes
+    chosen: frozenset[str] = frozenset()
+    routes = route_with(chosen)
+    if _total(routes) > ceiling:
+        return routes
+    for node in topological(proposal.nodes):
+        if Role(node.role) is Role.REVIEWER:
+            continue
+        trial = route_with(chosen | {node.id})
+        if _total(trial) <= ceiling:
+            chosen, routes = chosen | {node.id}, trial
+    return routes
+
+
+def _total(routes: dict[str, Routed]) -> Decimal:
+    """One attempt of every node, as the routes price them."""
+    return sum((routed.attempt_usd or Decimal(0) for routed in routes.values()), Decimal(0))
 
 
 def _routing(routed: Routed, terms: DispatchTerms, added: bool) -> NodeRouting:
@@ -509,8 +612,13 @@ def _validated(
     risk: RiskLevel,
     tokens: Tokens,
     origin: tuple[Literal["direct"], None] | tuple[Literal["model"], str],
+    signals: Signals | None = None,
+    left: Decimal | None = None,
 ) -> tuple[ExecutionPlan | None, dict[str, Routed], str | None]:
-    """The plan a proposal becomes, its routes, or why it is turned down."""
+    """The plan a proposal becomes, its routes, or why it is turned down.
+
+    ``left`` is what the run may still spend, when the router's own questions
+    already spent some of the ceiling."""
     terms = run.terms
     for node in proposal.nodes:
         beyond = sorted(set(node.capabilities) - allowed(run.policy, Role(node.role)))
@@ -530,12 +638,21 @@ def _validated(
             f"the plan has {len(full.nodes)} nodes; the budget allows {places} dispatches",
         )
     consent = request.budget is not None and request.budget.max_cost_usd > 0
-    routes = _routes(full, terms, context, use_mode, risk, tokens, consent)
+    prefer = caller(request)
+    ceiling = _ceiling(run, request) if left is None else min(_ceiling(run, request), left)
+    # The caller's manufacturer is preferred where the budget allows it, never at the price of
+    # the plan (``_affordable``).
+    routes = _affordable(
+        full,
+        ceiling,
+        lambda preferring: _routes(
+            full, terms, context, use_mode, risk, tokens, consent, prefer, signals, preferring
+        ),
+    )
     added = {node.id for node in full.nodes} - {node.id for node in proposal.nodes}
     priced = any((routed.attempt_usd or 0) > 0 for routed in routes.values())
-    total = sum((routed.attempt_usd or Decimal(0) for routed in routes.values()), Decimal(0))
+    total = _total(routes)
     known = all(routed.attempt_usd is not None for routed in routes.values())
-    ceiling = _ceiling(run, request)
     if total > ceiling:
         return (
             None,
@@ -620,6 +737,8 @@ def _settled(
     tokens: Tokens,
     origin: tuple[Literal["direct"], None] | tuple[Literal["model"], str],
     clock: Callable[[], datetime],
+    signals: Signals | None = None,
+    left: Decimal | None = None,
 ) -> _Settled:
     """The plan a proposal becomes at the risk it has as a plan, with that assessment.
 
@@ -641,6 +760,8 @@ def _settled(
             risk=risk,
             tokens=tokens,
             origin=origin,
+            signals=signals,
+            left=left,
         )
         if plan is None:
             return _Settled(None, routes, why)
@@ -681,6 +802,8 @@ def make_plan(
     clock: Callable[[], datetime],
     refresh: Refresh | None = None,
     tries: int = TRIES,
+    seen: Seen | None = None,
+    purse: Purse | None = None,
 ) -> Planned:
     """The plan of a run. ``run`` is refreshed for it; ``ask`` asks a planner (never in direct).
 
@@ -691,6 +814,19 @@ def make_plan(
     a second planner is asked, or ``None`` when it cannot go on. The plan
     comes with its own assessment (``Planned.assessment``), which a schedule
     is made from.
+
+    A planner the run saw run out of quota or cannot launch here (``seen``),
+    or one the asker did not send the question to (``UNSENT``), is passed
+    over: it is no try, and the next is routed as if it had not been one, on
+    the run refreshed when ``refresh`` is given. When the asker says the run
+    may send no question at all (``Declined``), nothing more is asked and its
+    blocker is the plan's. When no planner is left and one was not sent for want
+    of money, the budget's blocker is the plan's (``budget_exhausted``).
+
+    ``purse`` is what the run may still spend and what its mandatory work needs
+    at least: the plan's routes fit in the first, and a planner of the caller's
+    manufacturer whose question would take what the work needs is not
+    preferred.
 
     Raises ``ValueError`` when the pin, identity, request and context are not of
     one run, or the assessment is of another run or subject.
@@ -732,6 +868,8 @@ def make_plan(
             tokens=tokens,
             origin=("direct", None),
             clock=clock,
+            signals=seen(run.terms) if seen is not None else None,
+            left=_left(run, purse),
         )
         if found.plan is None:
             blocker = Blocker(code="budget_exhausted", message=(found.why or "no plan")[:500])
@@ -755,6 +893,10 @@ def make_plan(
     # A model its own question is too large for is passed over before it is chosen: it
     # was not asked, so it is no try and nothing falls back from it.
     unfit: frozenset[str] = frozenset()
+    #: Planners the asker did not send the question to: passed over, no try.
+    unsent: frozenset[str] = frozenset()
+    #: The budget's word on the last planner it had no money for.
+    priced: Blocker | None = None
     tried, fresh = 0, True
     while tried < tries:
         if not fresh:
@@ -769,8 +911,22 @@ def make_plan(
                 return Planned(None, {}, (_stale(),), tuple(rejected))
         fresh = False
         while True:
-            need = _need(context, use_mode, risk, tokens, consent, Role.PLANNER, replaces=failed)
-            planner = route(run.terms, replace(need, unfit=unfit))
+            need = _need(
+                context,
+                use_mode,
+                risk,
+                tokens,
+                consent,
+                Role.PLANNER,
+                replaces=failed,
+                prefer=caller(request),
+            )
+            observed = seen(run.terms) if seen is not None else Signals()
+            signals = replace(observed, unlaunchable=observed.unlaunchable | unsent)
+            planner = route(run.terms, replace(need, unfit=unfit), signals)
+            if planner.preferred and _dear(run, purse, planner):
+                # The caller's planner would take money the run's mandatory work needs.
+                planner = route(run.terms, replace(need, unfit=unfit, prefer=None), signals)
             if planner.model is None:
                 break
             asked = question(run, context, request, planner.model)
@@ -782,7 +938,8 @@ def make_plan(
             unfit |= {planner.model}
         if planner.model is None:
             if failed is None:
-                blocker = Blocker(
+                # Every planner left was passed over; one for want of money says so.
+                blocker = priced or Blocker(
                     code="no_eligible_model", message=f"planner: {planner.why_not}"[:500]
                 )
                 return Planned(None, {}, (blocker,), tuple(rejected))
@@ -793,12 +950,25 @@ def make_plan(
             rejected.append((model, "the question would show more than the bound"))
             break
         try:
-            answer = ask(model, asked, failed)
+            answer = ask(model, asked, failed, reasons=planner.reasons)
         except Exception:
             answer = None
         if isinstance(answer, Unfit):
             rejected.append((model, "the question is more than it can be held to read"))
             unfit |= {model}
+            continue
+        if isinstance(answer, Declined):
+            # No model can be given a place: another planner would be refused alike.
+            return Planned(None, {}, (answer.blocker,), tuple(rejected))
+        if isinstance(answer, Unsent):
+            # Nothing ran. The next is chosen on the run as it is now, when it can be asked.
+            if answer.blocker is not None:
+                priced = answer.blocker
+                rejected.append((model, "not sent: the budget has no money for it"))
+            else:
+                rejected.append((model, "not sent: it cannot be launched or held here"))
+            unsent |= {model}
+            fresh = refresh is None
             continue
         tried += 1
         offered = read(answer, model)
@@ -817,6 +987,8 @@ def make_plan(
             tokens=tokens,
             origin=("model", model),
             clock=clock,
+            signals=seen(run.terms) if seen is not None else None,
+            left=_left(run, purse),
         )
         if found.plan is not None:
             return Planned(

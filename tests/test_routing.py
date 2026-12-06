@@ -31,16 +31,18 @@ from agent_router.contracts.project import ContextConfig, EffectivePolicy, RiskF
 from agent_router.contracts.registry import ModelRegistry
 from agent_router.contracts.result import Blocker
 from agent_router.contracts.run import AgentRun, ModelBinding, NormalizedError, Usage
-from agent_router.contracts.task import BudgetHint, TaskRequest
+from agent_router.contracts.task import BudgetHint, ClientInfo, TaskRequest
 from agent_router.evaluation import prompts
 from agent_router.intake import assess, classify
 from agent_router.ledger import executor as executing
 from agent_router.routing import planning, schedule
+from agent_router.routing import schedule as schedule_module
 from agent_router.routing.route import (
     Limits,
     Need,
     Signals,
     Tokens,
+    caller,
     expected,
     limits,
     route,
@@ -57,6 +59,10 @@ TERMS = DispatchTerms(policy=POLICY, registry=FALLBACK.registry)
 ELIGIBLE = frozenset(FALLBACK.context.eligibility.eligible_models)
 USE = FALLBACK.use_mode
 RUN_TOKENS = Tokens(20_000, 4_000)
+#: A client of no manufacturer. The routes most tests here are about are chosen by cost
+#: alone; the caller's manufacturer is a test of its own.
+CLI = {"name": "cli", "version": "0.1.0"}
+REQUEST = FALLBACK.request.model_copy(update={"client": ClientInfo(**CLI)})
 
 
 def registry(**models: dict[str, Any]) -> ModelRegistry:
@@ -262,6 +268,100 @@ def test_writers_leave_a_reviewer_of_another_maker_for_all_of_their_work() -> No
     ]
 
 
+# --- the caller's manufacturer ----------------------------------------------------------------
+
+
+def from_client(name: str, request: TaskRequest = REQUEST) -> TaskRequest:
+    return request.model_copy(update={"client": ClientInfo(name=name, version="1.0.0")})
+
+
+def test_the_caller_s_manufacturer_is_the_maker_of_its_client() -> None:
+    clients = ("claude-code", "codex", "cli", "other")
+    assert [caller(from_client(name)) for name in clients] == ["anthropic", "openai", None, None]
+
+
+def test_every_step_but_a_review_goes_to_the_caller_s_manufacturer_while_it_has_a_model() -> None:
+    # By cost two subscriptions tie, and the tie goes to the registry's order.
+    plain = route(TERMS, need(Role.IMPLEMENTER))
+    assert (plain.model, plain.preferred) == ("claude-sonnet", False)
+    codex = route(TERMS, need(Role.IMPLEMENTER, prefer="openai"))
+    assert (codex.model, codex.preferred) == ("gpt-codex", True)
+    assert codex.reasons == ("only_qualified", "data_eligibility", "caller_manufacturer")
+    # Dearer than a subscription, it is still the caller's.
+    dearer = route(TERMS, need(Role.IMPLEMENTER, prefer="moonshot"))
+    assert (dearer.model, dearer.expected_usd) == ("kimi-coder", Decimal("0.022"))
+    # Out of quota in this run, or a manufacturer the registry has no model of: the cheapest
+    # of the rest.
+    out = route(
+        TERMS,
+        need(Role.IMPLEMENTER, prefer="openai"),
+        Signals(exhausted=frozenset({"gpt-codex"})),
+    )
+    assert (out.model, out.preferred) == ("claude-sonnet", False)
+    assert out.reasons == (
+        "cheapest_qualified",
+        "data_eligibility",
+        "caller_manufacturer_unavailable",
+    )
+    assert route(TERMS, need(Role.IMPLEMENTER, prefer="mistral")).model == "claude-sonnet"
+    # Its review is priced with it, of another manufacturer.
+    reviewed = route(TERMS, need(Role.IMPLEMENTER, RiskLevel.MEDIUM, prefer="openai"))
+    assert (reviewed.model, reviewed.reviewer) == ("gpt-codex", "claude-sonnet")
+    # A reviewer is chosen by cost among those independent of the work: the caller has no say.
+    review = route(TERMS, need(Role.REVIEWER, prefer="openai"))
+    assert (review.model, review.preferred) == ("claude-sonnet", False)
+    assert not {"caller_manufacturer", "caller_manufacturer_unavailable"} & set(review.reasons)
+    # Nor over what the rules leave: a model of the caller's the run may not give its data to.
+    assert route(TERMS, need(Role.IMPLEMENTER, prefer="google")).model == "claude-sonnet"
+
+
+def test_the_review_is_kept_for_another_manufacturer_than_the_caller_s() -> None:
+    medium = RiskLevel.MEDIUM
+    plain = side(TERMS, [need(Role.IMPLEMENTER, medium)], [need(Role.REVIEWER, medium)])
+    assert plain is not None and plain.manufacturer == "openai"
+    codex = side(
+        TERMS,
+        [need(Role.IMPLEMENTER, medium, prefer="openai")],
+        [need(Role.REVIEWER, medium, prefer="openai")],
+    )
+    assert codex is not None and codex.manufacturer == "anthropic"
+    assert [each.model for each in (*codex.writers, *codex.reviews)] == [
+        "gpt-codex",
+        "claude-sonnet",
+    ]
+    # A review the policy demands comes first: where only the caller's manufacturer has what
+    # it needs, the review is kept for it and the writer goes to another.
+    bare = DispatchTerms(
+        policy=POLICY, registry=registry(**{"claude-sonnet": {"capabilities": ["edit-files"]}})
+    )
+    tooled = side(
+        bare,
+        [need(Role.IMPLEMENTER, medium, prefer="openai")],
+        [need(Role.REVIEWER, medium, capabilities=("read-repo",))],
+    )
+    assert tooled is not None and tooled.manufacturer == "openai"
+    assert [(each.model, each.preferred) for each in tooled.writers] == [("claude-sonnet", False)]
+
+
+def test_the_router_s_own_question_gives_the_reasons_of_its_choice_and_of_its_fallback() -> None:
+    why = executing._why
+    chosen = ("only_qualified", "data_eligibility", "caller_manufacturer_unavailable")
+    assert why(chosen, None) == chosen
+    # A fallback says how the attempt it took over from ended, as the run saw it, in the
+    # place a route gives it; a route's own guess of the cause gives way to it.
+    assert why(chosen, "quota_exhausted") == (
+        "only_qualified",
+        "data_eligibility",
+        "fallback_quota_exhausted",
+        "caller_manufacturer_unavailable",
+    )
+    assert why(("cheapest_qualified", "fallback_after_failure"), "rate_limited") == (
+        "cheapest_qualified",
+        "fallback_after_rate_limit",
+    )
+    assert why((), "internal") == ("cheapest_qualified", "fallback_after_failure")
+
+
 # --- a plan carried out -----------------------------------------------------------------------
 
 
@@ -380,7 +480,7 @@ def accepted(
     models: ModelRegistry | None = None,
     lineage: Lineage | None = None,
 ) -> Accepted:
-    request = request or FALLBACK.request
+    request = request or REQUEST
     identity = FALLBACK.identity.model_copy(
         update={
             "request_fingerprint": request.fingerprint(),
@@ -661,7 +761,7 @@ def test_a_step_to_a_model_that_bills_needs_the_persons_budget() -> None:
         ("change", "gpt-codex", "failed"),
         ("change", "kimi-coder", "succeeded"),
     ]
-    unstated = FALLBACK.request.model_copy(update={"budget": None})
+    unstated = REQUEST.model_copy(update={"budget": None})
     blocked, runner, _ = run(plan(node("change", "implementer")), broken, request=unstated)
     assert blocked.state == "blocked"
     assert codes(blocked) == ["paid_fallback_consent"]
@@ -847,7 +947,7 @@ def test_a_run_whose_terms_are_gone_starts_nothing_more() -> None:
 
 
 def test_a_run_dispatches_nothing_in_plan_mode_or_past_its_depth() -> None:
-    planning_request = FALLBACK.request.model_copy(update={"mode": Mode.PLAN})
+    planning_request = REQUEST.model_copy(update={"mode": Mode.PLAN})
     deep = Lineage(root_run_id="run_" + "c" * 32, parent_run_id="run_" + "d" * 32, depth=1)
     planned = plan(
         node("change", "implementer"),
@@ -895,7 +995,7 @@ def test_a_schedule_is_made_only_from_a_plan_without_blockers_and_its_own_assess
 
 
 def test_a_dispatch_the_budget_has_no_place_for_does_not_start() -> None:
-    poor = FALLBACK.request.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
+    poor = REQUEST.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
     done, runner, _ = run(
         plan(node("change", "implementer")), ended, eligible={"kimi-coder"}, request=poor
     )
@@ -908,7 +1008,7 @@ def test_the_review_the_policy_demands_is_paid_for_and_given_a_place_before_the_
     paid = registry(
         **{"kimi-coder": {"qualify": {"role": "reviewer", "max_risk": "medium", "tier": 1}}}
     )
-    poor = FALLBACK.request.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
+    poor = REQUEST.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
     executed = plan(node("change", "implementer"), node("review", "reviewer", "change"))
     done, runner, _ = run(
         executed,
@@ -1229,7 +1329,7 @@ def test_a_busy_model_the_reserve_was_priced_on_is_waited_for_not_paid_around() 
             "kimi-coder": {"qualify": {"role": "reviewer", "max_risk": "medium", "tier": 1}},
         }
     )
-    poor = FALLBACK.request.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
+    poor = REQUEST.model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal("0.01"))})
     executed = plan(
         node("integrate", "integrator"),
         node("review-a", "reviewer", "integrate"),
@@ -1675,7 +1775,7 @@ def test_a_low_simple_request_goes_to_one_worker_without_a_planner(tmp_path: Pat
             policy=policy_,
             files={"docs/deploy.md": "# Deploy\n"},
         ) as found:
-            request = found.request("execute-text.json", task={"text": text})
+            request = found.request("execute-text.json", client=CLI, task={"text": text})
             built = found.context(request)
             run, who = found.run, found.identity(request)
             got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
@@ -1712,7 +1812,9 @@ def test_a_planner_plans_and_the_router_adds_the_review_the_policy_demands(
     tmp_path: Path,
 ) -> None:
     with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
-        request = found.request("execute-text.json", task={"text": "Tidy the deploy notes."})
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
         built = found.context(request)
         run, who = found.run, found.identity(request)
         got = assess.assess(
@@ -1765,7 +1867,9 @@ def test_a_planner_plans_and_the_router_adds_the_review_the_policy_demands(
 
 def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
     with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
-        request = found.request("execute-text.json", task={"text": "Tidy the deploy notes."})
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
         built = found.context(request)
         run, who = found.run, found.identity(request)
         got = assess.assess(
@@ -1890,7 +1994,7 @@ def test_a_direct_plan_writes_only_the_one_file_the_request_names(tmp_path: Path
         with bench(
             tmp_path / str(number), Sources(), policy="infra-inherit.yaml", files=files
         ) as found:
-            request = found.request("execute-text.json", task={"text": text})
+            request = found.request("execute-text.json", client=CLI, task={"text": text})
             built = found.context(request)
             run, who = found.run, found.identity(request)
             got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
@@ -1912,7 +2016,9 @@ def test_a_review_of_a_writer_is_asked_in_full_also_before_the_policy_demands_it
     tmp_path: Path,
 ) -> None:
     with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
-        request = found.request("execute-text.json", task={"text": "Tidy the deploy notes."})
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
         built = found.context(request)
         run, who = found.run, found.identity(request)
         got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
@@ -1927,13 +2033,16 @@ def test_a_review_of_a_writer_is_asked_in_full_also_before_the_policy_demands_it
     assert by_id["check"].instructions.endswith("Do check.")
 
 
-def test_a_plan_whose_reviews_no_one_maker_can_do_says_so_when_it_is_made(tmp_path: Path) -> None:
-    def changed(run: RunConfiguration, sonnet: list[str]) -> RunConfiguration:
+def test_a_plan_s_reviews_are_each_kept_a_maker_and_one_none_is_left_for_says_so(
+    tmp_path: Path,
+) -> None:
+    def changed(run: RunConfiguration, sonnet: list[str], kimi: list[str]) -> RunConfiguration:
         document = run.snapshot.registry.model_dump(mode="json")
         for entry in document["models"]:
             if entry["id"] == "claude-sonnet":
                 entry["capabilities"] = sonnet
             if entry["id"] == "kimi-coder":
+                entry["capabilities"] = kimi
                 entry["qualifications"].append({"role": "reviewer", "max_risk": "high", "tier": 1})
         models_ = ModelRegistry.parse(document)
         return replace(run, snapshot=replace(run.snapshot, registry=models_))
@@ -1969,9 +2078,12 @@ def test_a_plan_whose_reviews_no_one_maker_can_do_says_so_when_it_is_made(tmp_pa
             ],
         }
     )
+
     made = {}
     with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
-        request = found.request("execute-text.json", task={"text": "Merge the two notes."})
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Merge the two notes."}
+        )
         found_ = found.context(request)
         # A third manufacturer's model may see the data here: it is public.
         seen = found_.eligibility.model_copy(
@@ -1985,16 +2097,32 @@ def test_a_plan_whose_reviews_no_one_maker_can_do_says_so_when_it_is_made(tmp_pa
         got = assess.assess(
             found.run, who, built, request, claim(risk="medium"), clock=lambda: INTAKE_NOW
         )
-        for name, sonnet in (
-            ("split", ["monitoring-read", "edit-files"]),
-            ("one", ["read-repo", "monitoring-read", "edit-files"]),
+        kimi = ["edit-files", "read-repo"]
+        for name, sonnet, kimi_ in (
+            ("split", ["monitoring-read", "edit-files"], kimi),
+            # Codex alone reads the repository then, and Codex is the one writer.
+            ("none", ["monitoring-read", "edit-files"], ["edit-files"]),
+            ("one", ["read-repo", "monitoring-read", "edit-files"], kimi),
         ):
-            run = changed(found.run, sonnet)
+            run = changed(found.run, sonnet, kimi_)
             made[name] = make(run, who, built, request, got, Asker({"claude-sonnet": answer}))
+    # No one manufacturer does every review: each is kept its own, of none of the writers.
     split = made["split"]
-    assert split.plan is not None
-    assert {blocker.code for blocker in split.blockers} == {"missing_independent_review"}
-    assert "no one manufacturer is left to do every review" in split.blockers[0].message
+    assert split.plan is not None and split.blockers == ()
+    assert {node.id: node.routing.model for node in split.plan.nodes if node.routing} == {
+        "a": "gpt-codex",
+        "b": "gpt-codex",
+        "check-a": "kimi-coder",
+        "check-b": "claude-sonnet",
+        "check": "claude-sonnet",
+    }
+    # The first review has no reviewer but Codex, the writers' maker: the reviews say so, and
+    # the writers, which no reviewer of their work would be left for, cannot be routed.
+    none = made["none"]
+    assert none.plan is not None
+    said = {blocker.code: blocker.message for blocker in none.blockers}
+    assert set(said) == {"missing_independent_review", "no_eligible_model"}
+    assert "no one manufacturer is left to do every review" in said["missing_independent_review"]
     one = made["one"]
     assert one.plan is not None and one.blockers == ()
     routed = {node.id: node.routing.model for node in one.plan.nodes if node.routing}
@@ -2030,7 +2158,7 @@ def test_a_direct_plan_is_not_made_of_a_reference_or_of_a_name_that_is_not_exact
         with bench(
             tmp_path / str(number), Sources(), policy="infra-inherit.yaml", files=files
         ) as found:
-            request = found.request("execute-text.json", task={"text": text})
+            request = found.request("execute-text.json", client=CLI, task={"text": text})
             built = found.context(request)
             run, who = found.run, found.identity(request)
             got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
@@ -2041,3 +2169,804 @@ def test_a_direct_plan_is_not_made_of_a_reference_or_of_a_name_that_is_not_exact
         else:
             assert made.plan.origin.source == "direct", text
             assert made.plan.nodes[0].write_scope == scope, text
+
+
+# --- a plan carried out for a caller ----------------------------------------------------------
+
+
+def test_a_run_works_on_its_caller_s_manufacturer_and_is_reviewed_by_another() -> None:
+    executed = plan(node("change", "implementer"), node("review", "reviewer", "change"))
+    for client, writer, reviewer in (
+        ("codex", "gpt-codex", "claude-sonnet"),
+        ("claude-code", "claude-sonnet", "gpt-codex"),
+    ):
+        done, _, _ = run(executed, ended, risk=RiskLevel.MEDIUM, request=from_client(client))
+        assert done.state == "completed", done.blockers
+        assert models(done) == [
+            ("change", writer, "succeeded"),
+            ("review", reviewer, "succeeded"),
+        ]
+        change, review = done.attempts
+        assert "caller_manufacturer" in change.routed.reasons
+        assert "independent_reviewer" in review.routed.reasons
+
+
+def test_a_caller_s_model_out_of_quota_leaves_the_rest_of_the_run_to_another_maker() -> None:
+    def limited(attempt: Attempt) -> AgentRun:
+        if attempt.run.model.registry_id == "gpt-codex":
+            return ended(attempt, "failed", "rate_limited", retryable=True)
+        return ended(attempt)
+
+    done, _, _ = run(
+        plan(node("first", "implementer"), node("then", "implementer", "first")),
+        limited,
+        request=from_client("codex"),
+    )
+    assert done.state == "completed", done.blockers
+    # The failed attempt falls back to what the registry names for it; the next node goes to
+    # the cheapest of the rest.
+    assert models(done) == [
+        ("first", "gpt-codex", "failed"),
+        ("first", "kimi-coder", "succeeded"),
+        ("then", "claude-sonnet", "succeeded"),
+    ]
+    assert [a.routed.reasons[-1] for a in done.attempts] == [
+        "caller_manufacturer",
+        "caller_manufacturer_unavailable",
+        "caller_manufacturer_unavailable",
+    ]
+
+
+def test_a_caller_s_model_busy_with_the_run_s_own_work_is_waited_for() -> None:
+    one_at_a_time = registry(**{"gpt-codex": {"concurrency": 1}})
+    looks = plan(node("look-a", "investigator"), node("look-b", "investigator"))
+    done, runner, _ = run(looks, ended, request=from_client("codex"), models=one_at_a_time)
+    assert done.state == "completed", done.blockers
+    assert [[a.node for a in batch] for batch in runner.batches] == [["look-a"], ["look-b"]]
+    assert {model for _, model, _ in models(done)} == {"gpt-codex"}
+    # By cost alone neither waits: they go to the cheapest that is free.
+    plain, runner, _ = run(looks, ended, models=one_at_a_time)
+    assert [[a.node for a in batch] for batch in runner.batches] == [["look-a", "look-b"]]
+
+
+def test_a_direct_plan_goes_to_the_caller_s_manufacturer(tmp_path: Path) -> None:
+    text = "Tidy the deploy notes in docs/deploy.md."
+    for client, model in (
+        ("codex", "gpt-codex"),
+        ("claude-code", "claude-sonnet"),
+        ("cli", "claude-sonnet"),
+    ):
+        with bench(
+            tmp_path / client,
+            Sources(),
+            policy="infra-inherit.yaml",
+            files={"docs/deploy.md": "# Deploy\n"},
+        ) as found:
+            request = found.request(
+                "execute-text.json",
+                client={"name": client, "version": "1.0.0"},
+                task={"text": text},
+            )
+            built = found.context(request)
+            run_, who = found.run, found.identity(request)
+            got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+            made = make(run_, who, built, request, got, Asker({}))
+        assert made.plan is not None and made.plan.origin.source == "direct"
+        (only,) = made.plan.nodes
+        assert only.routing is not None and only.routing.model == model, only.routing
+
+
+def test_a_planner_is_of_the_caller_s_manufacturer_and_so_is_its_plan_s_work(
+    tmp_path: Path,
+) -> None:
+    text = "Tidy the deploy notes in docs/deploy.md."
+    for client, planner, writer, reviewer in (
+        ("codex", "gpt-codex", "gpt-codex", "claude-sonnet"),
+        ("cli", "claude-sonnet", "claude-sonnet", "gpt-codex"),
+    ):
+        # The project reviews everything: the request is planned, and its change reviewed.
+        with bench(tmp_path / client, Sources(), files={"docs/deploy.md": "# Deploy\n"}) as found:
+            request = found.request(
+                "execute-text.json",
+                client={"name": client, "version": "1.0.0"},
+                task={"text": text},
+            )
+            built = found.context(request)
+            run_, who = planners(found.run), found.identity(request)
+            got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+            asker = Asker({planner: proposed()})
+            made = make(run_, who, built, request, got, asker)
+        assert [model for model, _ in asker.asked] == [planner]
+        assert made.plan is not None and made.blockers == ()
+        routed = {node.id: node.routing.model for node in made.plan.nodes if node.routing}
+        assert (routed["change"], routed["review"]) == (writer, reviewer)
+
+
+#: Codex paid by use at kimi-coder's rates: one attempt of 20,000 tokens in and 4,000 out is
+#: estimated at 0.022 USD.
+PAID_CODEX = {
+    "cost": {"kind": "metered", "input_usd_per_mtok": "0.6", "output_usd_per_mtok": "2.5"},
+    "auth": {"mode": "api_key", "credential": "env:AGENT_ROUTER_TEST_KEY"},
+}
+
+
+def within(client: str, usd: str) -> TaskRequest:
+    return from_client(client).model_copy(update={"budget": BudgetHint(max_cost_usd=Decimal(usd))})
+
+
+def test_the_caller_s_models_are_preferred_only_where_the_budget_allows_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    two = plan(
+        node("first", "implementer"),
+        node("then", "implementer", "first"),
+        node("review", "reviewer", "first", "then"),
+    )
+    paid = registry(**{"gpt-codex": PAID_CODEX})
+    for client, usd, writer, reviewer in (
+        ("codex", "1.00", "gpt-codex", "claude-sonnet"),
+        # On Codex the two writers (0.044 USD) would not fit in 0.03: every writer goes by
+        # cost alone, and the review the policy demands to Codex (0.022 USD), which fits.
+        ("codex", "0.03", "claude-sonnet", "gpt-codex"),
+        ("cli", "0.03", "claude-sonnet", "gpt-codex"),
+    ):
+        done, _, made = run(
+            two, ended, risk=RiskLevel.MEDIUM, request=within(client, usd), models=paid
+        )
+        assert done.state == "completed", (client, usd, done.blockers)
+        assert models(done) == [
+            ("first", writer, "succeeded"),
+            ("then", writer, "succeeded"),
+            ("review", reviewer, "succeeded"),
+        ], (client, usd)
+    # One writer and no money at all: it is decided by cost alone from the start, on the
+    # subscription, with nothing refused.
+    alone = plan(node("change", "implementer"))
+    done, _, made = run(
+        alone,
+        ended,
+        request=from_client("codex"),
+        models=paid,
+        under=policy(max_cost_usd=Decimal(0)),
+    )
+    assert done.state == "completed", done.blockers
+    assert models(done) == [("change", "claude-sonnet", "succeeded")]
+    assert made.unsent == []
+    assert "caller_manufacturer" not in done.attempts[0].routed.reasons
+    # Not foreseen (as what changed since would not be): the budget refuses the caller's paid
+    # model, and the step is decided again by cost alone.
+    monkeypatch.setattr(Schedule, "afford", lambda self, terms: None)
+    done, _, made = run(
+        alone,
+        ended,
+        request=from_client("codex"),
+        models=paid,
+        under=policy(max_cost_usd=Decimal(0)),
+    )
+    assert done.state == "completed", done.blockers
+    assert models(done) == [("change", "claude-sonnet", "succeeded")]
+    assert [each.why for each in made.unsent] == ["budget: ceiling"]
+    assert "caller_manufacturer" not in done.attempts[0].routed.reasons
+
+
+def test_a_plan_the_caller_s_models_would_take_past_the_ceiling_is_routed_by_cost(
+    tmp_path: Path,
+) -> None:
+    def writer(name: str, *after: str) -> dict[str, Any]:
+        return {
+            "id": name,
+            "role": "implementer",
+            "title": name.title(),
+            "instructions": "Tidy them.",
+            "depends_on": list(after),
+            "write_scope": ["docs/deploy.md"],
+            "capabilities": ["edit-files"],
+        }
+
+    look = {
+        "id": "look",
+        "role": "investigator",
+        "title": "Look",
+        "instructions": "Find them.",
+        "capabilities": ["read-repo"],
+    }
+    proposal = json.dumps(
+        {"contract_version": "1", "nodes": [writer("first"), writer("then", "first"), look]}
+    )
+    for client, usd, wrote, reviewed in (
+        ("codex", "1.00", "gpt-codex", "claude-sonnet"),
+        ("codex", "0.03", "claude-sonnet", "gpt-codex"),
+    ):
+        # The project reviews everything: the router adds the review the policy demands.
+        with bench(
+            tmp_path / f"{client}-{usd}", Sources(), files={"docs/deploy.md": "# Deploy\n"}
+        ) as found:
+            request = found.request(
+                "execute-text.json",
+                client={"name": client, "version": "1.0.0"},
+                task={"text": "Tidy the deploy notes."},
+                budget={"max_cost_usd": usd},
+            )
+            built = found.context(request)
+            document = found.run.snapshot.registry.model_dump(mode="json")
+            for entry in document["models"]:
+                if entry["id"] == "gpt-codex":
+                    entry.update(PAID_CODEX)
+                if entry["id"] == "kimi-coder":
+                    entry.update(OPENAI_LOOKS)
+            run_ = replace(
+                found.run,
+                snapshot=replace(found.run.snapshot, registry=ModelRegistry.parse(document)),
+            )
+            who = found.identity(request)
+            # The data may go to the models of the registry as changed.
+            eligibility = run_.eligibility(built.eligibility.max_sensitivity, INTERACTIVE)
+            built = built.model_copy(update={"eligibility": eligibility})
+            got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+            made = make(run_, who, built, request, got, Asker({"claude-sonnet": proposal}))
+        assert made.plan is not None, (client, usd, made.blockers, made.rejected)
+        routed = {
+            node.id: (node.role, node.routing.model) for node in made.plan.nodes if node.routing
+        }
+        # The investigation costs nothing on the caller's manufacturer: it stays there.
+        assert routed == {
+            "first": ("implementer", wrote),
+            "then": ("implementer", wrote),
+            "look": ("investigator", "kimi-coder"),
+            "review": ("reviewer", reviewed),
+        }, (client, usd)
+        (looked,) = (node for node in made.plan.nodes if node.id == "look")
+        assert looked.routing is not None
+        assert "caller_manufacturer" in looked.routing.reason, looked.routing.reason
+
+
+def test_a_writer_leaves_the_one_reviewer_of_a_review_its_plan_asks_for() -> None:
+    document = FALLBACK.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] == "claude-sonnet":
+            entry["qualifications"] = [
+                each for each in entry["qualifications"] if each["role"] != "reviewer"
+            ]
+    only_codex_reviews = ModelRegistry.parse(document)
+    reviewed_ = plan(node("change", "implementer"), node("review", "reviewer", "change"))
+    # At low risk the policy demands no review; the plan asks for one, and only Codex can
+    # do it: the caller's writer is routed away from it, at planning and at dispatch.
+    for client in ("codex", "cli"):
+        done, _, _ = run(reviewed_, ended, request=from_client(client), models=only_codex_reviews)
+        assert done.state == "completed", (client, done.blockers)
+        assert models(done) == [
+            ("change", "claude-sonnet", "succeeded"),
+            ("review", "gpt-codex", "succeeded"),
+        ], client
+    proposal = PlanProposal(
+        contract_version="1",
+        nodes=(
+            ProposedNode(
+                id="change",
+                role="implementer",
+                title="Change",
+                instructions="Tidy them.",
+                write_scope=("docs/deploy.md",),
+                capabilities=("edit-files",),
+            ),
+            ProposedNode(
+                id="review",
+                role="reviewer",
+                title="Review",
+                instructions=planning.REVIEW_INSTRUCTIONS,
+                depends_on=("change",),
+            ),
+        ),
+    )
+    routes = planning._routes(
+        proposal,
+        DispatchTerms(policy=POLICY, registry=only_codex_reviews),
+        FALLBACK.context,
+        USE,
+        RiskLevel.LOW,
+        RUN_TOKENS,
+        False,
+        "openai",
+    )
+    assert {node_id: each.model for node_id, each in routes.items()} == {
+        "change": "claude-sonnet",
+        "review": "gpt-codex",
+    }
+
+
+def test_a_planner_the_asker_did_not_send_the_question_to_is_no_try(tmp_path: Path) -> None:
+    with bench(tmp_path, Sources(), files={"docs/deploy.md": "# Deploy\n"}) as found:
+        request = found.request(
+            "execute-text.json",
+            client={"name": "codex", "version": "1.0.0"},
+            task={"text": "Tidy the deploy notes."},
+        )
+        built = found.context(request)
+        run_, who = planners(found.run), found.identity(request)
+        got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        asker = Asker({"gpt-codex": classify.UNSENT, "claude-sonnet": proposed()})
+        made = make(run_, who, built, request, got, asker, tries=1)
+    # Not sent (it cannot be launched or held here): the next planner is asked as a first
+    # choice, not as its fallback, and the one try is its.
+    assert [model for model, _ in asker.asked] == ["gpt-codex", "claude-sonnet"]
+    assert asker.replaced == [None, None]
+    assert made.plan is not None and made.plan.origin.model == "claude-sonnet"
+    assert ("gpt-codex", "not sent: it cannot be launched or held here") in made.rejected
+    assert "caller_manufacturer" in asker.reasons[0]
+    assert "caller_manufacturer_unavailable" in asker.reasons[1]
+    # A planner the run saw run out is not asked.
+    with bench(tmp_path / "seen", Sources(), files={"docs/deploy.md": "# Deploy\n"}) as found:
+        request = found.request(
+            "execute-text.json",
+            client={"name": "codex", "version": "1.0.0"},
+            task={"text": "Tidy the deploy notes."},
+        )
+        built = found.context(request)
+        run_, who = planners(found.run), found.identity(request)
+        got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        asker = Asker({"claude-sonnet": proposed()})
+        made = make(
+            run_,
+            who,
+            built,
+            request,
+            got,
+            asker,
+            seen=lambda _: Signals(exhausted=frozenset({"gpt-codex"})),
+        )
+    assert [model for model, _ in asker.asked] == ["claude-sonnet"]
+    assert made.plan is not None
+    # Nor are its nodes routed to it: the investigator goes to the cheapest of the rest.
+    routed = {node.id: node.routing.model for node in made.plan.nodes if node.routing}
+    assert routed["look"] == "claude-haiku"
+
+
+def _qualification(model: str, role: str) -> dict[str, Any]:
+    entry = FALLBACK.registry.get(model)
+    assert entry is not None
+    found = next(each for each in entry.qualifications if each.role == role)
+    return found.model_dump(mode="json")
+
+
+def test_a_plan_with_no_review_keeps_the_caller_s_models_where_the_rest_still_fits() -> None:
+    # Only Codex integrates. On Codex the change and the merge (0.044 USD) would not fit in
+    # 0.03: the change goes by cost alone, and the merge, which costs the same either way,
+    # stays the caller's.
+    chain = plan(node("change", "implementer"), node("merge", "integrator", "change"))
+    paid = registry(**{"gpt-codex": PAID_CODEX})
+    for client, usd, change in (
+        ("codex", "1.00", "gpt-codex"),
+        ("codex", "0.03", "claude-sonnet"),
+        ("cli", "0.03", "claude-sonnet"),
+    ):
+        done, _, made = run(chain, ended, request=within(client, usd), models=paid)
+        assert done.state == "completed", (client, usd, done.blockers)
+        assert models(done) == [
+            ("change", change, "succeeded"),
+            ("merge", "gpt-codex", "succeeded"),
+        ], (client, usd)
+        assert made.unsent == [], (client, usd)
+    first, merge = done.attempts
+    assert not {"caller_manufacturer", "caller_manufacturer_unavailable"} & set(
+        first.routed.reasons
+    )
+    done, _, _ = run(chain, ended, request=within("codex", "0.03"), models=paid)
+    first, merge = done.attempts
+    assert "caller_manufacturer" not in first.routed.reasons
+    assert merge.routed.reasons[-1] == "caller_manufacturer"
+
+
+def test_a_ceiling_lowered_after_admission_is_the_one_the_caller_s_models_must_fit() -> None:
+    # A paid Haiku is Anthropic's only reviewer; Sonnet still writes on the subscription.
+    document = FALLBACK.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] == "claude-sonnet":
+            entry["qualifications"] = [
+                each for each in entry["qualifications"] if each["role"] != "reviewer"
+            ]
+        if entry["id"] == "claude-haiku":
+            entry.update(PAID_CODEX)
+            entry["qualifications"].append(_qualification("claude-sonnet", "reviewer"))
+    paid_review = ModelRegistry.parse(document)
+    reviewed_ = plan(node("change", "implementer"), node("review", "reviewer", "change"))
+    lowered = DispatchTerms(policy=policy(max_cost_usd=Decimal(0)), registry=paid_review)
+    # Admitted with a dollar, then the operator's ceiling is 0: on Codex the change would
+    # leave the review to the paid Haiku. Both free, the other way round, from the start.
+    for client in ("codex", "cli"):
+        done, _, made = run(
+            reviewed_,
+            ended,
+            risk=RiskLevel.MEDIUM,
+            request=within(client, "1.00"),
+            models=paid_review,
+            terms=lambda: lowered,
+        )
+        assert done.state == "completed", (client, done.blockers)
+        assert models(done) == [
+            ("change", "claude-sonnet", "succeeded"),
+            ("review", "gpt-codex", "succeeded"),
+        ], client
+        assert made.unsent == [], client
+
+
+def test_review_reserves_are_replaced_together_whatever_their_order() -> None:
+    # The first review's reserve is raised and the second's lowered: one after the other, the
+    # first would not fit beside the second's old amount; together they do.
+    executed = plan(
+        node("change", "implementer"),
+        node("first", "reviewer", "change"),
+        node("second", "reviewer", "change"),
+    )
+    found = accepted(executed, risk=RiskLevel.MEDIUM, request=within("cli", "0.03"))
+    budgets = Budgets(MemoryUsageStore())
+    budgets.open(found.identity, found.request, found.run.policy, found.run.snapshot.registry, NOW)
+    terms, run_id = found.run.terms, found.identity.run_id
+    version = terms.policy.version
+    old = {"first": Decimal(0), "second": Decimal("0.012")}
+    budgets.keep_all(run_id, old, NOW, policy=terms.policy)
+    kept = {node_id: (usd, version) for node_id, usd in old.items()}
+    blocked: list[object] = []
+
+    class Wanting:
+        identity = found.identity
+
+        def reserves(self, _: DispatchTerms) -> dict[str, Decimal]:
+            return {"first": Decimal("0.024"), "second": Decimal(0)}
+
+        def block(self, blocker: object) -> None:
+            blocked.append(blocker)
+
+        def blocked_by(self, refusal: object) -> None:
+            blocked.append(refusal)
+
+    schedule_module._keep(Wanting(), budgets, terms, kept, lambda: NOW)  # type: ignore[arg-type]
+    assert blocked == []
+    reserves = {each.node: each.usd for each in budgets.account(run_id).reserves}
+    assert reserves == {"first": Decimal("0.024"), "second": Decimal(0)}
+    assert kept == {node_id: (usd, version) for node_id, usd in reserves.items()}
+
+
+def test_past_a_ceiling_lowered_below_what_was_charged_what_costs_nothing_still_fits() -> None:
+    # Only a paid Haiku investigates. Its look is charged; then the operator's ceiling is 0.
+    # The change and the review cost nothing on the subscriptions: Codex keeps its own
+    # writer, with its reason, and the review is Anthropic's; nothing is refused.
+    document = FALLBACK.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] in ("kimi-coder", "gpt-codex"):
+            entry["qualifications"] = [
+                each for each in entry["qualifications"] if each["role"] != "investigator"
+            ]
+        if entry["id"] == "claude-haiku":
+            entry.update(PAID_CODEX)
+    paid_look = ModelRegistry.parse(document)
+    executed = plan(
+        node("look", "investigator"),
+        node("change", "implementer", "look"),
+        node("review", "reviewer", "change"),
+    )
+    normal = DispatchTerms(policy=POLICY, registry=paid_look)
+    lowered = DispatchTerms(policy=policy(max_cost_usd=Decimal(0)), registry=paid_look)
+    for risk in (RiskLevel.LOW, RiskLevel.MEDIUM):
+        for client, change, review in (
+            ("codex", "gpt-codex", "claude-sonnet"),
+            ("cli", "claude-sonnet", "gpt-codex"),
+        ):
+            looked: list[str] = []
+
+            def dispatch(attempt: Attempt, looked: list[str] = looked) -> AgentRun:
+                looked.append(attempt.run.node)
+                return ended(attempt)
+
+            def terms(looked: list[str] = looked) -> DispatchTerms:
+                return lowered if looked else normal
+
+            done, _, made = run(
+                executed,
+                dispatch,
+                risk=risk,
+                request=within(client, "1.00"),
+                models=paid_look,
+                terms=terms,
+            )
+            assert done.state == "completed", (risk, client, done.blockers)
+            assert models(done) == [
+                ("look", "claude-haiku", "succeeded"),
+                ("change", change, "succeeded"),
+                ("review", review, "succeeded"),
+            ], (risk, client)
+            assert made.unsent == []
+            reasons = done.attempts[1].routed.reasons
+            assert ("caller_manufacturer" in reasons) is (client == "codex"), (risk, client)
+
+
+def test_a_writer_after_a_review_is_not_counted_among_the_work_it_reviews() -> None:
+    document = FALLBACK.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] == "claude-sonnet":
+            entry["qualifications"] = [
+                each for each in entry["qualifications"] if each["role"] != "reviewer"
+            ]
+    only_codex_reviews = ModelRegistry.parse(document)
+    # Only Codex reviews and integrates; the merge comes after the review and adds nothing
+    # it reads. The change leaves the review its one reviewer, at dispatch and at planning.
+    chain = plan(
+        node("change", "implementer"),
+        node("review", "reviewer", "change"),
+        node("merge", "integrator", "review"),
+    )
+    for client in ("codex", "cli"):
+        done, _, _ = run(chain, ended, request=from_client(client), models=only_codex_reviews)
+        assert done.state == "completed", (client, done.blockers)
+        assert models(done) == [
+            ("change", "claude-sonnet", "succeeded"),
+            ("review", "gpt-codex", "succeeded"),
+            ("merge", "gpt-codex", "succeeded"),
+        ], client
+    proposal = PlanProposal(
+        contract_version="1",
+        nodes=(
+            ProposedNode(
+                id="change",
+                role="implementer",
+                title="Change",
+                instructions="Tidy them.",
+                write_scope=("docs/deploy.md",),
+                capabilities=("edit-files",),
+            ),
+            ProposedNode(
+                id="review",
+                role="reviewer",
+                title="Review",
+                instructions=planning.REVIEW_INSTRUCTIONS,
+                depends_on=("change",),
+            ),
+            ProposedNode(
+                id="merge",
+                role="integrator",
+                title="Merge",
+                instructions="Merge them.",
+                depends_on=("review",),
+                write_scope=("docs/deploy.md",),
+                capabilities=("edit-files",),
+            ),
+        ),
+    )
+    routes = planning._routes(
+        proposal,
+        DispatchTerms(policy=POLICY, registry=only_codex_reviews),
+        FALLBACK.context,
+        USE,
+        RiskLevel.LOW,
+        RUN_TOKENS,
+        False,
+        "openai",
+    )
+    assert {node_id: each.model for node_id, each in routes.items()} == {
+        "change": "claude-sonnet",
+        "review": "gpt-codex",
+        "merge": "gpt-codex",
+    }
+
+
+def test_two_reviews_with_a_writer_between_them_are_each_kept_their_own_maker() -> None:
+    # Only Codex reads monitoring, so only Codex does the first review; only Codex integrates,
+    # after it. Kimi reviews too. The first review reads the change, the second the change
+    # and the merge: Codex is kept for the first, Kimi for the second, and the merge, which
+    # the first never reads, is Codex's. One maker for both reviews would leave no route.
+    capabilities = FALLBACK.registry.get("gpt-codex").capabilities  # type: ignore[union-attr]
+    models_ = registry(
+        **{
+            "gpt-codex": {"capabilities": sorted({*capabilities, "monitoring-read"})},
+            "kimi-coder": {"qualify": {"role": "reviewer", "max_risk": "high", "tier": 1}},
+        }
+    )
+    expected_ = {
+        "change": "claude-sonnet",
+        "review-a": "gpt-codex",
+        "merge": "gpt-codex",
+        "review-b": "kimi-coder",
+    }
+    chain = (
+        node("change", "implementer"),
+        node("review-a", "reviewer", "change", capabilities=("monitoring-read",)),
+        node("merge", "integrator", "review-a"),
+        node("review-b", "reviewer", "merge"),
+    )
+    for risk in (RiskLevel.LOW, RiskLevel.MEDIUM):
+        for client in ("codex", "cli"):
+            done, _, _ = run(
+                plan(*chain), ended, request=from_client(client), models=models_, risk=risk
+            )
+            assert done.state == "completed", (risk, client, done.blockers)
+            assert {each[0]: each[1] for each in models(done)} == expected_, (risk, client)
+            routes = planning._routes(
+                PlanProposal(contract_version="1", nodes=chain),
+                DispatchTerms(policy=POLICY, registry=models_),
+                FALLBACK.context,
+                USE,
+                risk,
+                RUN_TOKENS,
+                True,
+                caller(from_client(client)),
+            )
+            assert {node_id: each.model for node_id, each in routes.items()} == expected_
+
+
+#: Kimi made an investigator of OpenAI's on the Codex subscription: free, as Haiku is.
+OPENAI_LOOKS = {
+    "manufacturer": "openai",
+    "provider": "openai",
+    "runtime_adapter": "codex",
+    "auth": {"mode": "native_subscription", "credential": "native:alice-codex"},
+    "account": "alice-codex",
+    "max_sensitivity": "confidential",
+    "use_modes": next(
+        entry["use_modes"]
+        for entry in FALLBACK.registry.model_dump(mode="json")["models"]
+        if entry["id"] == "gpt-codex"
+    ),
+    "cost": {"kind": "subscription"},
+    "qualifications": [_qualification("gpt-codex", "investigator")],
+}
+
+
+def test_a_step_whose_preference_costs_nothing_keeps_it_when_others_cannot() -> None:
+    four = plan(
+        node("first", "implementer"),
+        node("then", "implementer", "first"),
+        node("review", "reviewer", "first", "then"),
+        node("look", "investigator"),
+    )
+    paid = registry(**{"gpt-codex": PAID_CODEX, "kimi-coder": OPENAI_LOOKS})
+    # The writers go by cost alone to fit 0.03; the investigation costs nothing on either
+    # manufacturer, and stays the caller's.
+    done, _, made = run(
+        four, ended, risk=RiskLevel.MEDIUM, request=within("codex", "0.03"), models=paid
+    )
+    assert done.state == "completed", done.blockers
+    assert sorted(models(done)) == [
+        ("first", "claude-sonnet", "succeeded"),
+        ("look", "kimi-coder", "succeeded"),
+        ("review", "gpt-codex", "succeeded"),
+        ("then", "claude-sonnet", "succeeded"),
+    ]
+    look = next(each for each in done.attempts if each.node == "look")
+    assert look.routed.reasons[-1] == "caller_manufacturer"
+    assert made.unsent == []
+
+
+def _metered(run: RunConfiguration, **prices: tuple[str, str]) -> ModelRegistry:
+    """Each named model a planner paid by use at (in, out) USD a million tokens."""
+    document = run.snapshot.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] not in prices:
+            continue
+        if not any(each["role"] == "planner" for each in entry["qualifications"]):
+            entry["qualifications"].append({"role": "planner", "max_risk": "high", "tier": 1})
+        entry["auth"] = {"mode": "api_key", "credential": "env:AGENT_ROUTER_TEST_KEY"}
+        into, out = prices[entry["id"]]
+        entry["cost"] = {"kind": "metered", "input_usd_per_mtok": into, "output_usd_per_mtok": out}
+    return ModelRegistry.parse(document)
+
+
+def test_the_planner_after_one_not_sent_is_routed_on_the_run_as_it_is_now(
+    tmp_path: Path,
+) -> None:
+    with bench(tmp_path, Sources(), files={"docs/deploy.md": "# Deploy\n"}) as found:
+        request = found.request(
+            "execute-text.json",
+            client=CLI,
+            task={"text": "Tidy the deploy notes."},
+            budget={"max_cost_usd": "1.00"},
+        )
+        built = found.context(request)
+        base, who = found.run, found.identity(request)
+        # At the run's prices gpt-codex is the cheaper of the two paid planners; at the
+        # operator's of the moment, claude-haiku.
+        run_ = replace(
+            base,
+            snapshot=replace(
+                base.snapshot,
+                registry=_metered(
+                    base, **{"gpt-codex": ("0.5", "2.0"), "claude-haiku": ("0.6", "2.5")}
+                ),
+            ),
+        )
+        today = replace(
+            run_,
+            today=replace(
+                base.snapshot,
+                registry=_metered(
+                    base, **{"gpt-codex": ("3", "15"), "claude-haiku": ("0.6", "2.5")}
+                ),
+            ),
+        )
+        got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        asker = Asker({"claude-sonnet": classify.UNSENT, "claude-haiku": proposed()})
+        made = make(run_, who, built, request, got, asker, tries=1, refresh=lambda: today)
+    assert [model for model, _ in asker.asked] == ["claude-sonnet", "claude-haiku"]
+    assert asker.replaced == [None, None]
+    assert made.plan is not None and made.plan.origin.model == "claude-haiku"
+    assert asker.reasons[1][0] == "cheapest_qualified"
+
+
+def test_the_planner_and_the_plan_spend_only_what_the_run_has_left(tmp_path: Path) -> None:
+    with bench(tmp_path, Sources(), files={"docs/deploy.md": "# Deploy\n"}) as found:
+        request = found.request(
+            "execute-text.json",
+            client={"name": "codex", "version": "1.0.0"},
+            task={"text": "Tidy the deploy notes."},
+            budget={"max_cost_usd": "1.00"},
+        )
+        built = found.context(request)
+        base, who = found.run, found.identity(request)
+        # Codex, the caller's, plans and writes paid by use; Sonnet on the subscription.
+        run_ = replace(
+            base,
+            snapshot=replace(base.snapshot, registry=_metered(base, **{"gpt-codex": ("3", "15")})),
+        )
+        got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        made = {}
+        for name, purse in (
+            ("spare", (Decimal("1"), Decimal("0"))),
+            # All that is left is what the work needs: the planner's question takes none of it.
+            ("needed", (Decimal("1"), Decimal("1"))),
+            # 0.12 USD left, what the plan costs at its cheapest: the plan's routes fit in it,
+            # not in the request's dollar.
+            ("short", (Decimal("0.12"), Decimal("0"))),
+        ):
+            asker = Asker({"gpt-codex": proposed(), "claude-sonnet": proposed()})
+            planned = make(run_, who, built, request, got, asker, purse=lambda _, held=purse: held)
+            assert planned.plan is not None, (name, planned.blockers)
+            routed = {node.id: node.routing.model for node in planned.plan.nodes if node.routing}
+            made[name] = (asker.asked[0][0], routed)
+    preferred = {"look": "gpt-codex", "change": "gpt-codex", "review": "claude-sonnet"}
+    assert made["spare"] == ("gpt-codex", preferred)
+    assert made["needed"] == ("claude-sonnet", preferred)
+    # The change keeps the caller's model; the look, which no longer fits beside it, is free.
+    assert made["short"] == ("gpt-codex", {**preferred, "look": "claude-haiku"})
+
+
+def test_planners_all_passed_over_for_want_of_money_block_on_the_budget(tmp_path: Path) -> None:
+    with bench(tmp_path, Sources(), files={"docs/deploy.md": "# Deploy\n"}) as found:
+        request = found.request(
+            "execute-text.json",
+            client={"name": "codex", "version": "1.0.0"},
+            task={"text": "Tidy the deploy notes."},
+        )
+        built = found.context(request)
+        run_, who = planners(found.run), found.identity(request)
+        got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        short = Blocker(code="budget_exhausted", message="budget (ceiling): needed 0.02 USD")
+        priced = classify.Unsent(short)
+        asker = Asker({"gpt-codex": priced, "claude-sonnet": priced})
+        made = make(run_, who, built, request, got, asker)
+        # One not sent for another reason is passed over as before, and not called money.
+        other = Asker({"gpt-codex": classify.UNSENT, "claude-sonnet": classify.UNSENT})
+        unlaunched = make(run_, who, built, request, got, other)
+    # Each is passed over, and the next tried: the budget, not the models, is why none ran.
+    assert [model for model, _ in asker.asked] == ["gpt-codex", "claude-sonnet"]
+    assert made.plan is None and made.blockers == (short,)
+    assert ("gpt-codex", "not sent: the budget has no money for it") in made.rejected
+    assert unlaunched.plan is None
+    assert [blocker.code for blocker in unlaunched.blockers] == ["no_eligible_model"]
+
+
+def test_a_plan_question_the_run_may_not_send_at_all_blocks_with_its_reason(
+    tmp_path: Path,
+) -> None:
+    with bench(tmp_path, Sources(), files={"docs/deploy.md": "# Deploy\n"}) as found:
+        request = found.request(
+            "execute-text.json",
+            client={"name": "codex", "version": "1.0.0"},
+            task={"text": "Tidy the deploy notes."},
+        )
+        built = found.context(request)
+        run_, who = planners(found.run), found.identity(request)
+        got = assess.assess(run_, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        out = Blocker(code="budget_exhausted", message="the run has no dispatch left")
+        asker = Asker({"gpt-codex": classify.Declined(out), "claude-sonnet": proposed()})
+        made = make(run_, who, built, request, got, asker)
+    # Another planner would be refused alike: none is asked.
+    assert [model for model, _ in asker.asked] == ["gpt-codex"]
+    assert made.plan is None and made.blockers == (out,)

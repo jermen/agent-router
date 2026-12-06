@@ -89,13 +89,13 @@ What it holds to:
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Protocol, cast
 
-from ..budget.account import BudgetError, BudgetRefused
+from ..budget.account import BudgetError, BudgetRefused, NoAccount
 from ..budget.service import Budgets
 from ..config.resolve import Refused, RunConfiguration
 from ..contracts import ErrorCode
@@ -119,14 +119,16 @@ from ..contracts.telemetry import DispatchKind
 from ..intake.assess import digest
 from ..intake.context import bound
 from ..review import ROUNDS, fixers
-from .planning import REVIEW_INSTRUCTIONS, Planned, plan_content, reviewed
-from .route import Need, Routed, Side, Signals, Tokens, route, side
+from .planning import REVIEW_INSTRUCTIONS, Planned, downstream, plan_content, reviewed, topological
+from .route import Need, Routed, Side, Signals, Tokens, better, caller, route, side
 
 #: Errors that say the model is unavailable to the run, not that the work failed.
 _UNAVAILABLE: dict[str, Literal["rate_limited", "quota_exhausted"]] = {
     "quota_exhausted": "quota_exhausted",
     "rate_limited": "rate_limited",
 }
+#: Refusals of the budget for want of money, rather than of a place.
+_MONEY = frozenset({"ceiling", "required_reserve"})
 #: The states a dispatch ends in.
 _ENDED = frozenset({"succeeded", "failed", "cancelled", "uncertain"})
 McpProfile = Literal["classifier", "planner", "reviewer", "worker"]
@@ -196,6 +198,8 @@ class _Node:
     fixing: bool = False
     #: How many times reviews sent it back.
     sent: int = 0
+    #: Decided by cost alone: the budget gave the caller's manufacturer's model no place.
+    thrifty: bool = False
 
     @property
     def role(self) -> Role:
@@ -322,6 +326,9 @@ class Schedule:
         self.sensitivity = context.eligibility.max_sensitivity
         self.eligible = frozenset(context.eligibility.eligible_models)
         self.consent = request.budget is not None and request.budget.max_cost_usd > 0
+        #: The manufacturer of the client the task came from, which every node but a
+        #: review prefers (``route.caller``).
+        self.prefer = caller(request)
         self.base_revision = identity.workspace.base_revision
         self._head = head or (lambda: self.base_revision)
         self.use_mode = use_mode
@@ -339,6 +346,10 @@ class Schedule:
         #: The terms the last decision was made on.
         self.terms: DispatchTerms = run.terms
         self.nodes = {node.id: _Node(node) for node in plan.nodes}
+        #: For each node, the nodes that depend on it, transitively: a writer after a review
+        #: never adds to the work the review reads.
+        self.later = downstream(plan.nodes)
+        self.order = tuple(node.id for node in topological(plan.nodes))
         #: For each review of the gate's, the writers whose work it reviews: a reviewer
         #: after writers and asked in the router's words (``planning._with_review``).
         self.reviews = {
@@ -347,6 +358,16 @@ class Schedule:
             if writers and self.nodes[reviewer].plan.instructions.startswith(REVIEW_INSTRUCTIONS)
         }
         self.exhausted: set[str] = set()
+        #: What the run observed beside its schedule, under the terms of a decision: the
+        #: models its own questions saw run out, and those it cannot launch here.
+        self.seen: Callable[[DispatchTerms], Signals] = lambda _: Signals()
+        #: What the run may still hold for work to come under some terms (``drive``): the
+        #: lower of its ceiling and the policy's in force, less what counts against it now;
+        #: ``None`` when that is not known.
+        self.left: Callable[[DispatchTerms], Decimal | None] = lambda _: None
+        #: The nodes still to come that prefer the caller's manufacturer (``afford``);
+        #: ``None``: every one of them.
+        self.preferring: frozenset[str] | None = None
         #: Decided and not ended: being launched, or launched and running.
         self.running: dict[str, Attempt] = {}
         self.started: set[str] = set()
@@ -514,6 +535,9 @@ class Schedule:
             tried=frozenset(end.model.registry_id for end in node.ends),
             review_capabilities=self._wanted(node.plan.id),
             reads=reads,
+            prefer=self.prefer
+            if not node.thrifty and (self.preferring is None or node.plan.id in self.preferring)
+            else None,
         )
 
     def _again(self) -> dict[str, str]:
@@ -555,6 +579,15 @@ class Schedule:
             found |= {each.manufacturer for each in done + running}
         return frozenset(found)
 
+    def _signals(self, terms: DispatchTerms, running: Mapping[str, int] | None = None) -> Signals:
+        """What the run observed of its models, its schedule's ends and its own questions'."""
+        outside = self.seen(terms)
+        return Signals(
+            exhausted=frozenset(self.exhausted) | outside.exhausted,
+            running=dict(running or {}),
+            unlaunchable=outside.unlaunchable,
+        )
+
     def _option(self, node: _Node, terms: DispatchTerms, revision: str | None = None) -> Need:
         """What a node's next attempt asks for: a fallback, or the retry left when there is none.
 
@@ -562,34 +595,67 @@ class Schedule:
         decision itself.
         """
         need = self._need(node, revision)
-        if node.last is not None and need.replaces == node.last:
-            seen = Signals(exhausted=frozenset(self.exhausted))
-            if route(terms, need, seen).model is None:
-                return replace(need, replaces=None, cause=None, only=node.last)
+        if (
+            node.last is not None
+            and need.replaces == node.last
+            and route(terms, need, self._signals(terms)).model is None
+        ):
+            return replace(need, replaces=None, cause=None, only=node.last)
         return need
 
-    def _side(self, terms: DispatchTerms) -> tuple[Side | None, list[_Node]]:
-        """The manufacturer kept for the reviews still to come, and those reviews.
+    def afford(self, terms: DispatchTerms) -> None:
+        """Which nodes still to come prefer the caller's manufacturer (``preferring``).
 
-        Of the writers still waiting, with the writes done or running fixed.
+        Every one of them while one attempt of every node still waiting fits in
+        what the run may still hold (``left``). Otherwise, from the cheapest
+        routes, node by node in the order of the plan's dependencies, each that
+        prefers does so while all of it still fits: a node whose preference
+        costs nothing more keeps it. Asked before every round (``drive``): money
+        a dispatch gave back, or a ceiling lowered since, is counted.
         """
-        fixed = {
-            end.model.manufacturer
-            for node in self.nodes.values()
-            if node.role in WRITING_ROLES
-            for end in node.ends
-            if end.state == "succeeded"
-        }
-        fixed |= {
-            attempt.run.model.manufacturer
-            for attempt in self.running.values()
-            if attempt.run.role in WRITING_ROLES
-        }
-        writers = [
-            node
-            for node in self.nodes.values()
-            if node.role in WRITING_ROLES and node.state == "waiting"
-        ]
+        self.preferring = None
+        if self.prefer is None:
+            return
+        left = self.left(terms)
+        if left is None or self._cost(terms) <= left:
+            return
+        chosen: frozenset[str] = frozenset()
+        self.preferring = chosen
+        if self._cost(terms) > left:
+            return  # Not even by cost alone: the budget says what blocks.
+        for node_id in self.order:
+            node = self.nodes[node_id]
+            if node.state != "waiting" or node.role is Role.REVIEWER:
+                continue
+            self.preferring = chosen | {node_id}
+            if self._cost(terms) <= left:
+                chosen = self.preferring
+        self.preferring = chosen
+
+    def _cost(self, terms: DispatchTerms) -> Decimal:
+        """One attempt of every node still waiting, as each would be routed now."""
+        kept, writers, reviews = self._side(terms)
+        total = Decimal(0)
+        sided: set[str] = set()
+        if kept is not None:
+            total += kept.usd
+            sided = {node.plan.id for node in (*writers, *reviews)}
+        seen = self._signals(terms)
+        for node in self.nodes.values():
+            if node.state == "waiting" and node.plan.id not in sided:
+                total += route(terms, self._option(node, terms), seen).attempt_usd or Decimal(0)
+        return total
+
+    def _side(self, terms: DispatchTerms) -> tuple[Side | None, list[_Node], list[_Node]]:
+        """The manufacturers kept for the reviews still to come, the writers they bind, and those
+        reviews.
+
+        Of the writers still waiting whose work a review still to come may read:
+        not one that comes after every one of them (``later``). Each writer is
+        kept away only from the manufacturers of the reviews that may read it,
+        and each review from those of the writes done or running that it may
+        read (``route.side``).
+        """
         # A review in a round of a request for changes is on its model already (``bound``).
         reviews = [
             node
@@ -597,15 +663,49 @@ class Schedule:
             if node.state == "waiting" and self.reviews.get(node.plan.id) and node.bound is None
         ]
         if not reviews:
-            return None, []
+            return None, [], []
+
+        def readers(node_id: str) -> frozenset[int]:
+            """The reviews (by index) that may read a writer's work: not those it comes after."""
+            return frozenset(
+                index
+                for index, review in enumerate(reviews)
+                if node_id not in self.later[review.plan.id]
+            )
+
+        # Each review is independent of the writes done or running that it may read.
+        fixed_by = [
+            frozenset(
+                {
+                    end.model.manufacturer
+                    for node in self.nodes.values()
+                    if node.role in WRITING_ROLES and node.plan.id not in self.later[review.plan.id]
+                    for end in node.ends
+                    if end.state == "succeeded"
+                }
+                | {
+                    attempt.run.model.manufacturer
+                    for attempt in self.running.values()
+                    if attempt.run.role in WRITING_ROLES
+                    and attempt.node not in self.later[review.plan.id]
+                }
+            )
+            for review in reviews
+        ]
+        writers = [
+            node
+            for node in self.nodes.values()
+            if node.role in WRITING_ROLES and node.state == "waiting" and readers(node.plan.id)
+        ]
         kept = side(
             terms,
             [self._option(node, terms) for node in writers],
             [self._option(node, terms) for node in reviews],
-            fixed=frozenset(fixed),
-            signals=Signals(exhausted=frozenset(self.exhausted)),
+            signals=self._signals(terms),
+            reads=[readers(node.plan.id) for node in writers],
+            fixed_by=fixed_by,
         )
-        return kept, reviews
+        return kept, writers, reviews
 
     def _decide(
         self, terms: DispatchTerms, node: _Node, chosen: list[Attempt]
@@ -647,19 +747,23 @@ class Schedule:
             self._block_node(node, prompt.code, prompt.message)
             return None
         need = self._option(node, terms, revision)
-        if role in WRITING_ROLES and self.demanded(terms):
-            kept, reviews = self._side(terms)
-            if reviews and kept is None:
-                self._block_node(
-                    node,
-                    "missing_independent_review",
-                    f"node '{node.plan.id}': no reviewer independent of every writer "
-                    "would be left for the review the policy demands",
-                )
-                return None
-            if kept is not None:
-                need = replace(need, keep_for_review=kept.manufacturer)
-        signals = Signals(frozenset(self.exhausted), busy)
+        if role in WRITING_ROLES:
+            # The reviews still to come keep a manufacturer free, demanded or only planned:
+            # a writer on the caller's model may otherwise take the one reviewer there is.
+            # A writer after every one of them adds nothing they read: it is not bound.
+            kept, writers, reviews = self._side(terms)
+            if node in writers:
+                if kept is None and self.demanded(terms):
+                    self._block_node(
+                        node,
+                        "missing_independent_review",
+                        f"node '{node.plan.id}': no reviewer independent of every writer "
+                        "would be left for the review the policy demands",
+                    )
+                    return None
+                if kept is not None:
+                    need = replace(need, keep_for_review=kept.away[writers.index(node)])
+        signals = self._signals(terms, busy)
         # No fallback can be had: the retry its failure allows is the last attempt (``_option``).
         replaces = need.replaces
         routed = route(terms, need, signals)
@@ -668,13 +772,11 @@ class Schedule:
             if (
                 free.model is not None
                 and free.model != routed.model
-                and (
-                    routed.model is None
-                    or (routed.expected_usd or Decimal(0)) > (free.expected_usd or Decimal(0))
-                )
+                and (routed.model is None or better(free, routed))
             ):
                 # The model it would have is busy with the run's own work: an end
-                # frees it. The run's own occupancy never makes it pay more.
+                # frees it. The run's own occupancy never makes it pay more, nor
+                # leave the caller's manufacturer.
                 return "wait"
         if routed.model is None:
             refusals = {each.refusal for each in routed.considered}
@@ -752,7 +854,7 @@ class Schedule:
         if not self.demanded(terms):
             return {}
         found: dict[str, Decimal] = {}
-        kept, reviews = self._side(terms)
+        kept, _, reviews = self._side(terms)
         if reviews and kept is None:
             return Blocker(
                 code="missing_independent_review",
@@ -764,7 +866,7 @@ class Schedule:
                 found[node.plan.id] = routed.attempt_usd or Decimal(0)
         # A review that reads the work again does so on its model: priced there, each on its own,
         # also when it is still reading the revision a request for changes replaced.
-        seen = Signals(exhausted=frozenset(self.exhausted))
+        seen = self._signals(terms)
         for node_id, model in self._again().items():
             node = self.nodes[node_id]
             if not self.reviews.get(node_id):
@@ -896,6 +998,9 @@ class Schedule:
         node.state = "waiting"
         error = agent_run.error
         code = error.code if error is not None else "internal"
+        if code in _UNAVAILABLE:
+            # Seen by the run whatever the node does next: no later step chooses it.
+            self.exhausted.add(model)
         if node.bound is not None:
             # A round a review began stays on its model: retried on it, or for a person.
             if code not in _UNAVAILABLE and error is not None and error.retryable:
@@ -911,7 +1016,6 @@ class Schedule:
             )
             return
         if code in _UNAVAILABLE:
-            self.exhausted.add(model)
             node.replaces, node.cause = model, _UNAVAILABLE[code]
             return
         same = sum(1 for end in node.ends[node.opened :] if end.model.registry_id == model)
@@ -1046,11 +1150,22 @@ class Schedule:
         node.state = "cancelled" if self.cancelled else "waiting"
         return node
 
-    def refused(self, attempt: Attempt, refusal: BudgetRefused) -> None:
-        """The budget gave an attempt no place. Too many at once waits; anything else blocks."""
+    def refused(self, attempt: Attempt, refusal: BudgetRefused) -> bool:
+        """The budget gave an attempt no place. Too many at once waits; anything else blocks.
+
+        An attempt on the caller's manufacturer's model that the money does not
+        cover is decided again by cost alone (``_Node.thrifty``), once: the
+        caller is preferred where the budget allows it, never at the price of
+        the run. Whether the node is to be decided again at once.
+        """
         node = self._unsend(attempt, f"budget: {refusal.reason}")
-        if not refusal.waits:
-            self._block_node(node, "budget_exhausted", refusal.blocker().message)
+        if refusal.waits:
+            return False
+        if attempt.routed.preferred and not node.thrifty and refusal.reason in _MONEY:
+            node.thrifty = True
+            return True
+        self._block_node(node, "budget_exhausted", refusal.blocker().message)
+        return False
 
     def seen_before(self, attempt: Attempt) -> None:
         """The budget knew the attempt already: it may have run. It is not launched again."""
@@ -1284,6 +1399,18 @@ def drive(
     run_id = schedule.identity.run_id
     kept: dict[str, tuple[Decimal, str]] = {}
 
+    def left(now: DispatchTerms) -> Decimal | None:
+        try:
+            account = budgets.account(run_id)
+        except NoAccount:
+            return None
+        # The policy in force may have lowered the ceiling since the account last heard of it.
+        # Past it, what costs nothing still fits: a dispatch that holds nothing is not refused.
+        ceiling = min(account.ceiling_usd, now.policy.budget.max_cost_usd)
+        return max(ceiling - account.committed, Decimal(0))
+
+    schedule.left = left
+
     def stop() -> bool:
         if cancelled() and not schedule.cancelled:
             schedule.cancel()
@@ -1303,8 +1430,12 @@ def drive(
         stop()
         now = terms()
         if now is not None and not schedule.cancelled and not schedule.blockers:
+            # Who prefers the caller's manufacturer, priced before the reviews are kept for.
+            schedule.afford(now)
             _keep(schedule, budgets, now, kept, clock)
         batch = schedule.next(now)
+        #: A refusal left a node to be decided again at once (``Schedule.refused``).
+        again = False
         for index, attempt in enumerate(batch):
             if stop():
                 _abandon(schedule, batch[index:], "the run was cancelled or blocked first")
@@ -1346,7 +1477,7 @@ def drive(
                     # A place was left, but it is owed to a review.
                     schedule.short(attempt)
                 else:
-                    schedule.refused(attempt, refusal)
+                    again = schedule.refused(attempt, refusal) or again
                 if not refusal.waits:
                     _abandon(schedule, batch[index + 1 :], "the round was given up")
                     break
@@ -1401,6 +1532,8 @@ def drive(
         if schedule.done:
             return schedule.finished()
         if not schedule.running:
+            if again:
+                continue
             schedule.stall()
             return schedule.finished()
         if any(key not in schedule.started for key in schedule.running):
@@ -1448,21 +1581,26 @@ def _keep(
     """Keep back what each review still to come is expected to cost, as it is priced now.
 
     A reserve is kept again when its price or the policy changed: a lowered
-    ceiling must still hold it before anything else starts.
+    ceiling must still hold it before anything else starts. The changed ones
+    are kept in one step, against what they all come to: one lowered makes
+    room for one raised, whatever the order, and refused, none changes.
     """
     wanted = schedule.reserves(terms)
     if isinstance(wanted, Blocker):
         schedule.block(wanted)
         return
-    for node_id, usd in wanted.items():
-        if kept.get(node_id) == (usd, terms.policy.version):
-            continue
+    changed = {
+        node_id: usd
+        for node_id, usd in wanted.items()
+        if kept.get(node_id) != (usd, terms.policy.version)
+    }
+    if changed:
         try:
-            budgets.keep(schedule.identity.run_id, node_id, usd, clock(), policy=terms.policy)
+            budgets.keep_all(schedule.identity.run_id, changed, clock(), policy=terms.policy)
         except BudgetRefused as refusal:
             schedule.blocked_by(refusal)
             return
-        kept[node_id] = (usd, terms.policy.version)
+        kept.update((node_id, (usd, terms.policy.version)) for node_id, usd in changed.items())
     # What was charged since may have taken the money kept: free work does not start then.
     account = budgets.account(schedule.identity.run_id)
     if account.reserved > 0 and account.reserved > account.ceiling_usd - account.committed:

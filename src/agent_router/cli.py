@@ -816,9 +816,10 @@ def _task_submit(args: argparse.Namespace) -> int:
         asked = routing.request(
             found,
             cwd=os.path.abspath(args.cwd),
-            client="cli",
+            client=args.client,
             key=args.key or routing.key_for("cli", {}),
-            version=__version__,
+            # A native client's version is not the router's: a recovery does not know it.
+            version=__version__ if args.client == "cli" else "unknown",
         )
     except Refused_ as refused:
         print(json.dumps(refused.error.model_dump(mode="json"), indent=2), file=sys.stderr)
@@ -1295,6 +1296,13 @@ def build_parser() -> argparse.ArgumentParser:
     submit.add_argument("--dir", help=directory)
     submit.add_argument("--cwd", default=".", help="the directory the task is about")
     submit.add_argument("--key", help="idempotency key; the same key is the same run")
+    submit.add_argument(
+        "--client",
+        choices=["claude-code", "codex", "cli", "other"],
+        default="cli",
+        help="the client the task came from, as a printed command names it; its "
+        "manufacturer's models are preferred (default: cli, none)",
+    )
     submit.add_argument(
         "--router",
         help="the router the request was first sent to, as a printed command names it; "

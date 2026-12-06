@@ -24,6 +24,7 @@ import clients
 import pytest
 import yaml
 
+from agent_router.budget import Scope
 from agent_router.budget.store import USAGE_FILE, SqliteUsageStore
 from agent_router.config import ConfigStore, Configuration
 from agent_router.config.repository import POLICY_FILE, PROJECT_FILE, GitDirectory, toplevel
@@ -186,6 +187,7 @@ class Machine:
         key: str = "key-0001",
         mode: str = "execute",
         budget: str | None = None,
+        client: str = "cli",
     ) -> TaskRequest:
         return TaskRequest.parse(
             {
@@ -195,7 +197,7 @@ class Machine:
                 "project": "infra",
                 "workspace": {"cwd": str(self.repository)},
                 "idempotency_key": key,
-                "client": {"name": "cli", "version": "0.1.0"},
+                "client": {"name": client, "version": "0.1.0"},
                 **({"budget": {"max_cost_usd": budget}} if budget else {}),
             }
         )
@@ -1374,17 +1376,409 @@ def test_a_paid_model_whose_client_cannot_be_held_to_it_is_never_launched(
     _ended(here, submitted.run_id)
     result = here.served.result(submitted.run_id)
     assert result.status == "blocked", (result.error, result.blockers)
-    assert [b.code for b in result.blockers] == ["policy_denied"], result.blockers
-    assert "token limits" in result.blockers[0].message
-    [implement] = [one for one in result.agent_runs if one.node == "implement"]
-    hold = here.budgets.account(submitted.run_id).hold(implement.agent_run_id)
-    assert hold is not None and not hold.launched and hold.counted_usd == 0
-    assert hold.state != "open"
+    # Known before it is chosen (ADR 0021): no step is routed to it, nothing is held for it.
+    assert [b.code for b in result.blockers] == ["no_eligible_model"], result.blockers
+    assert "cannot be launched or held here: claude-sonnet" in result.blockers[0].message
+    assert not [one for one in result.agent_runs if one.node == "implement"]
     assert not [
         seen
         for seen in clients.seen(here.program)
         if "claude-sonnet-5-5" in seen["arguments"] and "--print" in seen["arguments"]
     ]
+
+
+# --- the caller's manufacturer (ADR 0021) ------------------------------------------------------
+
+#: Codex out of quota, whatever it is asked.
+SPENT = {
+    "out": [
+        clients.CODEX_STARTED,
+        clients.CODEX_TURN,
+        {"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try later."}},
+    ],
+    "exit": 1,
+}
+
+
+def _codex_asked_too(*roles: str) -> Callable[[dict[str, Any]], None]:
+    """Codex qualified for the router's own questions as well, Haiku its classifier fallback."""
+
+    def changed(models: dict[str, Any]) -> None:
+        for model in models["models"]:
+            if model["id"] == "gpt-codex":
+                first = model["qualifications"][0]
+                model["qualifications"] += [
+                    {**first, "role": role, "max_risk": "critical"} for role in roles
+                ]
+                model["fallback"] = ["claude-haiku", "claude-sonnet"]
+
+    return changed
+
+
+def _reserved(
+    here: Machine, result: Any
+) -> list[tuple[str, str, str, str | None, tuple[str, ...]]]:
+    """Every dispatch of the run as the usage log holds it: its node, model, decision, what
+    it took over from, and why it was chosen."""
+    nodes = {one.agent_run_id: one.node for one in result.agent_runs}
+    return [
+        (
+            nodes[line.event.dispatch.agent_run_id],
+            line.event.dispatch.model,
+            line.event.decision,
+            line.event.replaces,
+            line.event.reasons,
+        )
+        for line in SqliteUsageStore(here.state / USAGE_FILE).events(
+            Scope("acme"), run_id=result.run_id
+        )
+        if line.event.kind == "dispatch_reserved"
+    ]
+
+
+def _runs(program: Path) -> int:
+    """How many tasks a client was started for."""
+    return sum(1 for seen in clients.seen(program) if seen["arguments"][:2] == ["exec", "--json"])
+
+
+README_PLAN = _plan(
+    {
+        "id": "fix-readme",
+        "role": "implementer",
+        "title": "Fix the typo in docs/README.md",
+        "instructions": "Replace 'teh' with 'the' in docs/README.md.",
+        "write_scope": ["docs/README.md"],
+        "capabilities": ["edit-files"],
+    }
+)
+
+
+def test_a_model_the_run_saw_run_out_is_not_chosen_again_by_any_of_its_steps(
+    tmp_path: Path,
+) -> None:
+    here = machine(
+        tmp_path,
+        writes={"docs/README.md": "The monitoring role checks the disks.\n"},
+        plan=README_PLAN,
+        codex=SPENT,
+        registry=_codex_asked_too("classifier", "planner"),
+    )
+    submitted = here.served.submit(here.request("Fix the typo in the docs.", client="codex"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    # Out of quota on the classifier's question: its registered fallback answers, and the
+    # planner, the writer and the final diff's classifier pass Codex over. Codex ran once.
+    assert _runs(tmp_path / "codex-bin" / "codex") == 1
+    unavailable = ("only_qualified", "data_eligibility", "caller_manufacturer_unavailable")
+    assert _reserved(here, result) == [
+        (
+            "classify",
+            "gpt-codex",
+            "initial",
+            None,
+            ("only_qualified", "data_eligibility", "caller_manufacturer"),
+        ),
+        (
+            "classify",
+            "claude-haiku",
+            "fallback",
+            "gpt-codex",
+            (
+                "only_qualified",
+                "data_eligibility",
+                "fallback_quota_exhausted",
+                "caller_manufacturer_unavailable",
+            ),
+        ),
+        ("plan", "claude-sonnet", "initial", None, unavailable),
+        ("fix-readme", "claude-sonnet", "initial", None, unavailable),
+        ("reassess", "claude-haiku", "initial", None, unavailable),
+    ]
+    [failed] = [one for one in result.agent_runs if one.model.registry_id == "gpt-codex"]
+    assert failed.error is not None and failed.error.code == "quota_exhausted"
+
+
+def test_a_model_the_work_saw_run_out_does_not_assess_the_work(tmp_path: Path) -> None:
+    claimed = [
+        clients.CODEX_STARTED,
+        clients.CODEX_TURN,
+        clients.codex_item("agent_message", text=json.dumps({**CLAIM, "model": "gpt-codex"})),
+        clients.codex_done(),
+    ]
+    here = machine(
+        tmp_path,
+        # Codex answers its questions, and is out of quota for the work.
+        codex={"out": claimed, "out_if": [{"seen": "You may change only files", **SPENT}]},
+        registry=_codex_asked_too("classifier"),
+    )
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md.", client="codex"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert [(one.node, one.model.registry_id, one.state) for one in result.agent_runs] == [
+        ("classify", "gpt-codex", "succeeded"),
+        ("implement", "gpt-codex", "failed"),
+        ("implement", "claude-sonnet", "succeeded"),
+        # What the work saw run out is not asked about the work.
+        ("reassess", "claude-haiku", "succeeded"),
+    ]
+
+
+def _codex_paid(models: dict[str, Any]) -> None:
+    """Codex through an API key, paid by use: its client cannot be held to a dispatch's limits."""
+    _codex_asked_too("classifier")(models)
+    for model in models["models"]:
+        if model["id"] == "gpt-codex":
+            model["auth"] = {"mode": "api_key", "credential": "env:AGENT_ROUTER_TEST_KEY"}
+            model["cost"] = {
+                "kind": "metered",
+                "input_usd_per_mtok": "1.25",
+                "output_usd_per_mtok": "10.00",
+            }
+
+
+def test_a_caller_s_model_that_cannot_be_launched_here_is_passed_over_by_every_step(
+    tmp_path: Path,
+) -> None:
+    here = machine(tmp_path, codex={}, registry=_codex_paid)
+    submitted = here.served.submit(
+        here.request("Fix the typo in docs/README.md.", budget="3.00", client="codex")
+    )
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    # Codex is the caller's, and paid by use through a client that cannot be held to what
+    # the budget holds: no step chooses it, and the run is done on what may be launched.
+    assert result.status == "completed", (result.blockers, result.error)
+    assert _runs(tmp_path / "codex-bin" / "codex") == 0
+    assert [(node, model) for node, model, *_ in _reserved(here, result)] == [
+        ("classify", "claude-haiku"),
+        ("implement", "claude-sonnet"),
+        ("reassess", "claude-haiku"),
+    ]
+
+
+class _HeldCodex(Codex):
+    """Codex as if it could be held to a dispatch's token limits: a paid Codex may be held."""
+
+    def capabilities(self) -> Any:
+        return replace(super().capabilities(), token_limits=True)
+
+
+def _sonnet_classifies_too(models: dict[str, Any]) -> None:
+    """Codex paid by use and asked first; Sonnet a classifier too, Haiku its fallback."""
+    _codex_paid(models)
+    for model in models["models"]:
+        if model["id"] == "claude-sonnet":
+            first = model["qualifications"][0]
+            model["qualifications"].append({**first, "role": "classifier", "max_risk": "critical"})
+            model["fallback"] = ["claude-haiku"]
+
+
+def test_a_question_the_budget_refused_takes_no_attempt_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Ranked as if nothing were known of what the work needs (``Executor._purse``): the
+    # caller's Codex is asked first, and the budget refuses it.
+    monkeypatch.setattr(Executor, "_purse", lambda self, run, work: lambda configuration: None)
+    here = machine(
+        tmp_path,
+        plan=README_PLAN,
+        codex={},
+        adapters={"codex": _HeldCodex},
+        registry=_sonnet_classifies_too,
+    )
+    # Sonnet asked to classify fails.
+    rules_file = here.program.with_name("claude.json")
+    rules = json.loads(rules_file.read_text(encoding="utf-8"))
+    for rule in rules:
+        if rule.get("when") == ["--print", "dontAsk", "claude-sonnet-5-5"]:
+            rule["out_if"] = [{"seen": "ModelRiskClaim", "out": ["overloaded"], "exit": 1}]
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    submitted = here.served.submit(
+        here.request("Fix the typo in the docs.", budget="0.0001", client="codex")
+    )
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    # Codex is the caller's and asked first; the budget has no place for it. Sonnet, asked
+    # next, fails, and Haiku takes over from it: attempts 1 and 2, as if Codex had never been
+    # chosen.
+    asked = [
+        (one.node, one.model.registry_id, one.attempt)
+        for one in result.agent_runs
+        if one.node == "classify"
+    ]
+    assert asked == [("classify", "claude-sonnet", 1), ("classify", "claude-haiku", 2)]
+    [first, then] = [one for one in result.agent_runs if one.node == "classify"]
+    assert then.fallback_of == first.agent_run_id
+    refused = [
+        line.event
+        for line in SqliteUsageStore(here.state / USAGE_FILE).events(
+            Scope("acme"), run_id=result.run_id
+        )
+        if line.event.kind == "dispatch_refused"
+    ]
+    # Each refusal is recorded under an identity no dispatch has.
+    assert refused and {event.reason for event in refused} == {"ceiling"}
+    dispatched = {one.agent_run_id for one in result.agent_runs}
+    assert not {event.agent_run_id for event in refused} & dispatched
+    assert _runs(tmp_path / "codex-bin" / "codex") == 0
+
+
+def test_a_model_whose_client_is_not_bound_here_is_passed_over_subscription_or_not(
+    tmp_path: Path,
+) -> None:
+    here = machine(tmp_path, codex={}, registry=_codex_asked_too("classifier"))
+    # The Codex login is still bound, its client no longer.
+    bindings = here.directory / BINDINGS_FILE
+    document = yaml.safe_load(bindings.read_text(encoding="utf-8"))
+    document["runtimes"] = [
+        one for one in document["runtimes"] if one["runtime_adapter"] != "codex"
+    ]
+    _yaml(bindings, document)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md.", client="codex"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert [(node, model) for node, model, *_ in _reserved(here, result)] == [
+        ("classify", "claude-haiku"),
+        ("implement", "claude-sonnet"),
+        ("reassess", "claude-haiku"),
+    ]
+
+
+def test_a_model_found_unseated_when_it_is_asked_is_not_sent_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_router.intake import classify
+
+    # Ranked as if the Codex client were still bound; it is not when the question is sent.
+    real = classify.classify
+
+    def ranked_before(*arguments: Any, seen: Any = None, **options: Any) -> Any:
+        def blind(terms: Any) -> Any:
+            return replace(seen(terms), unlaunchable=frozenset())
+
+        return real(*arguments, seen=blind if seen is not None else None, **options)
+
+    monkeypatch.setattr(classify, "classify", ranked_before)
+    here = machine(tmp_path, codex={}, registry=_codex_asked_too("classifier"))
+    bindings = here.directory / BINDINGS_FILE
+    document = yaml.safe_load(bindings.read_text(encoding="utf-8"))
+    document["runtimes"] = [
+        one for one in document["runtimes"] if one["runtime_adapter"] != "codex"
+    ]
+    _yaml(bindings, document)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md.", client="codex"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    # Codex, chosen first, is seen unseated before anything is numbered or held: Haiku is
+    # asked, as a first choice.
+    assert result.status == "completed", (result.blockers, result.error)
+    assert [(node, model) for node, model, *_ in _reserved(here, result)] == [
+        ("classify", "claude-haiku"),
+        ("implement", "claude-sonnet"),
+        ("reassess", "claude-haiku"),
+    ]
+    [classified] = [one for one in result.agent_runs if one.node == "classify"]
+    assert (classified.attempt, classified.fallback_of) == (1, None)
+
+
+def test_planners_the_budget_has_no_money_for_block_the_run_on_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_TEST_KEY", "stand-in-key-0123456789")
+
+    def paid_planners(models: dict[str, Any]) -> None:
+        _metered(models)
+        _codex_paid(models)
+        _codex_asked_too("planner")(models)
+
+    here = machine(
+        tmp_path,
+        plan=README_PLAN,
+        codex={},
+        adapters={"codex": _HeldCodex, "claude-code": _HeldClaude},
+        registry=paid_planners,
+    )
+    submitted = here.served.submit(
+        here.request("Fix the typo in the docs.", budget="0.001", client="codex")
+    )
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    # Haiku classifies for nothing; both planners are paid and refused on the ceiling, one after
+    # the other. The budget, not the models, is why no plan was made.
+    assert [one.node for one in result.agent_runs] == ["classify"]
+    assert result.status == "blocked"
+    assert [blocker.code for blocker in result.blockers] == ["budget_exhausted"]
+    assert "ceiling" in result.blockers[0].message
+
+
+def _paid_haiku_free_codex(models: dict[str, Any]) -> None:
+    """Sonnet the one writer, paid by use; Haiku paid too; Codex a free classifier."""
+    _metered(models)
+    _codex_asked_too("classifier")(models)
+    for model in models["models"]:
+        if model["id"] == "claude-haiku":
+            model["auth"] = {"mode": "api_key", "credential": "env:AGENT_ROUTER_TEST_KEY"}
+            model["cost"] = {
+                "kind": "metered",
+                "input_usd_per_mtok": "1.00",
+                "output_usd_per_mtok": "5.00",
+            }
+        if model["id"] == "gpt-codex":
+            model["qualifications"] = [
+                each for each in model["qualifications"] if each["role"] != "implementer"
+            ]
+
+
+def test_the_caller_s_classifier_does_not_take_money_the_one_writer_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_TEST_KEY", "stand-in-key-0123456789")
+    claimed = [
+        clients.CODEX_STARTED,
+        clients.CODEX_TURN,
+        clients.codex_item("agent_message", text=json.dumps({**CLAIM, "model": "gpt-codex"})),
+        clients.codex_done(),
+    ]
+    found: dict[str, list[tuple[str, str]]] = {}
+    for budget in ("3.00", "1.08"):
+        here = machine(
+            tmp_path / budget,
+            codex={"out": claimed},
+            adapters={"claude-code": _HeldClaude},
+            registry=_paid_haiku_free_codex,
+        )
+        submitted = here.served.submit(
+            here.request("Fix the typo in docs/README.md.", budget=budget, client="claude-code")
+        )
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+        assert result.status == "completed", (budget, result.blockers, result.error)
+        found[budget] = [(one.node, one.model.registry_id) for one in result.agent_runs]
+    # With money to spare, the caller's Haiku classifies, and is charged for it. When Sonnet's
+    # hold (1.08 USD) is all there is, a charge would leave the one writer none: the free
+    # Codex classifies, and Sonnet does the work.
+    assert found["3.00"][:2] == [("classify", "claude-haiku"), ("implement", "claude-sonnet")]
+    assert found["1.08"][:2] == [("classify", "gpt-codex"), ("implement", "claude-sonnet")]
+
+
+def test_a_run_with_no_dispatch_left_is_blocked_by_its_budget(tmp_path: Path) -> None:
+    here = machine(tmp_path, plan=README_PLAN, codex={}, registry=_codex_asked_too("planner"))
+    # The project allows one dispatch a run.
+    policy = yaml.safe_load((here.repository / POLICY_FILE).read_text(encoding="utf-8"))
+    policy["budget"]["max_agent_runs"] = 1
+    _yaml(here.repository / POLICY_FILE, policy)
+    _git(here.repository, "commit", "-q", "-am", "one dispatch")
+    submitted = here.served.submit(here.request("Fix the typo in the docs.", client="codex"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    # The classifier had the one dispatch; no planner can have another, whichever it is.
+    assert [one.node for one in result.agent_runs] == ["classify"]
+    assert result.status == "blocked"
+    assert [blocker.code for blocker in result.blockers] == ["budget_exhausted"]
 
 
 def test_a_patch_whose_branch_cannot_be_made_is_handed_over_all_the_same(
@@ -1852,8 +2246,16 @@ def _restart(here: Machine) -> None:
     again.reconcile()
 
 
+class _HeldClaude(ClaudeCode):
+    """Claude Code as if it could be held to a dispatch's token limits: a paid model may be
+    chosen and held on it."""
+
+    def capabilities(self) -> Any:
+        return replace(super().capabilities(), token_limits=True)
+
+
 def test_a_hold_never_launched_is_given_back_after_a_restart(tmp_path: Path) -> None:
-    here = machine(tmp_path, registry=_metered)
+    here = machine(tmp_path, registry=_metered, adapters={"claude-code": _HeldClaude})
     reserve = here.budgets.reserve
 
     def stopped(run_id: str, agent_run: Any, *arguments: Any, **options: Any) -> Any:

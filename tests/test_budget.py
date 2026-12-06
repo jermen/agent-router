@@ -808,6 +808,41 @@ def test_money_kept_for_a_required_step_is_not_spent_on_other_work(store: UsageS
     assert "second-look" not in "".join(event.canonical_json() for event in bench.events())
 
 
+def test_reserves_are_set_together_against_what_they_all_come_to(store: UsageStore) -> None:
+    """One lowered makes room for one raised, in whatever order they are named."""
+    bench = Bench(store, ceiling="0.03")
+    run = _metered(1, cost={"basis": "measured", "usd": "0.001"})
+    bench.reserve(run)
+    bench.budgets.launch(RUN, run.agent_run_id, NOW)
+    bench.settle(run)
+    assert bench.budgets.account(RUN).committed == _usd("0.001")
+    policy = bench.policy
+    bench.budgets.keep_all(RUN, {"first": _usd("0"), "second": _usd("0.012")}, NOW, policy=policy)
+    # One at a time, the first raised while the second still holds its old amount is refused.
+    with pytest.raises(BudgetRefused, match="ceiling"):
+        bench.budgets.keep(RUN, "first", _usd("0.024"), NOW, policy=policy)
+    both = {"first": _usd("0.024"), "second": _usd("0")}
+    kept = bench.budgets.keep_all(RUN, both, NOW, policy=policy)
+    assert {r.node: r.usd for r in kept.reserves} == both and kept.reserved == _usd("0.024")
+    # Refused, none is changed.
+    with pytest.raises(BudgetRefused, match="ceiling"):
+        bench.budgets.keep_all(
+            RUN, {"first": _usd("0.03"), "second": _usd("0.001")}, NOW, policy=policy
+        )
+    assert {r.node: r.usd for r in bench.budgets.account(RUN).reserves} == both
+
+    # Charges past a ceiling lowered since: a reserve of nothing asks for no money; one of
+    # anything is refused, as a dispatch that holds something is.
+    lowered = policy.model_copy(
+        update={"budget": policy.budget.model_copy(update={"max_cost_usd": _usd("0")})}
+    )
+    nothing = {"first": _usd("0"), "second": _usd("0")}
+    after = bench.budgets.keep_all(RUN, nothing, NOW, policy=lowered)
+    assert (after.ceiling_usd, after.committed, after.reserved) == (0, _usd("0.001"), 0)
+    with pytest.raises(BudgetRefused, match="ceiling"):
+        bench.budgets.keep(RUN, "first", _usd("0.0001"), NOW, policy=lowered)
+
+
 def test_a_required_step_that_cannot_be_paid_does_not_run_and_is_not_waived(
     store: UsageStore,
 ) -> None:
