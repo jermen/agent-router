@@ -31,7 +31,7 @@ from .base import (
 from .project import EffectivePolicy, LocalBindings
 
 ExclusionReason = Literal[
-    "sensitivity", "tenant", "manufacturer", "provider", "use_mode", "account", "disabled"
+    "sensitivity", "tenant", "manufacturer", "provider", "use_mode", "account", "disabled", "model"
 ]
 SourceUrl = Annotated[str, StringConstraints(pattern=r"^https://[^\s@]+$", max_length=500)]
 
@@ -255,6 +255,8 @@ class ModelEntry(Contract):
             return "manufacturer"
         if self.provider not in policy.allowed_providers:
             return "provider"
+        if policy.allowed_models is not None and self.id not in policy.allowed_models:
+            return "model"
         if not self.allows(use_mode):
             return "use_mode"
         if not bound:

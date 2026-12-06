@@ -276,7 +276,9 @@ def _config_project(args: argparse.Namespace) -> int:
     if isinstance(run, int):
         return run
     versions = run.versions
-    print(f"workspace       {run.workspace.repository} at {run.workspace.base_revision}")
+    print(f"project         {run.accepted.project}" + (" (default)" if run.default else ""))
+    kind = "directory snapshot" if run.directory else "commit"
+    print(f"workspace       {run.workspace.repository} at {kind} {run.workspace.base_revision}")
     print(
         f"versions        registry {versions.registry}, trusted policy {versions.trusted_policy}, "
         f"project {versions.project_config}, project policy {versions.project_policy}"
@@ -1271,9 +1273,16 @@ def build_parser() -> argparse.ArgumentParser:
     checked.set_defaults(run=_config_check)
 
     project = actions.add_parser("project", help="what a run in a workspace would be pinned to")
-    project.add_argument("project", help="project to select")
+    project.add_argument(
+        "project",
+        nargs="?",
+        help="project to select (default: the one a binding of the workspace names, or the "
+        "trusted policy's default_project)",
+    )
     project.add_argument("--dir", help=directory)
-    project.add_argument("--workspace", default=".", help="directory inside the repository")
+    project.add_argument(
+        "--workspace", default=".", help="directory inside the repository, or a directory"
+    )
     project.add_argument("--principal", help="bound principal, when the bindings name several")
     project.add_argument("--mode", choices=[mode.value for mode in Mode], default="plan")
     project.add_argument(

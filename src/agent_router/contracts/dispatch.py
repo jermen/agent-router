@@ -26,6 +26,7 @@ DispatchRefusal = Literal[
     "use_mode",
     "account",
     "disabled",
+    "model",
     "qualification",
     "fallback",
     "paid_fallback_consent",

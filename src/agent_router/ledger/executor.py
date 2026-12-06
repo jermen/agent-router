@@ -62,6 +62,7 @@ import contextlib
 import itertools
 import json
 import logging
+import os
 import shutil
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -75,6 +76,7 @@ from .. import review as reviewing
 from ..budget.account import BudgetError, BudgetRefused, NoAccount
 from ..budget.store import UsageStoreError
 from ..config import CredentialError, Secret, resolve_credential
+from ..config import directory as directories
 from ..config.repository import GitDirectory
 from ..config.resolve import Configuration, Refused, RunConfiguration
 from ..contracts.api import RunState
@@ -392,6 +394,9 @@ class Executor:
                 self._state / "runs" / run_id,
                 run_id,
                 identity.workspace.base_revision,
+                self._kept_in(
+                    GitDirectory.from_json(self._ledger.read_note(run_id, REPOSITORY_NOTE))
+                ),
             ).published(head)
         except (WorkspaceError, OSError, ValueError) as unread:
             log.warning("run %s: its branch could not be looked for: %s", run_id, unread)
@@ -439,6 +444,15 @@ class Executor:
             evidence=evidence,
         )
 
+    def _kept_in(self, repository: GitDirectory | None) -> Path | None:
+        """Where a run's pinned commit is kept when it is not the checkout's repository: the
+        router's store of directory snapshots, when that is the repository the run was
+        accepted for (ADR 0024). ``None``: the checkout's own."""
+        store = os.path.realpath(directories.store_of(os.fspath(self._state)))
+        if repository is None or repository.path != store:
+            return None
+        return Path(repository.path)
+
     def _execute(self, run_id: str, cancel: threading.Event) -> None:
         identity = self._ledger.identity(run_id)
         request = self._ledger.request(run_id)
@@ -446,8 +460,11 @@ class Executor:
         for place in (directory, directory / "private", directory / "questions"):
             place.mkdir(parents=True, exist_ok=True, mode=0o700)
         base = identity.workspace.base_revision
+        recorded = GitDirectory.from_json(self._ledger.read_note(run_id, REPOSITORY_NOTE))
         try:
-            there = Workspaces(Path(identity.workspace.root), directory, run_id, base).has(base)
+            there = Workspaces(
+                Path(identity.workspace.root), directory, run_id, base, self._kept_in(recorded)
+            ).has(base)
         except WorkspaceError:
             there = False
         if not there:
@@ -460,9 +477,7 @@ class Executor:
             )
             return
         try:
-            pinned = self._configuration.restore(
-                identity, GitDirectory.from_json(self._ledger.read_note(run_id, REPOSITORY_NOTE))
-            )
+            pinned = self._configuration.restore(identity, recorded)
         except Refused as refused:
             self._fail(run_id, "policy_denied", str(refused))
             return
@@ -566,7 +581,13 @@ class Executor:
         context = run.context
         assert context is not None and planned.plan is not None
         base = identity.workspace.base_revision
-        spaces = Workspaces(Path(identity.workspace.root), run.directory, run.run_id, base)
+        spaces = Workspaces(
+            Path(identity.workspace.root),
+            run.directory,
+            run.run_id,
+            base,
+            self._kept_in(pinned.repository),
+        )
         try:
             spaces.open()
         except WorkspaceError as unmade:
@@ -762,8 +783,9 @@ class Executor:
             # Not known to be the base's tree is a change: the diff below says which.
             if spaces.same_tree(base, head):
                 return None
+        # A directory's snapshot is in no branch of the person's: nothing to say of one.
         with contextlib.suppress(WorkspaceError):
-            if not spaces.contains_base():
+            if not run.pinned.directory and not spaces.contains_base():
                 self._say(
                     run,
                     "integration",

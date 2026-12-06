@@ -130,7 +130,8 @@ class GateInputs:
             or context.request_fingerprint != fingerprint
             or context.run_id != identity.run_id
             or context.tenant != identity.principal.tenant
-            or (request.mode, request.project) != (identity.mode, identity.project)
+            or request.mode != identity.mode
+            or not identity.selected_by(request.project)
         ):
             raise ValueError("the request, the identity and the context are not of one run")
         if policy.restricted_by is None:

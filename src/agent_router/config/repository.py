@@ -121,6 +121,23 @@ def toplevel(cwd: str) -> str | None:
     return top
 
 
+def workspace_root(cwd: str) -> str | None:
+    """Where a run of a directory works: the top level of the checkout around it, or a
+    directory in no checkout itself, links resolved. ``None`` when it is not there.
+
+    Whether such a directory is in no repository is the pin's question
+    (``Configuration.authorize``), not this one's.
+    """
+    top = toplevel(cwd)
+    if top is not None:
+        return top
+    try:
+        real = os.path.realpath(cwd, strict=True)
+    except (OSError, ValueError):
+        return None
+    return real if os.path.isdir(real) else None
+
+
 def head(root: str) -> str:
     """The commit a workspace is at: the revision a run submitted now is pinned to."""
     answer = _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").decode().strip()
@@ -150,6 +167,19 @@ def blob(root: str, revision: str, path: str) -> bytes | None:
     if size > MAX_BYTES:
         raise GitError("the file is larger than a configuration document")
     return _git(root, "cat-file", "blob", object_id)
+
+
+def committed(root: str, revision: str, path: str) -> bool:
+    """Whether a commit has anything at a path: a file, a link, a directory or a submodule.
+
+    ``blob`` answers ``None`` for what is no file there; this tells that apart
+    from nothing at all.
+    """
+    if not _REVISION.fullmatch(revision):
+        raise GitError("not a full revision")
+    listing = _git(root, "ls-tree", "-z", "--full-tree", revision, "--", path)
+    _, _, name = listing.rstrip(b"\0").partition(b"\t")
+    return name == path.encode()
 
 
 @dataclass(frozen=True)
@@ -214,6 +244,12 @@ _GIT_DIRECTORY = (
     ("HEAD", (stat.S_ISREG, stat.S_ISLNK)),
     ("objects", (stat.S_ISDIR, stat.S_ISLNK)),
     ("refs", (stat.S_ISDIR, stat.S_ISLNK)),
+)
+#: A linked worktree's git directory (``<repository>/worktrees/<name>``): a ``HEAD`` and a
+#: ``commondir`` naming where its objects and refs are.
+_LINKED_GIT_DIRECTORY = (
+    ("HEAD", (stat.S_ISREG, stat.S_ISLNK)),
+    ("commondir", (stat.S_ISREG, stat.S_ISLNK)),
 )
 
 
@@ -310,20 +346,18 @@ def common_directory(root: str) -> str | None:
     return git_path(answer)
 
 
-def _no_repository(handle: int) -> None:
-    """Refuse a directory that is the top of a work tree or a git directory itself.
+def is_repository(handle: int) -> bool:
+    """Whether a directory is the top of a work tree or a git directory itself.
 
-    Asked of every directory from the root down: git finds a repository by a
-    ``.git`` in the directory it is asked about or one above it, so a walk that
-    finds none anywhere has shown that git finds none. It is conservative: a
-    ``.git`` of any kind counts, and so do a ``HEAD`` file beside ``objects``
-    and ``refs`` that are directories or links, whether git would take them or
-    not. A work tree
-    attached from elsewhere (``GIT_DIR``, ``core.worktree``) is not found, as
-    git's own discovery does not find it. A question this cannot answer
-    (anything but "not there") is no answer, and refuses too.
+    Git finds a repository by a ``.git`` in the directory it is asked about or
+    one above it, or takes a directory for a git directory by what it holds. It
+    is conservative: a ``.git`` of any kind counts, and so do a ``HEAD`` file
+    beside ``objects`` and ``refs`` that are directories or links, or beside a
+    ``commondir`` (a linked worktree's), whether git would take them or not.
+    Raises ``ValueError`` for a question this cannot answer (anything but "not
+    there").
     """
-    for names in (((".git", ()),), _GIT_DIRECTORY):
+    for names in (((".git", ()),), _GIT_DIRECTORY, _LINKED_GIT_DIRECTORY):
         found = 0
         for name, kinds in names:
             try:
@@ -331,11 +365,29 @@ def _no_repository(handle: int) -> None:
             except FileNotFoundError:
                 continue
             except OSError:
-                raise _NotOperators("whether it lies in a repository cannot be told") from None
+                raise ValueError("whether it lies in a repository cannot be told") from None
             if not kinds or any(kind(status.st_mode) for kind in kinds):
                 found += 1
         if found == len(names):
-            raise _NotOperators("it lies in a repository")
+            return True
+    return False
+
+
+def _no_repository(handle: int) -> None:
+    """Refuse a directory that is the top of a work tree or a git directory itself
+    (``is_repository``).
+
+    Asked of every directory from the root down, so a walk that finds none
+    anywhere has shown that git finds none. A work tree attached from elsewhere
+    (``GIT_DIR``, ``core.worktree``) is not found, as git's own discovery does
+    not find it. A question this cannot answer is no answer, and refuses too.
+    """
+    try:
+        found = is_repository(handle)
+    except ValueError as why:
+        raise _NotOperators(str(why)) from None
+    if found:
+        raise _NotOperators("it lies in a repository")
 
 
 def _walked(path: str) -> int:
@@ -371,6 +423,23 @@ def _walked(path: str) -> int:
     except BaseException:
         close(handle)
         raise
+
+
+def open_outside_repositories(path: str) -> int:
+    """A directory shown to be in no repository, opened: a descriptor the caller closes.
+
+    The walk of the operator's documents (``_walked``): from the root one name at
+    a time, never through a link, every directory on the way the router's user's
+    or root's and writable by nobody else unless sticky, and none of them the top
+    of a work tree or a git directory. That git did not answer is not shown by
+    this; it is shown here. Raises ``ValueError`` with the first reason it is not.
+    """
+    try:
+        return _walked(path)
+    except _NotOperators as why:
+        raise ValueError(str(why)) from None
+    except OSError:
+        raise ValueError("missing or unreadable") from None
 
 
 def _is_link(directory: int, name: str) -> bool:

@@ -34,6 +34,7 @@ from .base import (
     Usd,
     Version,
     VersionedContract,
+    absent,
     glob_matches,
     is_canonical_path,
     is_relative_glob,
@@ -443,11 +444,20 @@ class TrustedPolicy(VersionedContract):
     review_from: RiskLevel
     human_approval_from: RiskLevel
     risk_floors: tuple[RiskFloorRule, ...] = ()
+    #: The grant that holds where no project's documents apply: its principals
+    #: may route in a checkout no project binds, or in a directory in no
+    #: repository, under this policy as it is and that grant's context sources
+    #: (ADR 0024). ``None``: nobody routes outside a project.
+    default_project: Slug | None = Field(default=None, exclude_if=absent)
 
     @model_validator(mode="after")
     def _sound(self) -> Self:
         if not unique(tuple(grant.project for grant in self.grants)):
             raise ValueError("a project is granted once")
+        if self.default_project is not None and self.default_project not in {
+            grant.project for grant in self.grants
+        }:
+            raise ValueError("default_project names no grant")
         _profiles_once(self.profiles)
         for entry in self.profiles:
             if set(entry.capabilities) - set(self.allowed_capabilities):
@@ -484,6 +494,10 @@ class ProjectPolicy(VersionedContract):
     allowed_modes: tuple[Mode, ...] | None = None
     allowed_manufacturers: tuple[Slug, ...] | None = None
     allowed_providers: tuple[Slug, ...] | None = None
+    #: The registry's models, by ID, that may be given this project's work. ``None``:
+    #: every model the registry and the rest of the policy allow. It narrows that and
+    #: adds nothing: an ID the registry does not have, or has disabled, is no model.
+    allowed_models: tuple[Slug, ...] | None = Field(default=None, min_length=1, exclude_if=absent)
     allowed_capabilities: tuple[Slug, ...] | None = None
     profiles: tuple[ProfileCapabilities, ...] = ()
     max_sensitivity: Sensitivity | None = None
@@ -495,6 +509,8 @@ class ProjectPolicy(VersionedContract):
     @model_validator(mode="after")
     def _sound(self) -> Self:
         _profiles_once(self.profiles)
+        if self.allowed_models is not None and not unique(self.allowed_models):
+            raise ValueError("allowed_models lists a model twice")
         return self
 
 
@@ -519,6 +535,8 @@ class EffectivePolicy(Contract):
     allowed_modes: tuple[Mode, ...]
     allowed_manufacturers: tuple[Slug, ...]
     allowed_providers: tuple[Slug, ...]
+    #: The models by ID the project allows; ``None``: every model the rest allows.
+    allowed_models: tuple[Slug, ...] | None = Field(default=None, exclude_if=absent)
     allowed_capabilities: tuple[Slug, ...]
     #: Every child profile, with what its runtimes may be given in this project.
     profiles: tuple[ProfileCapabilities, ...]
@@ -731,6 +749,7 @@ def effective_policy(
         allowed_modes=modes,
         allowed_manufacturers=manufacturers,
         allowed_providers=providers,
+        allowed_models=project.allowed_models,
         allowed_capabilities=capabilities,
         profiles=profiles,
         jira_projects=config.context.jira_projects,

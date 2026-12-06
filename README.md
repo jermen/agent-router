@@ -78,9 +78,12 @@ of a file is refused. The router makes its state directory (`state_dir` in the
 bindings) and nothing above it. `examples/project/.agent-router/` is what a
 repository commits to opt in, and `examples/project/.ai-rulez/` what it adds for
 the `autoroute` command in Claude Code and Codex ([docs/clients.md](docs/clients.md)).
-A machine can instead opt in every repository below a directory of its own,
-with the project's documents kept there by the operator
-([ADR 0019](docs/adr/0019-a-project-the-operator-holds.md)).
+A machine can instead route anywhere by naming a default project in the trusted
+policy: a directory or checkout with no project documents and no binding then
+runs under the trusted policy as it is
+([ADR 0024](docs/adr/0024-a-run-without-project-documents.md)). Binding every
+repository below a directory to an operator's project
+([ADR 0019](docs/adr/0019-a-project-the-operator-holds.md)) is deprecated.
 
 ## Running a task
 

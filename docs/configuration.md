@@ -18,11 +18,15 @@ The same project definition runs on two machines with two different bindings
 2. **Project configuration and policy** can only narrow it. A project that asks for
    more is rejected with every violation listed; it is not clamped.
 3. **A request** selects an authorized project and may lower the budget. Stating a
-   budget is also the caller's consent to a paid fallback up to that amount.
+   budget is also the caller's consent to a paid fallback up to that amount. A
+   request that names no project gets the one that binds its workspace, or the
+   trusted policy's default project ([ADR 0024](adr/0024-a-run-without-project-documents.md)).
 
 | Setting | Trusted policy | The project may |
 | --- | --- | --- |
 | Projects and principals (`grants`) | defines | nothing |
+| `default_project`: the grant a run without project documents is under | defines, or leaves out (no default) | nothing |
+| Models (`ModelRegistry`, filtered by the rows below) | defines | name a subset (`allowed_models`) |
 | Jira projects and OpenViking roots per grant | defines | name sources inside them (`ProjectConfig.context`) |
 | `allowed_modes`, `allowed_manufacturers`, `allowed_providers` | defines | choose a non-empty subset |
 | `allowed_capabilities` | defines | choose any subset, including none (a text-only project) |
@@ -90,8 +94,13 @@ document is under `examples/`.
   runs. Identities and accounts are of the tenant the trusted policy is for.
   Bindings that bind a native login serve one principal: a subscription is one
   person's. A bound project is granted to somebody on the machine.
-* **Nothing is defaulted.** A missing document is a refusal. A repository
-  without both project documents at the pinned commit has not opted in.
+* **Nothing is defaulted** but what the operator names. A missing document is a
+  refusal. A repository without both project documents at the pinned commit has
+  not opted in, unless the trusted policy names a `default_project`: then a
+  checkout no project binds, and a directory in no repository, are that
+  project's, under the trusted policy as it is, narrowed by the checkout's own
+  documents where it commits them; one of the two alone is refused
+  ([ADR 0024](adr/0024-a-run-without-project-documents.md)).
 
 A shared registry may list models this machine cannot run: another tenant's, a
 manufacturer or provider the policy does not allow, a subscription whose account
@@ -175,7 +184,11 @@ configuration, and its order is the order of trust:
    A project bound by a directory (`under`, its real path) has every repository
    below it as a workspace whose repository is kept below it too and that
    commits no project of its own, except the router's own in its state directory
-   ([ADR 0019](adr/0019-a-project-the-operator-holds.md)).
+   ([ADR 0019](adr/0019-a-project-the-operator-holds.md)). The default project
+   has a workspace wherever no project's documents or binding apply and the
+   router's own directories are not in it; a directory in no repository is
+   pinned as a commit of the router's own
+   ([ADR 0024](adr/0024-a-run-without-project-documents.md)).
 3. **The commit**: the workspace's `HEAD` becomes the run's base revision.
 4. **The project's own documents at that commit**, read from git objects and
    never from the worktree; a symbolic link is not a document, replacement refs
@@ -220,13 +233,16 @@ adapter's question: `agent-router runtime check` asks it
 
 ```sh
 agent-router config check [--dir DIR] [--readiness]
-agent-router config project PROJECT [--workspace PATH] [--mode plan|execute] \
+agent-router config project [PROJECT] [--workspace PATH] [--mode plan|execute] \
     [--sensitivity internal] [--use-mode personal_interactive]
 ```
 
 `check` loads the directory as the router would and records nothing. `project`
-shows what a run in a workspace would be pinned to: the commit, the versions, the
-effective policy and who may receive data of the given sensitivity.
+shows what a run in a workspace would be pinned to: the project, the commit, the
+versions, the effective policy and who may receive data of the given
+sensitivity. Without `PROJECT` the router chooses as for a request that names
+none: the project that binds the workspace, or the default project. A directory
+in no repository is read into a commit of a store of its own, removed afterwards.
 
 ```sh
 agent-router runtime check [--dir DIR] [--model ID ...]

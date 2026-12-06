@@ -1,0 +1,12 @@
+{
+  "why": "The default project is one of the policy's grants.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/default_project",
+      "value": "anywhere"
+    }
+  ],
+  "error": "default_project names no grant"
+}

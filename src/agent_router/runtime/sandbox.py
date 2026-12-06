@@ -27,9 +27,11 @@ asks for before every run (``codex.profile``).
 
 from __future__ import annotations
 
+import contextlib
 import os
+import stat
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +41,27 @@ BUBBLEWRAP = Path("/usr/bin/bwrap")
 _SYSTEM = ("bin", "sbin", "lib", "lib32", "lib64", "libx32")
 #: Where a system that resolves names locally keeps the file ``/etc/resolv.conf`` links to.
 _RESOLVER = Path("/run/systemd/resolve")
+
+
+def exposed() -> tuple[Path, ...]:
+    """Every directory of the machine a sandbox shows each child it starts, read-only, at
+    its own path (``Sandbox.system``). A file of the router's own that lies in one is
+    hidden from every child (``Sandbox.hidden``)."""
+    return (Path("/usr"), *(Path("/") / name for name in _SYSTEM), Path("/etc"), _RESOLVER)
+
+
+def _nothing() -> Iterable[Path]:
+    return ()
+
+
+def _mask(path: Path) -> list[str]:
+    """What puts an empty directory, or ``/dev/null`` (which the box lets no child open:
+    it is bound without devices), in a path's place."""
+    if path.is_dir() and not path.is_symlink():
+        return ["--tmpfs", str(path)]
+    if path.exists() or path.is_symlink():
+        return ["--ro-bind", "/dev/null", str(path)]
+    return []
 
 
 class SandboxError(Exception):
@@ -58,6 +81,44 @@ class Sandbox:
     """bubblewrap, and how it is asked to start a client."""
 
     program: Path = BUBBLEWRAP
+    #: The router's own files and directories, links resolved, asked anew for every child:
+    #: those it would see, in the system (``exposed``) or in a place it is given, are hidden
+    #: from it (``/dev/null``, an empty directory in their place).
+    hidden: Callable[[], Iterable[Path]] = _nothing
+
+    def masks(
+        self, given: Sequence[Path] = (), own: Path | None = None
+    ) -> tuple[list[str], list[str]]:
+        """What hides the router's own files (``hidden``) wherever the child would see one:
+        in the system, or in a place it is given (``given``, real paths). Two lists: what
+        goes before the places are bound, for a hidden directory of the system a place lies
+        in (the place is bound over it, the rest of it stays hidden), and what goes after
+        them, for everything else, so that no bind uncovers it again. A place given is the
+        child's, and so is what lies in its own home (``own``: its login, which only it
+        uses). Raises ``SandboxError`` for a hidden directory that a place lies in and that
+        lies in another place: one of the two would uncover what the other hides, and for a
+        file of the router's own that has another name (a hard link), which no mask covers."""
+        system = [place.resolve() for place in exposed()]
+        before: list[str] = []
+        after: list[str] = []
+        for path in self.hidden():
+            with contextlib.suppress(OSError):
+                status = path.lstat()
+                if stat.S_ISREG(status.st_mode) and status.st_nlink > 1:
+                    # A mask covers a name; the file has others, which the child may see.
+                    raise SandboxError("a file of the router's own has more than one name")
+            if path in given or (own is not None and path.is_relative_to(own)):
+                continue
+            seen = any(path.is_relative_to(place) for place in system)
+            inside = any(path.is_relative_to(place) for place in given)
+            if any(place.is_relative_to(path) for place in given):
+                if inside:
+                    raise SandboxError("a place of the child lies in a place of the router's")
+                if seen:
+                    before += _mask(path)
+            elif seen or inside:
+                after += _mask(path)
+        return before, after
 
     def system(self) -> list[str]:
         """The read-only system: programs, libraries, settings, and the resolver's file."""
@@ -74,12 +135,27 @@ class Sandbox:
         return given
 
     def arguments(
-        self, places: Sequence[Place], directory: Path, *, network: bool = True
+        self,
+        places: Sequence[Place],
+        directory: Path,
+        *,
+        network: bool = True,
+        own: Path | None = None,
     ) -> list[str]:
         """Everything bubblewrap is told, up to the program it starts.
 
         ``network``: the machine's network, or none at all (a loopback of its own).
+        ``own``: the child's home, its login's, where nothing is hidden (``masks``).
         """
+        bound = []
+        for place in places:
+            resolved = place.path.resolve(strict=True)
+            if not resolved.is_absolute() or resolved == Path("/"):
+                raise SandboxError("a place of a child is a path below the root")
+            bound.append((place, resolved))
+        before, after = self.masks(
+            [resolved for _, resolved in bound], None if own is None else own.resolve()
+        )
         given = [
             str(self.program),
             "--unshare-user",
@@ -91,6 +167,7 @@ class Sandbox:
             "--die-with-parent",
             "--new-session",
             *self.system(),
+            *before,
             "--proc",
             "/proc",
             "--dev",
@@ -98,12 +175,9 @@ class Sandbox:
             "--tmpfs",
             "/tmp",
         ]
-        for place in places:
-            resolved = place.path.resolve(strict=True)
-            if not resolved.is_absolute() or resolved == Path("/"):
-                raise SandboxError("a place of a child is a path below the root")
+        for place, resolved in bound:
             given += ["--bind" if place.writable else "--ro-bind", str(resolved), str(resolved)]
-        given += ["--chdir", str(directory.resolve(strict=True)), "--"]
+        given += [*after, "--chdir", str(directory.resolve(strict=True)), "--"]
         return given
 
     def wrap(
@@ -140,7 +214,8 @@ class Sandbox:
             if home is not None:
                 places.append(Place(home, writable=True))
             places += [Place(path) for path in also]
-            return [*self.arguments(places, workdir, network=network), str(program), *command[1:]]
+            given = self.arguments(places, workdir, network=network, own=home)
+            return [*given, str(program), *command[1:]]
         except OSError as error:
             raise SandboxError(f"a place of the child is not there ({error.strerror})") from None
 

@@ -1,6 +1,6 @@
 # ADR 0003: Identity is bound, authority is layered, models decide neither
 
-Status: accepted (TCD-62)
+Status: accepted (TCD-62); amended by [ADR 0024](0024-a-run-without-project-documents.md): a request may name no project, and a directory in no repository may be the default project's workspace
 
 ## Context
 
@@ -57,7 +57,11 @@ roots, because the router checks every context source against the grant
 (`source_allowed`), whatever the credential could reach.
 
 The project named in a request selects one of the caller's bindings; an ungranted or
-unknown project gives the same `project_not_authorized`.
+unknown project gives the same `project_not_authorized`. Amended by
+[ADR 0024](0024-a-run-without-project-documents.md): a request that names none gets
+the project that binds its workspace, or the trusted policy's default project; one
+that names a project granted to nobody here gets the default project only in a
+checkout whose own documents name that project.
 
 ### Which workspace
 
@@ -68,7 +72,10 @@ top level must be exactly a workspace bound to the project, or lie below a
 directory the project is bound by ([ADR 0019](0019-a-project-the-operator-holds.md),
 which adds the conditions for that). A link that leads out of the workspace, a
 different repository nested inside an exactly bound one and a directory in no
-repository all answer `workspace_not_authorized`.
+repository all answer `workspace_not_authorized`. Amended by
+[ADR 0024](0024-a-run-without-project-documents.md): where the trusted policy
+names a default project, a checkout no project binds and a directory in no
+repository may be its workspace, under the conditions that ADR gives.
 
 The resolved root and its base revision are pinned in the run identity. Every
 worktree and snapshot of the run is created from that pinned revision; the path in

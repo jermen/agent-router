@@ -296,12 +296,19 @@ def _blob_id(data: bytes, length: int) -> str:
 class Workspaces:
     """The workspaces of one run: its repository, the writers' directories, snapshots."""
 
-    def __init__(self, root: Path, directory: Path, run_id: str, base: str) -> None:
-        """``root`` is the person's repository, ``directory`` the run's own in the state."""
+    def __init__(
+        self, root: Path, directory: Path, run_id: str, base: str, person: Path | None = None
+    ) -> None:
+        """``root`` is the person's repository, ``directory`` the run's own in the state.
+
+        ``person`` is where the pinned commit is kept when that is not the
+        checkout's repository: for a directory in no repository, the router's
+        store of its snapshots (ADR 0024).
+        """
         self.root = root
         self.directory = directory
         self.run_id = run_id
-        self.person = common_dir(root)
+        self.person = common_dir(root) if person is None else person
         self.git_dir = directory / "git"
         self.branch = run_branch(run_id)
         self.base = self._revision(base)

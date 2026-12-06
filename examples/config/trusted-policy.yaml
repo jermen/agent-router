@@ -9,6 +9,14 @@ grants:
   - me
   jira_projects:
   - EX
+# Where no project's documents or binding apply, nothing is routed unless one
+# grant is named the default project, bound to no workspace. Its runs are
+# under this policy as it is, with that grant's sources (ADR 0024):
+#
+# - project: anywhere
+#   principals:
+#   - me
+# default_project: anywhere
 allowed_modes:
 - plan
 - execute

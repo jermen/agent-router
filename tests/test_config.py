@@ -199,9 +199,20 @@ def _problems(error: ConfigError) -> list[str]:
     return [str(problem) for problem in error.problems]
 
 
+def _accepted(
+    configuration: Configuration, principal: Principal, request: TaskRequest
+) -> RunConfiguration:
+    """A request pinned and accepted, as the ledger does: what the run is kept by is kept."""
+    run = configuration.pin(principal, request)
+    configuration.keep(run)
+    return run
+
+
 def _refused(installation: Installation, **changes: Any) -> Refused:
     with pytest.raises(Refused) as refused:
-        installation.configuration().pin(installation.principal, installation.request(**changes))
+        _accepted(
+            installation.configuration(), installation.principal, installation.request(**changes)
+        )
     return refused.value
 
 
@@ -768,7 +779,7 @@ def test_a_record_that_is_not_confirmed_on_disk_is_not_an_admission(
         # not the same content again, and not a request for a project.
         assert not store.reload().applied
         with pytest.raises(Refused) as refused:
-            Configuration(store).pin(gateway.principal, gateway.request())
+            _accepted(Configuration(store), gateway.principal, gateway.request())
         assert refused.value.code is ErrorCode.INVALID_CONFIGURATION
 
     # The same content again settles what was left open. Other content needs a new version.
@@ -1073,13 +1084,16 @@ def test_looking_at_a_project_does_not_give_its_version_a_meaning(gateway: Insta
     configuration = gateway.configuration()
 
     def look(*, record: bool) -> RunConfiguration:
-        return configuration.authorize(
+        run = configuration.authorize(
             gateway.principal,
             project="infra",
             mode=Mode.EXECUTE,
             cwd=str(gateway.repository),
             record=record,
         )
+        if record:
+            configuration.keep(run)  # a run is made of it
+        return run
 
     draft = _policy(review_from="medium")
     _commit(gateway.repository, {POLICY_FILE: draft})
@@ -1180,15 +1194,18 @@ def test_reading_a_project_contacts_nobody(
 
 def test_a_project_version_names_one_content_too(gateway: Installation) -> None:
     configuration = gateway.configuration()
-    configuration.pin(gateway.principal, gateway.request())
+    _accepted(configuration, gateway.principal, gateway.request())
     quiet = {**_fixture("ProjectPolicy", "infra-narrowing.yaml"), "review_from": "medium"}
     _commit(gateway.repository, {POLICY_FILE: quiet})
     with pytest.raises(Refused) as refused:
-        configuration.pin(gateway.principal, gateway.request())
+        _accepted(configuration, gateway.principal, gateway.request())
     assert "raise the version" in str(refused.value.problems[0])
 
     _commit(gateway.repository, {POLICY_FILE: {**quiet, "version": "2"}})
-    assert configuration.pin(gateway.principal, gateway.request()).versions.project_policy == "2"
+    assert (
+        _accepted(configuration, gateway.principal, gateway.request()).versions.project_policy
+        == "2"
+    )
 
 
 def test_a_version_conflict_of_a_project_does_not_repeat_its_version(
@@ -1199,13 +1216,13 @@ def test_a_version_conflict_of_a_project_does_not_repeat_its_version(
     files[POLICY_FILE]["version"] = f"{CANARY}-1"
     _commit(gateway.repository, files)
     configuration = Configuration(ConfigStore(gateway.directory))
-    configuration.pin(gateway.principal, gateway.request())
+    _accepted(configuration, gateway.principal, gateway.request())
 
     files[POLICY_FILE]["review_from"] = "medium"
     _commit(gateway.repository, files)
     said = "version: this version was already used for other content; raise the version"
     with pytest.raises(Refused) as refused:
-        configuration.pin(gateway.principal, gateway.request())
+        _accepted(configuration, gateway.principal, gateway.request())
     assert [str(problem) for problem in refused.value.problems] == [f"infra:{POLICY_FILE}: {said}"]
 
     # The same through the command, which reads the log the router wrote.
@@ -2782,14 +2799,14 @@ def test_a_run_of_an_operators_project_keeps_the_documents_it_was_accepted_under
     installation, tree = _every_repository(tmp_path)
     configuration = Configuration(installation.store())
     request = installation.request()
-    first = configuration.pin(installation.principal, request)
+    first = _accepted(configuration, installation.principal, request)
     accepted = _identity_of(first, request, 1)
     assert configuration.restore(accepted, first.repository).definition == first.definition
 
     # The operator raises the version while the run waits in the queue: the run is restored
     # under what it was accepted under, a new run under the new documents.
     _versioned(tree, "2")
-    second = configuration.pin(installation.principal, request)
+    second = _accepted(configuration, installation.principal, request)
     assert (second.versions.project_config, second.versions.project_policy) == ("2", "2")
     again = configuration.restore(accepted, first.repository)
     assert again.definition == first.definition and again.versions == first.versions
@@ -3065,7 +3082,7 @@ def test_every_pair_that_was_read_is_read_back_after_a_restart(tmp_path: Path) -
         _write(tree / name, text + padding * (size // len(padding)))
     assert (tree / PROJECT_FILE).stat().st_size + (tree / POLICY_FILE).stat().st_size > MAX_BYTES
     request = installation.request()
-    run = _on_disk(installation).pin(installation.principal, request)
+    run = _accepted(_on_disk(installation), installation.principal, request)
     restored = _on_disk(installation).restore(_identity_of(run, request), run.repository)
     assert restored.definition == run.definition and restored.versions == run.versions
 
@@ -3075,7 +3092,7 @@ def test_a_pair_already_kept_is_not_written_again_and_a_short_write_is_finished(
 ) -> None:
     installation, _ = _every_repository(tmp_path)
     request = installation.request()
-    first = _on_disk(installation).pin(installation.principal, request)
+    first = _accepted(_on_disk(installation), installation.principal, request)
     [kept] = (installation.state / "project-documents").glob("*.pair")
     whole = kept.read_bytes()
     inode = kept.stat().st_ino
@@ -3088,11 +3105,11 @@ def test_a_pair_already_kept_is_not_written_again_and_a_short_write_is_finished(
         return written(handle, data)
 
     monkeypatch.setattr(git_reader.os, "write", half)
-    second = _on_disk(installation).pin(installation.principal, request)
+    second = _accepted(_on_disk(installation), installation.principal, request)
     # Still what its digests say: kept as it was, not written again.
     assert kept.stat().st_ino == inode and kept.read_bytes() == whole
     kept.unlink()
-    third = _on_disk(installation).pin(installation.principal, request)
+    third = _accepted(_on_disk(installation), installation.principal, request)
     assert kept.read_bytes() == whole
     monkeypatch.undo()
     for number, run in enumerate((first, second, third)):
@@ -3119,13 +3136,13 @@ def test_a_pair_left_by_a_write_whose_flush_failed_is_taken_only_once_it_is_flus
     monkeypatch.setattr(git_reader.os, "fsync", failing)
     for attempt in (1, 2):
         with pytest.raises(Refused) as refused:
-            _on_disk(installation).pin(installation.principal, request)
+            _accepted(_on_disk(installation), installation.principal, request)
         assert "could not be written" in " ".join(str(one) for one in refused.value.problems)
         # The copy is there to be seen, and what its digests say; its name was never flushed.
         assert len(list((installation.state / "project-documents").glob("*.pair"))) == 1
         assert len(flushed) == attempt
     monkeypatch.undo()
-    run = _on_disk(installation).pin(installation.principal, request)
+    run = _accepted(_on_disk(installation), installation.principal, request)
     assert _on_disk(installation).restore(
         _identity_of(run, request), run.repository
     ).definition == (run.definition)
@@ -3136,7 +3153,7 @@ def test_a_temporary_name_that_is_taken_is_left_to_whoever_took_it(
 ) -> None:
     installation, _ = _every_repository(tmp_path)
     request = installation.request()
-    _on_disk(installation).pin(installation.principal, request)
+    _accepted(_on_disk(installation), installation.principal, request)
     [kept] = (installation.state / "project-documents").glob("*.pair")
     whole = kept.read_bytes()
     kept.unlink()
@@ -3144,7 +3161,7 @@ def test_a_temporary_name_that_is_taken_is_left_to_whoever_took_it(
     taken.write_bytes(b"somebody else's\n")
     nonces = iter(["00000000", "11111111"])
     monkeypatch.setattr(git_reader, "_nonce", lambda: next(nonces))
-    run = _on_disk(installation).pin(installation.principal, request)
+    run = _accepted(_on_disk(installation), installation.principal, request)
     assert taken.read_bytes() == b"somebody else's\n" and kept.read_bytes() == whole
     assert not (kept.parent / f".{kept.name}.11111111").exists()
     assert _on_disk(installation).restore(_identity_of(run, request), run.repository)

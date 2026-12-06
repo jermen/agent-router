@@ -307,6 +307,7 @@ class SqliteLedger:
         versions: ConfigVersions | None = None,
         authority: Authority | None = None,
         notes: Mapping[str, str] | None = None,
+        accepted: Callable[[], None] | None = None,
     ) -> SubmitResponse:
         """Accept a request, or answer with the run its key already has.
 
@@ -315,7 +316,10 @@ class SqliteLedger:
         ``authority``), when the caller pinned it itself: a supervisor serves
         every project of its principal. Otherwise the store's. ``notes`` are
         kept with a run this call makes, in the same transaction; a run the key
-        already has keeps the notes it was made with.
+        already has keeps the notes it was made with, and is the answer only
+        while those of them given here say the same. ``accepted`` is called
+        for a run this call makes, in the same transaction, before it is
+        committed: what it raises, the run is not made.
         """
         principal = caller.principal
         key = (principal.tenant, principal.id, request.idempotency_key)
@@ -336,11 +340,38 @@ class SqliteLedger:
                 authority=authority,
             )
             if answer.created:
+                if accepted is not None:
+                    accepted()
                 db.executemany(
                     "INSERT INTO run_notes (run_id, name, body) VALUES (?, ?, ?)",
                     [(answer.run_id, name, body) for name, body in (notes or {}).items()],
                 )
+            elif notes:
+                # The run is the answer only where the request leads where it led: a note it
+                # was made with (where its commits go) that says otherwise today is another run.
+                kept = dict(
+                    db.execute(
+                        "SELECT name, body FROM run_notes WHERE run_id = ?", (answer.run_id,)
+                    ).fetchall()
+                )
+                if any(kept.get(name, body) != body for name, body in notes.items()):
+                    raise LedgerError(
+                        ErrorCode.PROJECT_NOT_AUTHORIZED,
+                        "the run this idempotency key names was accepted for another "
+                        "repository than the request leads to now",
+                    )
             return answer
+
+    def names(self, caller: Caller, idempotency_key: str) -> bool:
+        """Whether the caller's key already names a run: a request with it is answered with
+        that run (``submit``), whose pin stays its own."""
+        principal = caller.principal
+        with self._file.reading() as db:
+            found = db.execute(
+                "SELECT 1 FROM runs WHERE tenant = ? AND principal = ? AND idempotency_key = ?",
+                (principal.tenant, principal.id, idempotency_key),
+            ).fetchone()
+        return found is not None
 
     def status(self, caller: Caller, run_id: str, now: datetime) -> RunStatus:
         return self._asked(caller, run_id, lambda ledger: ledger.status(caller, run_id, now))

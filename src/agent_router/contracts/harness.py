@@ -897,7 +897,10 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
     # Request and identity.
     expect(request.fingerprint() == identity.request_fingerprint, "identity: request fingerprint")
     expect(request.idempotency_key == identity.idempotency_key, "identity: idempotency key")
-    expect((request.mode, request.project) == (identity.mode, identity.project), "identity: mode")
+    expect(
+        request.mode == identity.mode and identity.selected_by(request.project),
+        "identity: mode",
+    )
     cwd, root_path = PurePosixPath(request.workspace.cwd), PurePosixPath(identity.workspace.root)
     expect(cwd == root_path or root_path in cwd.parents, "identity: workspace contains the cwd")
     expect(identity.principal.tenant == policy.tenant, "identity: tenant of the trusted policy")

@@ -1,0 +1,12 @@
+{
+  "why": "A project that allows no model at all runs nothing; it names one or leaves the list out.",
+  "base": "infra-narrowing.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/allowed_models",
+      "value": []
+    }
+  ],
+  "error": "allowed_models"
+}

@@ -113,6 +113,9 @@ class Grant:
     project: Slug
     modes: frozenset[Mode]
     workspaces: tuple[GrantedWorkspace, ...]
+    #: The project a checkout's own documents name, for a grant of the default project
+    #: under them (ADR 0024): a request may select the grant by that name too.
+    documents_of: Slug | None = None
 
 
 #: Trusted lookup: (tenant, principal id) -> grants. Built from policy and bindings.
@@ -222,6 +225,21 @@ class ReferenceLedger:
                     ErrorCode.IDEMPOTENCY_CONFLICT,
                     "idempotency key was already used for a different request",
                 )
+            # The run is answered for only while the request selects what it was accepted
+            # for: a request that names no project selects by the operator's documents of
+            # today, and a grant taken away or a workspace bound since is not the run's.
+            recorded = run.identity
+            if (
+                recorded.project,
+                recorded.documents_of,
+                recorded.workspace.root,
+                recorded.workspace.repository,
+            ) != (grant.project, grant.documents_of, workspace.root, workspace.repository):
+                raise LedgerError(
+                    ErrorCode.PROJECT_NOT_AUTHORIZED,
+                    "the run this idempotency key names was accepted for another project or "
+                    "workspace than the request selects now",
+                )
             return self._submitted(run, created=False)
 
         # 128 random bits: a run ID names the run branch on a shared git host, so
@@ -233,7 +251,8 @@ class ReferenceLedger:
             contract_version="1",
             run_id=run_id,
             principal=principal,
-            project=request.project,
+            project=grant.project,
+            documents_of=grant.documents_of,
             workspace=workspace,
             mode=request.mode,
             config_versions=self._versions,
@@ -589,9 +608,14 @@ class ReferenceLedger:
             )
         return caller.principal
 
-    def _grant(self, principal: Principal, project: str) -> Grant:
-        for grant in self._authority.get((principal.tenant, principal.id), ()):
-            if grant.project == project:
+    def _grant(self, principal: Principal, project: str | None) -> Grant:
+        """The grant a request selects. One that names no project selects the one grant
+        the authority has for the caller (a supervisor's: the pin's), and no other."""
+        grants = self._authority.get((principal.tenant, principal.id), ())
+        if project is None and len(grants) == 1:
+            return grants[0]
+        for grant in grants:
+            if project is not None and project in (grant.project, grant.documents_of):
                 return grant
         raise LedgerError(ErrorCode.PROJECT_NOT_AUTHORIZED, "project is not authorized")
 

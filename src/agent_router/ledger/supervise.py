@@ -46,7 +46,7 @@ from pathlib import Path
 
 from ..budget.store import USAGE_FILE, SqliteUsageStore
 from ..config import ConfigError, ConfigStore, Configuration
-from ..config.repository import toplevel
+from ..config.repository import workspace_root
 from ..config.resolve import Refused as NotPinned
 from ..config.snapshot import Snapshot
 from ..contracts import Principal
@@ -76,9 +76,10 @@ RUNS = 2
 STARTING_S = 15.0
 
 
-def adapters() -> Mapping[str, Callable[[], Adapter]]:
+def adapters(sandbox: Sandbox | None = None) -> Mapping[str, Callable[[], Adapter]]:
     """The clients a supervisor starts: Claude Code in the router's boundary, Codex in its own."""
-    return {"claude-code": lambda: ClaudeCode(sandbox=Sandbox()), "codex": Codex}
+    boundary = Sandbox() if sandbox is None else sandbox
+    return {"claude-code": lambda: ClaudeCode(sandbox=boundary), "codex": Codex}
 
 
 class Served:
@@ -139,20 +140,35 @@ class Served:
     def submit(self, request: TaskRequest) -> SubmitResponse:
         self._seen()
         self._current()
+        # A request whose key names a run is authorized as it is now and answered with that
+        # run: what its directory holds now is not read, and its bounds do not apply.
+        answered = self._ledger.names(self._caller, request.idempotency_key)
         try:
-            run = self._configuration.pin(self._caller.principal, request)
+            run = self._configuration.pin(self._caller.principal, request, capture=not answered)
         except NotPinned as refused:
             raise refusal(refused.code, str(refused)) from None
-        answer = self._ask(
-            lambda: self._ledger.submit(
+
+        def keep() -> None:
+            # A directory's snapshot is kept for a run this request makes, and for no other.
+            try:
+                self._configuration.keep(run)
+            except NotPinned as refused:
+                raise LedgerError(refused.code, str(refused)) from None
+
+        # Decided by the documents the pin read: they are not read again before the ledger
+        # records it, so the grant that authorized the request is the one it is recorded by.
+        try:
+            answer = self._ledger.submit(
                 self._caller,
                 request,
                 self._clock(),
                 versions=run.versions,
                 authority=run.authority(),
                 notes={} if run.repository is None else {REPOSITORY_NOTE: run.repository.to_json()},
+                accepted=keep,
             )
-        )
+        except LedgerError as error:
+            raise refusal(error.code, str(error)) from None
         if answer.created:
             self._accepted(answer.run_id)
         return answer
@@ -178,7 +194,7 @@ class Supervisor:
         *,
         idle: float = IDLE_S,
         runs: int = RUNS,
-        made: Callable[[], Mapping[str, Callable[[], Adapter]]] = adapters,
+        made: Callable[[], Mapping[str, Callable[[], Adapter]]] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._dir = config_dir
@@ -259,8 +275,11 @@ class Supervisor:
             project_config="0",
             project_policy="0",
         )
-        ledger = SqliteStore(file, {}, unpinned, toplevel).open()
+        ledger = SqliteStore(file, {}, unpinned, workspace_root).open()
         configuration = Configuration(store)
+        # Every child is kept from the router's own files where the system it is shown holds
+        # one: a credential under /etc (ADR 0024).
+        sandbox = Sandbox(hidden=configuration.hidden)
         reloading = threading.Lock()
 
         def reload() -> None:
@@ -275,10 +294,10 @@ class Supervisor:
             budgets=Recorded(file, ledger),
             configuration=configuration,
             state_dir=state,
-            adapters=self._made(),
+            adapters=adapters(sandbox) if self._made is None else self._made(),
             clock=self._clock,
             reload=reload,
-            sandbox=Sandbox(),
+            sandbox=sandbox,
         )
         # What an earlier supervisor left under way: a run whose hand-over was recorded ends with
         # it, every other is recovered (interrupted, nothing dispatched again). What ended

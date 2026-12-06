@@ -79,13 +79,15 @@ class TaskRequest(VersionedContract):
     """Untrusted input of ``task_submit``.
 
     ``project`` selects one of the caller's authorized bindings and never grants
-    access. Identity, tenant, lineage, risk and approvals are not part of the
-    request: a document that tries to supply them does not validate.
+    access. Without it the router takes the project that applies where the
+    request was made, or the operator's default where none does (ADR 0024).
+    Identity, tenant, lineage, risk and approvals are not part of the request:
+    a document that tries to supply them does not validate.
     """
 
     mode: Mode
     task: TaskSpec
-    project: Slug
+    project: Slug | None = None
     workspace: WorkspaceHint
     idempotency_key: IdempotencyKey
     client: ClientInfo
@@ -161,7 +163,14 @@ class OmittedItem(Contract):
 class ExcludedModel(Contract):
     model: Slug
     reason: Literal[
-        "sensitivity", "tenant", "manufacturer", "provider", "use_mode", "account", "disabled"
+        "sensitivity",
+        "tenant",
+        "manufacturer",
+        "provider",
+        "use_mode",
+        "account",
+        "disabled",
+        "model",
     ]
 
 

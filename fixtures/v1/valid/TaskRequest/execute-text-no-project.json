@@ -1,0 +1,16 @@
+{
+  "contract_version": "1",
+  "mode": "execute",
+  "task": {
+    "text": "Fix the typo in the README of the monitoring role."
+  },
+  "workspace": {
+    "cwd": "/srv/notes/2026"
+  },
+  "idempotency_key": "cx-51c0b6aa-0019",
+  "client": {
+    "name": "codex",
+    "version": "0.172.0",
+    "bundle_version": "0.1.0"
+  }
+}

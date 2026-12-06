@@ -22,6 +22,7 @@ from .base import (
     Timestamp,
     Version,
     VersionedContract,
+    absent,
     is_canonical_path,
 )
 
@@ -80,6 +81,10 @@ class RunIdentity(VersionedContract):
     run_id: RunId
     principal: Principal
     project: Slug
+    #: For a run of the default project under a checkout's own project documents
+    #: (ADR 0024): the project they name, which a request may name to select the
+    #: run. ``None``: no such documents, and not written.
+    documents_of: Slug | None = Field(default=None, exclude_if=absent)
     workspace: WorkspaceRef
     mode: Mode
     config_versions: ConfigVersions
@@ -87,6 +92,11 @@ class RunIdentity(VersionedContract):
     idempotency_key: IdempotencyKey
     lineage: Lineage
     created_at: Timestamp
+
+    def selected_by(self, asked: str | None) -> bool:
+        """Whether a request that names ``asked`` asked for this run: it named the run's
+        project, or the project its documents name, or none and left it to the router."""
+        return asked is None or asked in (self.project, self.documents_of)
 
     @model_validator(mode="after")
     def _lineage_matches_run(self) -> Self:
