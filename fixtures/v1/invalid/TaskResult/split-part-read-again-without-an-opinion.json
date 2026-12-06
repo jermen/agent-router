@@ -1,0 +1,46 @@
+{
+  "why": "A part's review read the work again, and its second dispatch gave no opinion: the approval of its first does not stand for it.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/agent_runs/-",
+      "value": {
+        "contract_version": "1",
+        "agent_run_id": "arun_000000000000000000000000000000c3",
+        "run_id": "run_000000000000000000000000000000a1",
+        "node": "review-add-rule",
+        "attempt": 2,
+        "role": "reviewer",
+        "model": {
+          "registry_id": "claude-sonnet",
+          "manufacturer": "anthropic",
+          "runtime_adapter": "claude-code",
+          "requested_model": "claude-sonnet-5-5",
+          "actual_model": "claude-sonnet-5-5"
+        },
+        "use_mode": "personal_interactive",
+        "mcp_profile": "reviewer",
+        "workspace": {
+          "kind": "snapshot",
+          "base_revision": "4444444444444444444444444444444444444444",
+          "writable": false
+        },
+        "lineage": {
+          "root_run_id": "run_000000000000000000000000000000a1",
+          "parent_run_id": "run_000000000000000000000000000000a1",
+          "depth": 1
+        },
+        "state": "succeeded",
+        "usage": {
+          "cost": {
+            "basis": "subscription"
+          }
+        },
+        "started_at": "2026-12-02T10:07:50Z",
+        "finished_at": "2026-12-02T10:08:40Z"
+      }
+    }
+  ],
+  "error": "a split plan's review of one part's work has no approval that counts"
+}

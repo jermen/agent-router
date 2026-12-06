@@ -17,11 +17,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import ROOT
+from pydantic import ValidationError
 from test_config import NOW, Installation, _install
 
 from agent_router.config import BINDINGS_FILE, REGISTRY_FILE, TRUSTED_POLICY_FILE
 from agent_router.config.repository import toplevel
-from agent_router.contracts import Principal, TaskRequest
+from agent_router.contracts import Principal, TaskRequest, TaskResult
 from agent_router.contracts.api import (
     CancelResponse,
     ErrorCode,
@@ -915,3 +917,33 @@ def test_whoever_asks_is_told_the_router_before_a_submission_is_sent(served: Ser
         asked = supervisor(served.installation.directory, timeout=5, greeted=order.append)
         asked.status(answer.run_id)
         assert order[-1] == "status"
+
+
+class Kept:
+    """Tasks whose ledger holds a result an earlier version of the router kept."""
+
+    def __init__(self, tasks: Tasks, kept: TaskResult) -> None:
+        self._tasks = tasks
+        self.kept = kept
+
+    def result(self, run_id: str) -> TaskResult:
+        return self.kept
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tasks, name)
+
+
+def test_a_result_kept_before_a_rule_comes_over_the_socket_as_it_was_kept(served: Served) -> None:
+    """A split run completed before its parts were owed reviews (ADR 0022) is read by the front
+    end as the ledger reads it, not refused as a new decision would be."""
+    from test_scenarios import _before_parts
+
+    document = json.loads(
+        (ROOT / "fixtures/v1/valid/TaskResult/execute-accepted.json").read_text(encoding="utf-8")
+    )
+    kept = _before_parts(document)
+    with pytest.raises(ValidationError):
+        TaskResult.parse(kept)
+    recorded = TaskResult.recorded(kept)
+    with Listener(served.socket, Kept(served.tasks, recorded), timeout=5, router=served.router):
+        assert SocketTasks(served.socket, timeout=5).result(recorded.run_id) == recorded

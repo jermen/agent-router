@@ -1,11 +1,19 @@
 {
-  "why": "The task is the Jira issue and the person's own instruction to leave production alone. The reviewer was given only the issue, so its approval is not an approval of the task.",
+  "why": "The task is the Jira issue and the person's own instruction to leave production alone. Every reviewer, of each part's work and of all of it, was given only the issue, so their approvals are not approvals of the task.",
   "journey": "execute-accepted",
   "patch": {
     "result": [
       {
         "op": "remove",
         "path": "/reviews/0/inputs/requirements/1"
+      },
+      {
+        "op": "remove",
+        "path": "/reviews/1/inputs/requirements/1"
+      },
+      {
+        "op": "remove",
+        "path": "/reviews/2/inputs/requirements/1"
       }
     ]
   },

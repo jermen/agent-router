@@ -193,9 +193,10 @@ def _decided(change: Any) -> list[str]:
 
 def test_an_approval_of_an_earlier_revision_does_not_count_for_the_patch() -> None:
     def stale(records: dict[str, Any]) -> None:
-        first, last = records["reviews"]
+        # The reviews of each part of the split plan stay (ADR 0022).
+        first, last, *parts = records["reviews"]
         first["opinion"] = {"contract_version": "1", "findings": [], "verdict": "approve"}
-        records["reviews"] = [first]
+        records["reviews"] = [first, *parts]
 
     assert _decided(lambda records: None) == []
     assert _decided(stale) == ["missing_independent_review"]
@@ -738,13 +739,17 @@ def test_a_request_that_comes_while_the_writer_revises_sends_it_back_again() -> 
 
 def test_what_came_between_the_writer_and_the_review_is_done_again_on_its_new_work() -> None:
     node = routing_tests.node
-    dispatch, opinion = _rounds(audit=[_asks("wrong"), _settles("wrong")])
+    dispatch, opinion = _rounds(
+        audit=[_asks("wrong"), _settles("wrong")], check=[_opinion("approve")] * 2
+    )
     done, _, _ = routing_tests.run(
         routing_tests.plan(
             node("change", "implementer"),
             node("inspect", "investigator", "change"),
             node("index", "implementer", "inspect"),
-            node("audit", "reviewer", "index"),
+            # The plan is split: the first writer's work is reviewed on its own (ADR 0022).
+            node("check", "reviewer", "change"),
+            node("audit", "reviewer", "index", "check"),
         ),
         dispatch,
         risk=RiskLevel.MEDIUM,
@@ -753,13 +758,16 @@ def test_what_came_between_the_writer_and_the_review_is_done_again_on_its_new_wo
     assert done.state == "completed", done.blockers
     # A finding about the first writer's file goes to it, though the review follows it only
     # through a reader and another writer; both are done again, in order, before the review.
+    # The review of the first writer's work alone reads its new work too.
     assert _attempts(done) == [
         ("change", 1, "initial"),
         ("inspect", 1, "initial"),
+        ("check", 1, "initial"),
         ("index", 1, "initial"),
         ("audit", 1, "initial"),
         ("change", 2, "revision"),
         ("inspect", 2, "revision"),
+        ("check", 2, "revision"),
         ("index", 2, "revision"),
         ("audit", 2, "revision"),
     ]
@@ -923,6 +931,139 @@ def test_what_the_plan_says_of_a_review_is_data_and_the_step_is_the_router_s(
     inside = besides.split(f"{boundary}>>>", 1)[0]
     assert "AUDIT-TITLE" in inside and "AUDIT-STEP" in inside
     assert prompt.count("AUDIT-TITLE") == 1 and prompt.count("AUDIT-STEP") == 1
+
+
+def test_a_review_of_one_part_is_told_which_part_it_reads(tmp_path: Path) -> None:
+    first = {
+        **README,
+        "id": "first",
+        "title": "FIRST-TITLE",
+        "instructions": "FIRST-STEP: fix docs/a.md.",
+        "write_scope": ["docs/a.md"],
+    }
+    second = {
+        **README,
+        "id": "second",
+        "title": "SECOND-TITLE",
+        "instructions": "SECOND-STEP: fix docs/b.md.",
+        "write_scope": ["docs/b.md"],
+        "depends_on": ["first"],
+    }
+    here = machine(
+        tmp_path,
+        writes={},
+        writes_if=[
+            {"seen": "FIRST-STEP", "writes": {"docs/a.md": "Alpha has a typo: the.\n"}},
+            {"seen": "SECOND-STEP", "writes": {"docs/b.md": "Beta has a typo: the.\n"}},
+        ],
+        plan=_plan(first, second),
+        codex=_codex((REVIEWED, _says("approve"))),
+    )
+    result = _run(here, "Fix docs/a.md and docs/b.md.")
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.risk is not None and not result.risk.effective.requires_independent_review
+    # The plan was split: its first part and all of it were reviewed, though the risk is low.
+    assert [node.id for node in result.plan.nodes] == ["first", "second", "review-first", "review"]
+    assert {made.reviewer.agent_run_id for made in result.reviews} == {
+        one.agent_run_id for one in result.agent_runs if one.node in ("review-first", "review")
+    }
+    asked = _asked(tmp_path / "codex-bin" / "codex", REVIEWED)
+    told = [prompt for prompt in asked if review.PART in prompt]
+    assert len(asked) == 2 and len(told) == 1
+    [prompt] = told
+    fence = prompt.split(f"{review.PART}\n<<<", 1)[1]
+    boundary = fence.split("\n", 1)[0]
+    inside = fence.split("\n", 1)[1].split(f"\n{boundary}>>>", 1)[0]
+    assert inside == "[first] FIRST-TITLE\nFIRST-STEP: fix docs/a.md.\nIt may change: docs/a.md"
+    assert "SECOND-STEP" not in prompt
+    # Its step is the router's: what the plan says of it besides is not repeated.
+    assert "What the plan says of this step besides" not in prompt
+    # It judges its part, against the requirements its part does, all of them shown; the
+    # review of all the work judges all of it (ADR 0022).
+    assert review.PART_STEP in prompt and review.STEP not in prompt
+    assert review.PART_REQUIREMENTS in prompt and review.REQUIREMENTS not in prompt
+    assert prompt.endswith(review.PART_ANSWER) and review.APPROVE not in prompt
+    [whole] = [prompt for prompt in asked if review.PART not in prompt]
+    assert review.STEP in whole and review.REQUIREMENTS in whole and whole.endswith(review.ANSWER)
+    assert review.PART_STEP not in whole and review.PART_APPROVE not in whole
+
+
+def test_a_review_of_one_part_reads_its_part_again_as_a_part(tmp_path: Path) -> None:
+    """Asked to read the part's changes again, not the whole change (ADR 0022)."""
+    first = {
+        **README,
+        "id": "first",
+        "instructions": "FIRST-STEP: fix docs/a.md.",
+        "write_scope": ["docs/a.md"],
+    }
+    second = {
+        **README,
+        "id": "second",
+        "instructions": "SECOND-STEP: fix docs/b.md.",
+        "write_scope": ["docs/b.md"],
+        "depends_on": ["first"],
+    }
+    wrong = _finding("typo", severity="warning", file="docs/a.md", line=1)
+    here = machine(
+        tmp_path,
+        writes={},
+        writes_if=[
+            {"seen": ASKED, "writes": {"docs/a.md": "Alpha has no typo.\n"}},
+            {"seen": "FIRST-STEP", "writes": {"docs/a.md": "Alpha has a typo: the.\n"}},
+            {"seen": "SECOND-STEP", "writes": {"docs/b.md": "Beta has a typo: the.\n"}},
+        ],
+        plan=_plan(first, second),
+        codex=_codex(
+            (AGAIN, _says("approve")),
+            (review.PART_STEP, _says("request_changes", wrong)),
+            (REVIEWED, _says("approve")),
+        ),
+    )
+    _run(here, "Fix docs/a.md and docs/b.md.")
+    asked = _asked(tmp_path / "codex-bin" / "codex", AGAIN)
+    assert asked and all(review.PART in prompt for prompt in asked)
+    for prompt in asked:
+        assert "Review the part's changes again" in prompt
+        assert "Review the whole change again" not in prompt
+
+
+def test_a_review_of_one_part_reads_the_revision_its_part_left(tmp_path: Path) -> None:
+    """Work put on the run branch after the part's is not of it, and may undo it (ADR 0022)."""
+    alpha = {
+        **README,
+        "id": "alpha",
+        "title": "ALPHA-TITLE",
+        "instructions": "ALPHA-STEP: write docs/a.md.",
+        "write_scope": ["docs/a.md"],
+    }
+    beta = {
+        **README,
+        "id": "beta",
+        "title": "BETA-TITLE",
+        "instructions": "BETA-STEP: write docs/a.md.",
+        "write_scope": ["docs/a.md"],
+    }
+    here = machine(
+        tmp_path,
+        writes={},
+        writes_if=[
+            {"seen": "ALPHA-STEP", "writes": {"docs/a.md": "FIRST OUTPUT\n"}},
+            {"seen": "BETA-STEP", "writes": {"docs/a.md": "SECOND OUTPUT\n"}},
+        ],
+        plan=_plan(alpha, beta),
+        codex=_codex((REVIEWED, _says("approve"))),
+        max_parallel=1,
+    )
+    result = _run(here, "Write docs/a.md, then write it again.")
+    assert result.status == "completed", (result.blockers, result.error)
+    order = [one.node for one in sorted(result.agent_runs, key=lambda one: one.started_at or "")]
+    # Beta ran before the review of alpha's part: the run branch no longer holds alpha's work.
+    assert order.index("beta") < order.index("review-alpha")
+    asked = _asked(tmp_path / "codex-bin" / "codex", REVIEWED)
+    [of_alpha] = [prompt for prompt in asked if "[alpha] ALPHA-TITLE" in prompt]
+    assert "+FIRST OUTPUT" in of_alpha and "SECOND OUTPUT" not in of_alpha
+    [of_all] = [prompt for prompt in asked if review.PART not in prompt]
+    assert "+SECOND OUTPUT" in of_all and "FIRST OUTPUT" not in of_all
 
 
 def test_an_answer_with_words_around_its_opinion_is_no_review(tmp_path: Path) -> None:
@@ -1415,7 +1556,8 @@ def test_an_approval_settles_every_blocker_of_its_review_in_the_order_it_was_dis
     document = json.loads(
         (ROOT / "fixtures/v1/valid/TaskResult/execute-accepted-after-fix.json").read_text()
     )
-    first, last = (ReviewResult.parse(one) for one in document["reviews"])
+    # The first two are of all the work; the reviews of each part follow (ADR 0022).
+    first, last, *_ = (ReviewResult.parse(one) for one in document["reviews"])
     wide = first.opinion.findings[0]
     other = wide.model_copy(update={"id": "no-description", "file": "modules/network/sg.tf"})
 
@@ -1465,6 +1607,7 @@ def test_a_writer_is_not_given_to_the_manufacturer_of_a_review_that_reads_again(
         audit=[_asks("first"), _settles("first")],
         whole=[_opinion("approve")] * 2,
         inspect=["timeout", None, None],
+        check=[_opinion("approve")] * 2,
     )
     done, _, _ = routing_tests.run(
         routing_tests.plan(
@@ -1473,7 +1616,9 @@ def test_a_writer_is_not_given_to_the_manufacturer_of_a_review_that_reads_again(
             node("audit", "reviewer", "change"),
             # Ready as the correction starts, while the writer's model is busy with it.
             node("index", "implementer", "inspect"),
-            node("whole", "reviewer", "index", "audit", capabilities=("monitoring-read",)),
+            # The plan is split: the second writer's work is reviewed on its own (ADR 0022).
+            node("check", "reviewer", "index"),
+            node("whole", "reviewer", "index", "audit", "check", capabilities=("monitoring-read",)),
         ),
         answers,
         risk=RiskLevel.MEDIUM,

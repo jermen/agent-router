@@ -97,6 +97,7 @@ from ..contracts.registry import ModelEntry, ModelRegistry
 from ..contracts.result import (
     DELIVERY_BLOCKERS,
     MAX_ANSWER,
+    RECORDED,
     Answer,
     Blocker,
     BlockerCode,
@@ -492,6 +493,9 @@ class Executor:
         self._offer(
             run_id,
             identity,
+            # A gate decision on record from before the stop is read by the rules it was made
+            # under: an earlier version's split keeps its patch and delivery (ADR 0022).
+            recorded=gate is not None,
             status="blocked",
             plan=ExecutionPlan.parse(kept["plan"]),
             risk=risk,
@@ -724,6 +728,7 @@ class Executor:
             refresh=lambda: self._refresh(pinned),
             seen=self._seen(run),
             purse=self._purse(run, work=identity.mode != "plan"),
+            places=self._places(run),
         )
         risk = planned.assessment or assessment
         if identity.mode == "plan" or planned.plan is None or planned.blockers:
@@ -800,6 +805,8 @@ class Executor:
         runner = _Runner(self, run, schedule, spaces)
         schedule.reads = runner.reads
         schedule.opinion = runner.opinion
+        schedule.put = runner.put
+        schedule.closing = planning.closing(planned.plan.nodes)
         # What the run's own questions saw run out, and what cannot be launched here.
         schedule.seen = self._seen(run)
         reached = [risk]
@@ -1351,9 +1358,19 @@ class Executor:
     def _end(self, run: _Run, status: str, **parts: Any) -> None:
         self._offer(run.run_id, run.identity, status=status, **parts)
 
-    def _offer(self, run_id: str, identity: RunIdentity, *, status: str, **parts: Any) -> None:
+    def _offer(
+        self,
+        run_id: str,
+        identity: RunIdentity,
+        *,
+        status: str,
+        recorded: bool = False,
+        **parts: Any,
+    ) -> None:
+        """End the run with this result. ``recorded``: its gate decision is on record from
+        before a restart, and is read by the rules it was made under (``Ledger.finish``)."""
         held = self._ledger.run(run_id)
-        recorded = tuple(held.agent_runs.values())
+        dispatched = tuple(held.agent_runs.values())
         # The run's external actions as the ledger recorded them; the ledger checks them again.
         actions = tuple(
             ExternalAction(key=key, revision=revision, state=state)
@@ -1364,24 +1381,27 @@ class Executor:
             status = "blocked"
         patch = parts.pop("patch", None)
         file = parts.pop("patch_file", None)
-        result = TaskResult(
-            contract_version="1",
-            run_id=run_id,
-            project=identity.project,
-            mode=identity.mode,
-            status=status,  # type: ignore[arg-type]
-            agent_runs=recorded,
-            cost=CostSummary.of(recorded),
-            deployed=False,
-            finished_at=self._clock(),
-            external_actions=actions,
-            patch=None
-            if patch is None
-            else PatchResult.model_validate({**patch.model_dump(mode="python"), "file": file}),
-            **{key: value for key, value in parts.items() if value is not None},
+        result = TaskResult.model_validate(
+            {
+                "contract_version": "1",
+                "run_id": run_id,
+                "project": identity.project,
+                "mode": identity.mode,
+                "status": status,
+                "agent_runs": dispatched,
+                "cost": CostSummary.of(dispatched),
+                "deployed": False,
+                "finished_at": self._clock(),
+                "external_actions": actions,
+                "patch": None
+                if patch is None
+                else PatchResult.model_validate({**patch.model_dump(mode="python"), "file": file}),
+                **{key: value for key, value in parts.items() if value is not None},
+            },
+            context={RECORDED: recorded},
         )
         try:
-            self._ledger.finish(run_id, result, self._clock())
+            self._ledger.finish(run_id, result, self._clock(), recorded=recorded)
             stored = self._ledger.run(run_id)
         except LedgerError as error:
             # Never left running: what has no end ends now, and the run ends again; failing
@@ -1389,15 +1409,14 @@ class Executor:
             log.error("run %s could not be finished: %s", run_id, error)
             self._unresolved(run_id)
             try:
-                recorded = tuple(self._ledger.run(run_id).agent_runs.values())
-                result = TaskResult.parse(
-                    {
-                        **result.model_dump(mode="json"),
-                        "agent_runs": [one.model_dump(mode="json") for one in recorded],
-                        "cost": CostSummary.of(recorded).model_dump(mode="json"),
-                    }
-                )
-                self._ledger.finish(run_id, result, self._clock())
+                dispatched = tuple(self._ledger.run(run_id).agent_runs.values())
+                again = {
+                    **result.model_dump(mode="json"),
+                    "agent_runs": [one.model_dump(mode="json") for one in dispatched],
+                    "cost": CostSummary.of(dispatched).model_dump(mode="json"),
+                }
+                result = TaskResult.recorded(again) if recorded else TaskResult.parse(again)
+                self._ledger.finish(run_id, result, self._clock(), recorded=recorded)
             except Exception:  # noqa: BLE001 - logged, then recovered
                 log.exception("run %s could not be finished again; it is recovered", run_id)
                 try:
@@ -1507,6 +1526,20 @@ class Executor:
             return left, cheapest.attempt_usd or Decimal(0)
 
         return purse
+
+    def _places(self, run: _Run) -> Callable[[RunConfiguration], int | None]:
+        """How many dispatches the run may still make: of the lower of its account's places
+        and the policy's in force, those its dispatches so far did not take."""
+
+        def places(configuration: RunConfiguration) -> int | None:
+            try:
+                account = self._budgets.account(run.run_id)
+            except NoAccount:
+                return None
+            allowed = min(account.max_agent_runs, configuration.terms.policy.budget.max_agent_runs)
+            return allowed - len(account.holds)
+
+        return places
 
     def _asker(self, run: _Run, node: str) -> classify.Ask:
         """Asks a model one question as a dispatch of the run's own node, or gives ``None``.
@@ -1766,6 +1799,9 @@ class _Runner:
         #: What each writer's work made of the run branch, in order: the head after it, and its
         #: manufacturer. Held by ``_integrating``.
         self._integrated: list[tuple[str, str]] = []
+        #: The head each writer's dispatch left on the run branch, by dispatch. Held by
+        #: ``_integrating``.
+        self._put: dict[str, str] = {}
         #: The opinions of the reviews the gate demands, by dispatch, and their records.
         self._opinions: dict[str, ReviewOpinion] = {}
         self._reviews: list[ReviewResult] = []
@@ -2194,6 +2230,12 @@ class _Runner:
                 self._run.run_id, f"found/{attempt.run.agent_run_id}", clean
             )
 
+    def put(self, agent_run_id: str) -> str | None:
+        """The head a writer's dispatch left on the run branch, or ``None`` when it put
+        nothing there (``Schedule.put``)."""
+        with self._integrating:
+            return self._put.get(agent_run_id)
+
     def _contributors(self, start: str) -> tuple[str, ...] | None:
         """The manufacturers of the work on revision ``start`` of the run branch, or ``None``.
 
@@ -2324,12 +2366,27 @@ class _Runner:
                 others += tokens(reviewing.findings_text(earlier.findings))
             planned = (
                 None
-                if (plan.title, plan.instructions)
-                == (planning.REVIEW_TITLE, planning.REVIEW_INSTRUCTIONS)
+                if plan.title in (planning.REVIEW_TITLE, planning.PART_TITLE)
+                and plan.instructions == planning.REVIEW_INSTRUCTIONS
                 else f"{plan.title}\n{plan.instructions}"
             )
             if planned is not None:
                 others += tokens(planned)
+            # A review of one part's work of a split plan is told which part it reads (ADR 0022).
+            work = self._schedule.parts.get(plan.id)
+            steps = (
+                None
+                if work is None
+                else reviewing.part(
+                    [
+                        (each.id, each.title, each.instructions, each.write_scope)
+                        for each in self._schedule.plan.nodes
+                        if each.id in work
+                    ]
+                )
+            )
+            if steps is not None:
+                others += tokens(steps) + tokens(reviewing.PART)
             text = reviewing.prompt(
                 planned=planned,
                 requirements=requirements,
@@ -2342,6 +2399,7 @@ class _Runner:
                 uri=shown.source.uri,
                 earlier=earlier,
                 boundary=boundary,
+                steps=steps,
             )
             given = _Given(
                 subject,
@@ -2513,6 +2571,7 @@ class _Runner:
             )
             if not isinstance(put, Conflict):
                 self._integrated.append((put, ended.model.manufacturer))
+                self._put[ended.agent_run_id] = put
         if isinstance(put, Conflict):
             return _failed(
                 ended,

@@ -1,5 +1,5 @@
 {
-  "why": "The project defines terraform-plan as a CI job. The same check run by the router's own runner has no access to the real state and does not count.",
+  "why": "The project defines terraform-plan as a CI job. The same check run by the router's own runner has no access to the real state and does not count. Nor does the same check of each part's revision, which that part's review was given. A part's review given no evidence of the check as the project defines it does not count either.",
   "journey": "execute-accepted",
   "patch": {
     "result": [
@@ -10,10 +10,27 @@
           "kind": "trusted_runner",
           "id": "router-runner@gateway"
         }
+      },
+      {
+        "op": "replace",
+        "path": "/evidence/5/producer",
+        "value": {
+          "kind": "trusted_runner",
+          "id": "router-runner@gateway"
+        }
+      },
+      {
+        "op": "replace",
+        "path": "/evidence/8/producer",
+        "value": {
+          "kind": "trusted_runner",
+          "id": "router-runner@gateway"
+        }
       }
     ]
   },
   "blockers": [
-    "missing_evidence"
+    "missing_evidence",
+    "missing_independent_review"
   ]
 }

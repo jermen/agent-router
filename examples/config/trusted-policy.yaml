@@ -2,7 +2,7 @@
 # A repository's own policy can only narrow it.
 contract_version: '1'
 tenant: home
-version: '2'
+version: '3'
 grants:
 - project: example
   principals:
@@ -53,7 +53,9 @@ limits:
   max_fan_out: 4
   max_retries: 2
   max_lineage_depth: 1
-review_from: medium
+# A task done in one step is reviewed from this risk on; a task split among several
+# writers is reviewed whatever its risk (ADR 0022). A project may start review earlier.
+review_from: high
 human_approval_from: high
 risk_floors:
 - id: ci-and-policy

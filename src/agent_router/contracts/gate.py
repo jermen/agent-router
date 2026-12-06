@@ -45,6 +45,7 @@ from .base import (
 from .dispatch import DispatchRefusal, DispatchTerms
 from .evidence import GateEvidence, RevisionSubject
 from .identity import RunIdentity
+from .plan import listed
 from .project import CheckDef, EffectivePolicy, LocalBindings, ProjectConfig, RepositoryDef
 from .registry import ModelRegistry
 from .result import (
@@ -55,7 +56,7 @@ from .result import (
     GateDecision,
     GateInput,
 )
-from .review import left_open
+from .review import ReviewResult, left_open
 from .risk import RiskAssessment
 from .run import ROUTER_NODES, AgentRun
 from .task import TaskContext, TaskRequest
@@ -430,6 +431,26 @@ def produced_as_defined(evidence: GateEvidence, check: CheckDef) -> bool:
     return evidence.producer.kind == "external_ci" and evidence.producer.job == check.ci_job
 
 
+def unshown_checks(
+    review: ReviewResult, evidence: Iterable[GateEvidence], required: Iterable[CheckDef]
+) -> tuple[str, ...]:
+    """The required checks a review was given no evidence of, of the revision it read.
+
+    A reviewer starts only with evidence of every required check of that revision,
+    from the runner the project defines for it (``review_evidence``): a review of
+    one part's work of a split plan as much as one of all of it (ADR 0022).
+    """
+    given = set(review.inputs.evidence)
+    shown = [
+        item for item in evidence if item.evidence_id in given and item.subject == review.subject
+    ]
+    return tuple(
+        check.id
+        for check in required
+        if not any(produced_as_defined(item, check) for item in shown)
+    )
+
+
 def review_evidence(
     evidence: Iterable[GateEvidence], inputs: GateInputs, subject: RevisionSubject
 ) -> tuple[tuple[GateEvidence, ...], tuple[str, ...]]:
@@ -574,7 +595,9 @@ def _examine(
 
     # Independent review of this revision, against the whole task, by a reviewer
     # qualified for the final risk. Which review is listed first does not matter.
-    if policy.controls(level)[0]:
+    # A split plan owes an approval of all the work at any risk, and one of each part's work
+    # (ADR 0022).
+    if policy.controls(level)[0] or candidate.is_split():
         qualified = [
             review
             for review in candidate.approvals(subject, used)
@@ -586,6 +609,29 @@ def _examine(
                 "missing_independent_review",
                 "no approval of this diff against every requirement by a qualified reviewer "
                 "independent of all contributors",
+            )
+    for work in candidate.unreviewed_work():
+        block(
+            "missing_independent_review",
+            f"the plan is split, and has no review of the work of {listed(sorted(work))}",
+        )
+    for node_id, review in candidate.part_approvals().items():
+        if (
+            review is None
+            or set(review.inputs.requirements) != inputs.requirements
+            or not inputs.terms.qualified(review.reviewer.registry_id, Role.REVIEWER, level)
+        ):
+            block(
+                "missing_independent_review",
+                f"the plan is split, and its review '{node_id}' of one part's work has no "
+                "approval against every requirement by a qualified reviewer independent of the "
+                "work it read",
+            )
+        elif unshown_checks(review, candidate.evidence, inputs.required_checks):
+            block(
+                "missing_independent_review",
+                f"the plan is split, and its review '{node_id}' of one part's work was not "
+                "given evidence of every required check of the revision it read",
             )
     if any(r.subject == subject and r.opinion.unresolved_blockers for r in candidate.reviews):
         block("unresolved_findings", "a review of this diff has an unresolved blocker")

@@ -539,7 +539,7 @@ def test_a_ticket_summary_says_what_was_done_and_nothing_the_ticket_says(told: U
     text = summary.text()
     assert text.splitlines()[0] == "Router runs for OPS-1240: 1"
     assert "completed, patch accepted by the gate and handed over" in text
-    assert "9 dispatches" in text and "subscription dispatches (no price per use)" in text
+    assert "11 dispatches" in text and "subscription dispatches (no price per use)" in text
     document = summary.as_dict()
     assert document["total"]["accepted"] == 1  # type: ignore[index]
     json.dumps(document)

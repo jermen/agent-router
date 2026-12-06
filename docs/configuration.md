@@ -34,7 +34,7 @@ The same project definition runs on two machines with two different bindings
 | `max_sensitivity` | defines | lower |
 | `budget` | defines | lower each value |
 | `limits` (plan size, depth, fan-out, retries, lineage depth) | defines | nothing |
-| `review_from`, `human_approval_from` | defines | move to a lower risk level |
+| `review_from`, `human_approval_from` | defines (`review_from`: from which risk a task done in one step is reviewed; a split task is reviewed at every risk, ADR 0022) | move to a lower risk level |
 | `risk_floors` | defines | add floors with new ids |
 
 Project configuration and policy are read from the run's pinned **base revision**,

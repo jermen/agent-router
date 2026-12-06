@@ -160,7 +160,16 @@ One that no model can take blocks an execute run before anything starts
 (`no_eligible_model`), saying why; when the reviews cannot each be kept a
 manufacturer that does it with what it needs, independent of every writer it
 may read, its reviews say so (`missing_independent_review`), as the schedule
-would.
+would. Amended by ADR 0022: the router also adds the reviews a split plan
+owes (one of each part's work and one of all of it) at any risk, and the
+writers of a split plan are priced and routed with their reviews. A review
+the planner put after the work of one step that the policy does not review
+at the risk is taken out (a step after it follows what it followed): should
+a reassessment raise the risk to one the policy reviews, the plan then lacks
+the review and the run is blocked before its next round. A plan executed may
+have no more nodes than the run has dispatches left once it was classified
+and planned, less the one the assessment of its final diff takes
+(`budget_exhausted` when that is why there is no plan).
 
 The plan is then assessed as a plan (`assess.reassess` on `plan_content`:
 its nodes as a planner would propose them), and at a higher risk it is made
@@ -243,7 +252,10 @@ them the same.
   names another model now vouches for nothing it did) and qualify as a
   reviewer at the risk the run ends at, on the terms of its last round. A
   missing, failed or no longer qualified reviewer blocks; it is never a
-  reason to go without the review.
+  reason to go without the review. Amended by ADR 0022: the reviews, their
+  reserves and the places kept for them are owed when the plan is split as
+  well as when the policy demands a review at the risk, and a split plan's
+  reviews of each part's work must approve too.
 * **New risk.** A reassessment can only raise the risk, and the new risk is
   kept at once, also when the run's terms cannot be had at that moment: the
   next round is on terms or blocks. Later routes are made at the new risk,

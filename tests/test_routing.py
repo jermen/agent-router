@@ -26,16 +26,29 @@ from agent_router.contracts import ErrorCode, harness
 from agent_router.contracts.base import Cost, Mode, RiskLevel, Role, Sensitivity
 from agent_router.contracts.dispatch import DispatchTerms
 from agent_router.contracts.identity import Lineage, RunIdentity
-from agent_router.contracts.plan import ExecutionPlan, PlanLimits, PlanProposal, ProposedNode
+from agent_router.contracts.plan import (
+    ExecutionPlan,
+    PlanLimits,
+    PlanProposal,
+    ProposedNode,
+    covered,
+    listed,
+    owed,
+    part_reviews,
+    parts,
+    split,
+)
 from agent_router.contracts.project import ContextConfig, EffectivePolicy, RiskFloorRule
 from agent_router.contracts.registry import ModelRegistry
 from agent_router.contracts.result import Blocker
+from agent_router.contracts.review import ReviewOpinion
 from agent_router.contracts.run import AgentRun, ModelBinding, NormalizedError, Usage
 from agent_router.contracts.task import BudgetHint, ClientInfo, TaskRequest
 from agent_router.evaluation import prompts
 from agent_router.intake import assess, classify
 from agent_router.ledger import executor as executing
 from agent_router.routing import planning, schedule
+from agent_router.routing import route as route_module
 from agent_router.routing import schedule as schedule_module
 from agent_router.routing.route import (
     Limits,
@@ -268,6 +281,123 @@ def test_writers_leave_a_reviewer_of_another_maker_for_all_of_their_work() -> No
     ]
 
 
+def test_the_side_of_many_reviews_keeps_the_mixed_ways_that_can_do_each() -> None:
+    """Each review is kept only a manufacturer that can do it before the ways are counted:
+    eight reviews of three manufacturers each are more than ``SIDES`` ways, but not of
+    those."""
+    medium = RiskLevel.MEDIUM
+    models_ = registry(
+        **{
+            "gpt-codex": {"capabilities": ["edit-files", "monitoring-read"]},
+            "kimi-coder": {
+                "capabilities": ["read-repo", "edit-files"],
+                "qualify": {"role": "reviewer", "max_risk": "high", "tier": 1},
+            },
+        }
+    )
+    terms = DispatchTerms(policy=POLICY, registry=models_)
+    reviews = [
+        need(Role.REVIEWER, medium, capabilities=("monitoring-read",), consent=True),
+        need(Role.REVIEWER, medium, capabilities=("read-repo",), consent=True),
+    ] * 4
+    # Unpruned, every manufacturer but Claude's for each of eight reviews is too many ways.
+    assert (len(route_module.manufacturers(terms)) - 1) ** len(reviews) > route_module.SIDES
+    # Claude wrote: only openai can do the first of each pair, only moonshot the second.
+    kept = side(terms, [], reviews, fixed=frozenset({"anthropic"}))
+    assert kept is not None
+    assert kept.kept == ("openai", "moonshot") * 4
+
+
+def test_the_side_of_more_reviews_than_can_each_be_tried_is_searched_for_a_mixed_way() -> None:
+    """Pruned, the ways are still more than ``SIDES``, and no one manufacturer can do every
+    review: a bounded search finds a mixed way all the same (ADR 0022)."""
+    models_ = registry(
+        **{
+            "gpt-codex": {"capabilities": ["edit-files", "monitoring-read"]},
+            "kimi-coder": {
+                "capabilities": ["read-repo", "edit-files"],
+                "qualify": {"role": "reviewer", "max_risk": "high", "tier": 1},
+            },
+        }
+    )
+    terms = DispatchTerms(policy=POLICY, registry=models_)
+    # Only openai reads monitoring; eleven reviews each of anthropic or moonshot: 2^11 ways.
+    reviews = [
+        need(Role.REVIEWER, capabilities=("monitoring-read",), consent=True),
+        *[need(Role.REVIEWER, capabilities=("read-repo",), consent=True)] * 11,
+    ]
+    kept = side(terms, [need(Role.IMPLEMENTER, consent=True)], reviews)
+    assert kept is not None
+    # The writer keeps away from every review's maker: Claude reviews, Kimi writes.
+    assert kept.kept == ("openai", *("anthropic",) * 11)
+    assert [each.model for each in kept.writers] == ["kimi-coder"]
+    # The writer's own reviews need both: openai alone, kept first, reviews none of its
+    # repository reads, the maker kept next does. A writer is judged only once each review of
+    # its work is kept a maker.
+    both = need(
+        Role.IMPLEMENTER, consent=True, review_capabilities=(("monitoring-read",), ("read-repo",))
+    )
+    kept = side(terms, [both], reviews)
+    assert kept is not None and kept.kept == ("openai", *("anthropic",) * 11)
+    assert [each.model for each in kept.writers] == ["kimi-coder"]
+    # No writer can be had: none is found, and the search says it stopped at its bound rather
+    # than that none exists.
+    bounded: list[bool] = []
+    nobody = need(Role.IMPLEMENTER, consent=True, eligible=frozenset({"nobody"}))
+    assert side(terms, [nobody], reviews, bounded=bounded) is None
+    assert bounded == [True]
+
+
+def test_each_review_of_a_writer_s_work_is_routed_with_what_it_needs() -> None:
+    """Two reviews read the work, each needing what another manufacturer has: the writer is
+    priced against each, not against one reviewer that has both (ADR 0022)."""
+    models_ = registry(
+        **{
+            "gpt-codex": {"capabilities": ["edit-files", "monitoring-read"]},
+            "kimi-coder": {
+                "capabilities": ["read-repo", "edit-files"],
+                "qualify": {"role": "reviewer", "max_risk": "high", "tier": 1},
+            },
+        }
+    )
+    terms = DispatchTerms(policy=POLICY, registry=models_)
+    writer = need(
+        Role.IMPLEMENTER,
+        capabilities=("terraform",),
+        consent=True,
+        reviewed=True,
+        review_capabilities=(("monitoring-read",), ("read-repo",)),
+    )
+    routed = route(terms, writer)
+    # Only claude-sonnet writes it; priced with the dearer review, kimi-coder's.
+    assert (routed.model, routed.reviewer) == ("claude-sonnet", "kimi-coder")
+    assert routed.review_usd == Decimal("0.022")
+    # One review that needed both has no reviewer of another maker.
+    both = replace(writer, review_capabilities=(("monitoring-read", "read-repo"),))
+    assert route(terms, both).model is None
+    # A plan asks each of its reviews of a writer's work for what that review needs.
+    proposal = PlanProposal(
+        contract_version="1",
+        nodes=(
+            node("a", "implementer", capabilities=("terraform",)),
+            node("check-a", "reviewer", "a", capabilities=("monitoring-read",)),
+            node("b", "integrator", "check-a"),
+            node("final", "reviewer", "b", capabilities=("read-repo",)),
+        ),
+    )
+    full = planning._with_review(proposal, False)
+    assert [one.id for one in full.nodes] == ["a", "check-a", "b", "final"]
+    routes = planning._routes(
+        full, terms, FALLBACK.context, USE, RiskLevel.LOW, RUN_TOKENS, True, None
+    )
+    assert [routes[one].model for one in ("a", "check-a", "b", "final")] == [
+        "claude-sonnet",
+        "gpt-codex",
+        "gpt-codex",
+        "kimi-coder",
+    ]
+
+
 # --- the caller's manufacturer ----------------------------------------------------------------
 
 
@@ -376,6 +506,12 @@ def plan(*nodes: ProposedNode, identity: RunIdentity | None = None) -> Execution
         limits=PlanLimits.from_policy(POLICY),
         estimate=Cost(basis="subscription"),
     )
+
+
+def reviewed_plan(*nodes: ProposedNode) -> ExecutionPlan:
+    """A plan with the reviews the router adds where the policy demands none (ADR 0022)."""
+    proposal = PlanProposal(contract_version="1", nodes=nodes)
+    return plan(*planning._with_review(proposal, False).nodes)
 
 
 def node(node_id: str, role: str, *after: str, **more: Any) -> ProposedNode:
@@ -529,6 +665,8 @@ def run(
     made = found.schedule()
     # What a review's dispatch said, as the runner read it (``Schedule.opinion``).
     made.opinion = more.pop("opinion", None)
+    # The dispatches the run makes after its nodes, as the executor sets them.
+    made.closing = more.pop("closing", 0)
     runner = more.pop("runner", Recorder)(dispatch)
     terms = more.pop("terms", lambda: found.run.terms)
     held = more.pop("budgets", lambda given: given)(budgets)
@@ -571,17 +709,21 @@ def test_a_plan_runs_in_order_side_by_side_where_it_can_and_reviewed_by_another_
 
 
 def test_writers_run_side_by_side_only_when_their_scopes_cannot_meet() -> None:
-    executed = plan(node("one", "implementer"), node("two", "implementer"))
+    def writers(runner: Recorder) -> list[list[str]]:
+        found = [[a.node for a in batch if a.node in ("one", "two")] for batch in runner.batches]
+        return [batch for batch in found if batch]
+
+    executed = reviewed_plan(node("one", "implementer"), node("two", "implementer"))
     done, runner, _ = run(executed, ended)
     assert done.state == "completed"
-    assert [[a.node for a in batch] for batch in runner.batches] == [["one", "two"]]
-    meeting = plan(
+    assert writers(runner) == [["one", "two"]]
+    meeting = reviewed_plan(
         node("one", "implementer", write_scope=("docs/shared.md",)),
         node("two", "implementer", write_scope=("docs/shared.md", "docs/two.md")),
     )
     done, runner, _ = run(meeting, ended)
     assert done.state == "completed"
-    assert [[a.node for a in batch] for batch in runner.batches] == [["one"], ["two"]]
+    assert writers(runner) == [["one"], ["two"]]
 
 
 @pytest.mark.parametrize(
@@ -700,19 +842,390 @@ def test_a_step_whose_prompt_cannot_be_made_is_blocked_before_anything_is_held()
     assert made.blockers == [why] and made.nodes["one"].state == "blocked"
 
 
+# --- the reviews a split plan owes (ADR 0022) ----------------------------------------------------
+
+
+def test_a_plan_is_split_when_more_than_one_of_its_steps_writes() -> None:
+    one_step = (
+        node("look", "investigator"),
+        node("change", "implementer", "look"),
+        node("check", "reviewer", "change"),
+    )
+    assert not split(one_step)
+    assert owed(one_step, demanded=False) == ()
+    assert owed(one_step, demanded=True) == (frozenset({"change"}),)
+    assert part_reviews(one_step) == {}
+    readers = (node("a", "investigator"), node("b", "investigator", "a"))
+    assert not split(readers) and owed(readers, demanded=True) == ()
+    fan = (
+        node("a", "implementer"),
+        node("b", "implementer"),
+        node("join", "integrator", "a", "b"),
+        node("check-a", "reviewer", "a"),
+        node("check", "reviewer", "join"),
+    )
+    assert split(fan)
+    assert parts(fan) == {"a": {"a"}, "b": {"b"}, "join": {"a", "b", "join"}}
+    # Each part's work, then all of it, which is also the integrator's.
+    assert owed(fan, demanded=False) == ({"a"}, {"b"}, {"a", "b", "join"})
+    assert part_reviews(fan) == {"check-a": {"a"}}
+    # A writer that builds on another, through a review too, reads its work.
+    chain = (
+        node("a", "implementer"),
+        node("check-a", "reviewer", "a"),
+        node("b", "implementer", "check-a"),
+    )
+    assert parts(chain)["b"] == {"a", "b"}
+    assert covered(chain) == {"check-a": {"a"}}
+    assert owed(chain, demanded=False) == ({"a"}, {"a", "b"})
+
+
+def test_the_router_adds_a_review_of_each_part_and_of_all_the_work() -> None:
+    def full(*nodes: ProposedNode, demanded: bool = False) -> dict[str, ProposedNode]:
+        proposal = PlanProposal(contract_version="1", nodes=nodes)
+        return {each.id: each for each in planning._with_review(proposal, demanded).nodes}
+
+    def added(*nodes: ProposedNode, demanded: bool = False) -> dict[str, tuple[str, ...]]:
+        given = {each.id for each in nodes}
+        return {
+            node_id: each.depends_on
+            for node_id, each in full(*nodes, demanded=demanded).items()
+            if node_id not in given
+        }
+
+    fan = (
+        node("a", "implementer"),
+        node("b", "implementer"),
+        node("join", "integrator", "a", "b"),
+    )
+    # A review after each part, and one of all the work after those reviews and the writer
+    # whose work is all of it.
+    assert added(*fan) == {
+        "review-a": ("a",),
+        "review-b": ("b",),
+        "review": ("review-a", "review-b", "join"),
+    }
+    made = full(*fan)
+    assert (made["review-a"].title, made["review-a"].instructions) == (
+        planning.PART_TITLE,
+        planning.REVIEW_INSTRUCTIONS,
+    )
+    assert (made["review"].title, made["review"].instructions) == (
+        planning.REVIEW_TITLE,
+        planning.REVIEW_INSTRUCTIONS,
+    )
+    # A planner's review of the same work counts, asked in the router's words: none is added
+    # twice.
+    planned = (*fan, node("check-a", "reviewer", "a", instructions="Look at a."))
+    assert added(*planned) == {"review-b": ("b",), "review": ("check-a", "review-b", "join")}
+    assert full(*planned)["check-a"].instructions.startswith(planning.REVIEW_INSTRUCTIONS)
+    # The planner's review of all the work keeps its name and what it asks, and comes after
+    # the reviews of the parts too: a part one sends back is done again before it reads.
+    final = (*fan, node("final", "reviewer", "a", "b", "join", instructions="Read it all."))
+    made = full(*final)
+    assert added(*final) == {"review-a": ("a",), "review-b": ("b",)}
+    assert made["final"].depends_on == ("a", "b", "join", "review-a", "review-b")
+    assert made["final"].instructions.endswith("Read it all.")
+    # Every review of all of it does, the planner's first as much as its last.
+    two = (
+        node("a", "implementer"),
+        node("b", "implementer"),
+        node("early", "reviewer", "a", "b"),
+        node("late", "reviewer", "a", "b"),
+    )
+    made = full(*two)
+    for name in ("early", "late"):
+        assert made[name].depends_on == ("a", "b", "review-a", "review-b"), name
+    # One after the other: the first is put after the reviews of the parts, the next after it.
+    chained = (*two[:3], node("late", "reviewer", "early"))
+    assert full(*chained)["late"].depends_on == ("early",)
+    # An order the plan has already is kept as it is: nothing is added to it.
+    ordered = (
+        node("a", "implementer"),
+        node("audit-a", "reviewer", "a"),
+        node("b", "implementer", "audit-a"),
+        node("whole", "reviewer", "b"),
+    )
+    assert added(*ordered) == {}
+    assert full(*ordered)["whole"].depends_on == ("b",)
+    # The router's review of all of it follows the last of that chain alone: the fan-out of
+    # the part's review stays one.
+    assert added(*ordered[:3]) == {"review": ("b",)}
+    # Two reviews of one part, one after the other: the review of all of it follows the later.
+    twice = (
+        node("a", "implementer"),
+        node("b", "implementer"),
+        node("first", "reviewer", "a"),
+        node("again", "reviewer", "first"),
+        node("whole", "reviewer", "a", "b"),
+    )
+    assert full(*twice)["whole"].depends_on == ("a", "b", "again", "review-b")
+    # A name that is taken, or too long for a node, gives the first free review-N; the review
+    # of all the work keeps the bare name.
+    long = "w" * 60
+    taken = (
+        node("a", "implementer"),
+        node("review-a", "investigator"),
+        node(long, "implementer"),
+    )
+    assert added(*taken) == {
+        "review": ("review-2", "review-3"),
+        "review-2": ("a",),
+        "review-3": (long,),
+    }
+    # The planner named the review of all the work: a part's review still never takes the
+    # bare name.
+    named = (*taken, node("final", "reviewer", "a", long))
+    assert added(*named) == {"review-2": ("a",), "review-3": (long,)}
+    # One step: one review, only while the policy demands it.
+    assert added(node("change", "implementer")) == {}
+    assert added(node("change", "implementer"), demanded=True) == {"review": ("change",)}
+    # A planner's review of one step is taken out while the policy demands none, and a step
+    # after it follows what it followed; it stays, asked in full, while the policy demands one.
+    audited = (
+        node("look", "investigator"),
+        node("change", "implementer", "look"),
+        node("audit", "reviewer", "change", instructions="Audit it."),
+        node("tell", "investigator", "audit"),
+    )
+    assert set(full(*audited)) == {"look", "change", "tell"}
+    assert full(*audited)["tell"].depends_on == ("change",)
+    # Reviews taken out that join and part again: each is followed through once, in order.
+    diamond = (
+        node("change", "implementer"),
+        node("first", "reviewer", "change"),
+        node("left", "reviewer", "first"),
+        node("right", "reviewer", "first"),
+        node("tell", "investigator", "left", "right"),
+    )
+    assert set(full(*diamond)) == {"change", "tell"}
+    assert full(*diamond)["tell"].depends_on == ("change",)
+    kept = full(*audited, demanded=True)
+    assert set(kept) == {"look", "change", "audit", "tell"}
+    assert kept["audit"].instructions.startswith(planning.REVIEW_INSTRUCTIONS)
+
+
+def test_a_split_plan_is_reviewed_at_a_risk_the_policy_demands_no_review_at() -> None:
+    assert not POLICY.controls(RiskLevel.LOW)[0]
+    two = PlanProposal(
+        contract_version="1",
+        nodes=(node("first", "implementer"), node("then", "implementer", "first")),
+    )
+    full = planning._with_review(two, False)
+    routes = planning._routes(
+        full, TERMS, FALLBACK.context, USE, RiskLevel.LOW, RUN_TOKENS, False, None
+    )
+    assert set(routes) == {"first", "then", "review-first", "review"}
+    # Each writer is priced with the review of its work, and the reviews are another maker's.
+    assert routes["first"].reviewer is not None and routes["then"].reviewer is not None
+    writers = {routes[name].model for name in ("first", "then")}
+    for review in ("review-first", "review"):
+        entry = TERMS.registry.get(routes[review].model or "")
+        assert entry is not None
+        assert entry.manufacturer not in {
+            TERMS.registry.get(model).manufacturer  # type: ignore[union-attr]
+            for model in writers
+            if model is not None
+        }
+    # One writer at that risk: no review, and its writer is priced alone.
+    one = PlanProposal(contract_version="1", nodes=(node("change", "implementer"),))
+    alone = planning._routes(
+        planning._with_review(one, False),
+        TERMS,
+        FALLBACK.context,
+        USE,
+        RiskLevel.LOW,
+        RUN_TOKENS,
+        False,
+        None,
+    )
+    assert set(alone) == {"change"} and alone["change"].reviewer is None
+    assert planning.ADDED[True] == "the plan is split: each part's work and all of it are reviewed"
+    # Claude alone writes and reviews: no manufacturer is left for the split's reviews, which
+    # say so, though the policy would review no step at this risk.
+    codex = next(
+        m for m in FALLBACK.registry.model_dump(mode="json")["models"] if m["id"] == "gpt-codex"
+    )
+    reading = [q for q in codex["qualifications"] if q["role"] == "investigator"]
+    claude_only = DispatchTerms(
+        policy=POLICY,
+        registry=registry(
+            **{"gpt-codex": {"qualifications": reading}, "kimi-coder": {"enabled": False}}
+        ),
+    )
+    stuck = planning._routes(
+        full, claude_only, FALLBACK.context, USE, RiskLevel.LOW, RUN_TOKENS, False, None
+    )
+    for review in ("review-first", "review"):
+        assert stuck[review].model is None
+        assert "no one manufacturer is left to do every review" in stuck[review].why_not
+
+
+def test_a_split_plan_s_reviews_are_priced_as_the_schedule_holds_them() -> None:
+    """A review reads every writer that may end before it starts (``Schedule._side``): it is
+    routed and priced independent of all of them, not only of its part's (ADR 0022)."""
+    models_ = registry(
+        **{
+            "gpt-codex": {"capabilities": ["read-repo", "edit-files", "mcp"]},
+            "kimi-coder": {"qualify": {"role": "reviewer", "max_risk": "high", "tier": 1}},
+        }
+    )
+    terms = DispatchTerms(policy=POLICY, registry=models_)
+    apart = PlanProposal(
+        contract_version="1",
+        nodes=(node("a", "implementer", capabilities=("terraform",)), node("b", "integrator")),
+    )
+    full = planning._with_review(apart, False)
+    routes = planning._routes(
+        full, terms, FALLBACK.context, USE, RiskLevel.LOW, RUN_TOKENS, True, None
+    )
+    assert (routes["a"].model, routes["b"].model) == ("claude-sonnet", "gpt-codex")
+    # The review of a's part may read b's work too: none is of either writer's manufacturer.
+    reviews = ("review-a", "review-b", "review")
+    assert [routes[name].model for name in reviews] == ["kimi-coder"] * 3
+    assert (
+        sum((routes[name].attempt_usd or Decimal(0) for name in reviews), Decimal(0))
+        == (3 * (routes["review"].attempt_usd or Decimal(0)))
+        > 0
+    )
+
+
+def test_a_blocker_names_a_few_nodes_and_how_many_more() -> None:
+    """Node IDs may be long: a message lists four, and counts the rest."""
+    assert listed(["a", "b"]) == "a, b"
+    assert listed("abcdef") == "a, b, c, d and 2 more"
+    # Eight writers of the longest IDs, and none of the reviews a split plan owes.
+    ids = [letter * 64 for letter in "abcdefgh"]
+    many = plan(
+        *(
+            node(one, "implementer", *([ids[at - 1]] if at % 4 else []))
+            for at, one in enumerate(ids)
+        )
+    )
+    done, _, _ = run(many, ended)
+    assert done.state == "blocked" and codes(done) == ["missing_independent_review"]
+    assert "and 4 more" in done.blockers[0].message
+
+
+def test_a_review_of_one_part_is_held_on_the_revision_its_part_left() -> None:
+    """Sized, routed and held on what it will read: the revision its part put on the run
+    branch, not the head another part moved on since (ADR 0022)."""
+    found = accepted(
+        reviewed_plan(node("a", "implementer"), node("b", "implementer")),
+        under=policy(max_parallel=1),
+    )
+    left = {"a": "a" * 40, "b": "b" * 40}
+    head = ["0" * 40]
+    put: dict[str, str] = {}
+
+    def dispatch(attempt: Attempt) -> AgentRun:
+        end = ended(attempt)
+        if attempt.node in left:
+            head[0] = put[end.agent_run_id] = left[attempt.node]
+        return end
+
+    made = Schedule(
+        found.planned,
+        found.run,
+        found.identity,
+        found.request,
+        found.context,
+        use_mode=USE,
+        tokens=RUN_TOKENS,
+        head=lambda: head[0],
+    )
+    asked: list[tuple[str, str]] = []
+
+    def reads(node_id: str, start: str) -> int:
+        asked.append((node_id, start))
+        # On b's revision the review of a's part would be more than any model reads.
+        return 10**9 if (node_id, start) == ("review-a", left["b"]) else 100
+
+    made.reads = reads
+    made.put = put.get
+    budgets = Budgets(MemoryUsageStore())
+    budgets.open(found.identity, found.request, found.run.policy, found.run.snapshot.registry, NOW)
+    runner = Recorder(dispatch)
+    done = drive(made, runner, budgets, lambda: found.run.terms, clock=lambda: NOW)
+    assert done.state == "completed", done.blockers
+    # b ran before the review of a's part; that review was sized on a's revision only.
+    order = [attempt.node for batch in runner.batches for attempt in batch]
+    assert order.index("b") < order.index("review-a")
+    assert {start for node_id, start in asked if node_id == "review-a"} == {left["a"]}
+
+
+def test_a_split_run_owes_its_reviews_whatever_the_risk() -> None:
+    two = reviewed_plan(node("first", "implementer"), node("then", "implementer", "first"))
+    found = accepted(two)
+    made = found.schedule()
+    terms = found.run.terms
+    assert made.risk is RiskLevel.LOW and not terms.policy.controls(RiskLevel.LOW)[0]
+    assert made.demanded(terms)
+    kept = made.reserves(terms)
+    assert isinstance(kept, dict) and set(kept) == {"review-first", "review"}
+    (first,) = made.next(terms)
+    assert first.node == "first" and first.routed.reviewer is not None
+    done, _, _ = run(two, ended)
+    assert done.state == "completed", done.blockers
+    reviews = [each for each in done.attempts if each.run.role is Role.REVIEWER]
+    assert {each.node for each in reviews} == {"review-first", "review"}
+    assert all(each.required for each in reviews)
+    # One step at the same risk owes none: a review it plans is no required step.
+    one_step = plan(node("change", "implementer"), node("check", "reviewer", "change"))
+    once = accepted(one_step).schedule()
+    assert not once.demanded(terms) and once.reserves(terms) == {}
+    (change,) = once.next(terms)
+    assert change.routed.reviewer is None
+    alone, _, _ = run(one_step, ended)
+    assert alone.state == "completed" and not any(each.required for each in alone.attempts)
+    # A review of a part whose opinion was not read approved nothing: the run is not done.
+    part = schedule_module.attempt_id(FALLBACK.identity.run_id, "review-first", 1)
+    approve = ReviewOpinion.parse({"contract_version": "1", "verdict": "approve", "findings": []})
+    unread, _, _ = run(two, ended, opinion=lambda agent_run: None if agent_run == part else approve)
+    assert unread.state == "blocked" and codes(unread) == ["missing_independent_review"]
+    assert "the plan is split" in unread.blockers[0].message
+    assert "of the work of first by" in unread.blockers[0].message
+    # Read again after the review of all the work sent the part back, its second dispatch's
+    # opinion not read: the approval of its first does not stand for it.
+    whole_first = schedule_module.attempt_id(FALLBACK.identity.run_id, "review", 1)
+    part_again = schedule_module.attempt_id(FALLBACK.identity.run_id, "review-first", 2)
+    typo = {
+        "id": "typo",
+        "severity": "warning",
+        "title": "A typo",
+        "body": "Fix it.",
+        "file": "docs/first.md",
+        "line": 1,
+        "evidence": "The line.",
+        "uncertainty": "low",
+    }
+    fix = ReviewOpinion.parse(
+        {"contract_version": "1", "verdict": "request_changes", "findings": [typo]}
+    )
+
+    def said(agent_run: str) -> ReviewOpinion | None:
+        return fix if agent_run == whole_first else None if agent_run == part_again else approve
+
+    twice, _, _ = run(two, ended, opinion=said)
+    assert [one.node for one in twice.agent_runs].count("review-first") == 2
+    assert twice.state == "blocked" and codes(twice) == ["missing_independent_review"]
+
+
 def test_writers_are_routed_so_that_a_review_of_all_their_work_is_left() -> None:
-    executed = plan(
+    # The plan is split: the router adds the review of the change's own part.
+    executed = reviewed_plan(
         node("change", "implementer"),
         node("join", "integrator", "change"),
         node("review", "reviewer", "join"),
     )
     done, _, _ = run(executed, ended, risk=RiskLevel.MEDIUM)
     assert done.state == "completed"
-    assert models(done) == [
-        ("change", "gpt-codex", "succeeded"),
-        ("join", "gpt-codex", "succeeded"),
-        ("review", "claude-sonnet", "succeeded"),
-    ]
+    assert {each[0]: each[1:] for each in models(done)} == {
+        "change": ("gpt-codex", "succeeded"),
+        "join": ("gpt-codex", "succeeded"),
+        "review-change": ("claude-sonnet", "succeeded"),
+        "review": ("claude-sonnet", "succeeded"),
+    }
 
 
 def test_a_failure_that_may_pass_is_retried_then_falls_back_within_the_nodes_attempts() -> None:
@@ -729,6 +1242,29 @@ def test_a_failure_that_may_pass_is_retried_then_falls_back_within_the_nodes_att
     last = done.attempts[-1].run
     assert last.fallback_of == done.attempts[1].run.agent_run_id and last.attempt == 3
     assert "fallback_after_failure" in done.attempts[-1].routed.reasons
+
+
+def test_a_writer_s_next_attempt_leaves_the_place_of_the_final_assessment() -> None:
+    """No review is owed at the risk, but the final diff is assessed after the work: a next
+    attempt that would take that place is not started, and the budget says why (ADR 0022)."""
+    failed: list[str] = []
+
+    def once(attempt: Attempt) -> AgentRun:
+        if not failed:
+            failed.append(attempt.node)
+            return ended(attempt, "failed", "internal", retryable=True)
+        return ended(attempt)
+
+    for closing, state in ((0, "completed"), (1, "blocked")):
+        failed.clear()
+        done, _, _ = run(
+            plan(node("change", "implementer")),
+            once,
+            under=policy(max_agent_runs=2),
+            closing=closing,
+        )
+        assert done.state == state, closing
+    assert len(done.attempts) == 1 and codes(done) == ["budget_exhausted"]
 
 
 def test_a_node_has_no_more_attempts_than_the_policy_of_the_moment_allows() -> None:
@@ -775,7 +1311,7 @@ def test_a_model_out_of_quota_is_not_used_again_by_the_run() -> None:
         return ended(attempt)
 
     done, _, _ = run(
-        plan(node("first", "implementer"), node("then", "implementer", "first")), limited
+        plan(node("first", "implementer"), node("then", "investigator", "first")), limited
     )
     assert models(done) == [
         ("first", "claude-sonnet", "failed"),
@@ -1033,7 +1569,8 @@ def test_the_review_the_policy_demands_is_paid_for_and_given_a_place_before_the_
         ("change", "claude-sonnet", "succeeded"),
         ("review", "kimi-coder", "succeeded"),
     ]
-    # Two places for three nodes and a review: the writer does not start.
+    # Two places for three nodes and a review: nothing starts, not even the read before the
+    # writer, which would leave no place for the work and its review (ADR 0022).
     three = plan(
         node("look", "investigator"),
         node("change", "implementer", "look"),
@@ -1041,7 +1578,7 @@ def test_the_review_the_policy_demands_is_paid_for_and_given_a_place_before_the_
     )
     short, _, _ = run(three, ended, risk=RiskLevel.MEDIUM, under=policy(max_agent_runs=2))
     assert short.state == "blocked" and codes(short) == ["budget_exhausted"]
-    assert [one.node for one in short.agent_runs] == ["look"]
+    assert short.agent_runs == ()
 
 
 def test_work_by_a_model_not_qualified_at_a_risk_found_later_blocks_the_run() -> None:
@@ -1287,7 +1824,20 @@ def test_a_writer_never_takes_the_place_or_the_money_of_a_review_under_a_lowered
     short, _, _ = run(three, noted, risk=RiskLevel.MEDIUM, terms=lambda: fewer if ran else base)
     assert short.state == "blocked" and codes(short) == ["budget_exhausted"]
     assert [one.node for one in short.agent_runs] == ["look"]
-    assert "no dispatch left for the review" in short.blockers[0].message
+    assert "no dispatch left for the steps and the reviews" in short.blockers[0].message
+    # Three: the writer and the review fit, the assessment of the final diff after them not.
+    three_left = DispatchTerms(policy=restricted(max_agent_runs=3), registry=FALLBACK.registry)
+    for closing, nodes in ((0, ["look", "change", "review"]), (1, ["look"])):
+        ran.clear()
+        done, _, _ = run(
+            three,
+            noted,
+            risk=RiskLevel.MEDIUM,
+            terms=lambda: three_left if ran else base,
+            closing=closing,
+        )
+        assert [one.node for one in done.agent_runs] == nodes, closing
+    assert done.state == "blocked" and codes(done) == ["budget_exhausted"]
     # A ceiling lowered below what is kept for the review: the free writer does not start.
     ran.clear()
     paid = registry(
@@ -1470,23 +2020,41 @@ def test_the_review_that_counts_is_one_of_all_the_work_by_a_maker_that_wrote_non
     early, runner, _ = run(halves, ended, risk=RiskLevel.MEDIUM)
     assert early.state == "blocked" and codes(early) == ["missing_independent_review"]
     assert runner.batches == []
+    # One step and a reader: no review is owed until the risk is raised to one the policy
+    # demands a review at, and then the plan has none of the work.
+    one_step = plan(
+        node("one", "implementer"),
+        node("look", "investigator", "one"),
+    )
     late, _, made = run(
-        halves, ended, reassess=lambda end: RiskLevel.HIGH if end.node == "two" else None
+        one_step, ended, reassess=lambda end: RiskLevel.HIGH if end.node == "one" else None
     )
     assert made.risk == RiskLevel.HIGH
     assert late.state == "blocked" and codes(late) == ["missing_independent_review"]
-    assert "two" in [one.node for one in late.agent_runs]
-    assert "check-two" not in [one.node for one in late.agent_runs]
-    # With a review of both, by a maker that wrote neither, it completes.
+    assert "one" in [each.node for each in late.agent_runs]
+    assert "look" not in [each.node for each in late.agent_runs]
+    # With a review of each part and of both, by a maker that wrote neither, it completes.
     whole = plan(
         node("one", "implementer"),
+        node("check-one", "reviewer", "one"),
         node("two", "implementer", "one"),
         node("check", "reviewer", "one", "two"),
     )
     done, _, _ = run(whole, ended, risk=RiskLevel.MEDIUM)
     assert done.state == "completed"
-    makers = {one.node: one.model.manufacturer for one in done.agent_runs}
+    # Both reviewed together and the first part not on its own: the plan owes that review.
+    unparted = plan(
+        node("one", "implementer"),
+        node("two", "implementer", "one"),
+        node("check", "reviewer", "one", "two"),
+    )
+    missing, runner, _ = run(unparted, ended)
+    assert missing.state == "blocked" and codes(missing) == ["missing_independent_review"]
+    assert "of the work of one, which the plan does not have" in missing.blockers[0].message
+    assert runner.batches == []
+    makers = {each.node: each.model.manufacturer for each in done.agent_runs}
     assert makers["check"] not in {makers["one"], makers["two"]}
+    assert makers["check-one"] != makers["one"]
 
 
 def test_a_review_counts_only_while_its_registry_id_still_names_the_model_that_did_it() -> None:
@@ -2012,9 +2580,49 @@ def test_a_direct_plan_writes_only_the_one_file_the_request_names(tmp_path: Path
             assert made.plan.nodes[0].write_scope == scope, text
 
 
-def test_a_review_of_a_writer_is_asked_in_full_also_before_the_policy_demands_it(
+def test_a_plan_of_more_nodes_than_the_run_has_dispatches_left_is_turned_down(
     tmp_path: Path,
 ) -> None:
+    """The run's own questions took places: a plan that cannot be carried out never starts."""
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        fits = make(
+            run, who, built, request, got, Asker({"claude-sonnet": proposed()}), places=lambda _: 3
+        )
+        short = make(
+            run, who, built, request, got, Asker({"claude-sonnet": proposed()}), places=lambda _: 2
+        )
+    # Two nodes, and the assessment of the final diff after them.
+    assert fits.plan is not None and len(fits.plan.nodes) == 2
+    assert short.plan is None
+    assert [blocker.code for blocker in short.blockers] == ["budget_exhausted"]
+    assert any(
+        "final diff one assessment; the run has 2 of the" in why for _, why in short.rejected
+    )
+    # Readers alone make no diff, and need no place to assess one: two nodes, two places.
+    read = proposed({}, {"role": "investigator", "write_scope": [], "capabilities": ["read-repo"]})
+    with bench(tmp_path / "read", Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        readers = make(
+            run, who, built, request, got, Asker({"claude-sonnet": read}), places=lambda _: 2
+        )
+    assert readers.plan is not None and len(readers.plan.nodes) == 2, readers.rejected
+
+
+def test_a_planner_s_review_of_one_step_is_taken_out_while_the_policy_demands_none(
+    tmp_path: Path,
+) -> None:
+    """One step gets no review below ``review_from`` (ADR 0022), whoever proposed one."""
     with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
         request = found.request(
             "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
@@ -2027,10 +2635,9 @@ def test_a_review_of_a_writer_is_asked_in_full_also_before_the_policy_demands_it
         )
     assert made.plan is not None and made.assessment is not None
     assert made.assessment.effective.risk == "low"
+    assert not made.policy.controls(RiskLevel.LOW)[0]  # type: ignore[union-attr]
     by_id = {node.id: node for node in made.plan.nodes}
-    assert set(by_id) == {"look", "change", "check"}
-    assert by_id["check"].instructions.startswith(planning.REVIEW_INSTRUCTIONS)
-    assert by_id["check"].instructions.endswith("Do check.")
+    assert set(by_id) == {"look", "change"}
 
 
 def test_a_plan_s_reviews_are_each_kept_a_maker_and_one_none_is_left_for_says_so(
@@ -2198,7 +2805,7 @@ def test_a_caller_s_model_out_of_quota_leaves_the_rest_of_the_run_to_another_mak
         return ended(attempt)
 
     done, _, _ = run(
-        plan(node("first", "implementer"), node("then", "implementer", "first")),
+        plan(node("first", "implementer"), node("then", "investigator", "first")),
         limited,
         request=from_client("codex"),
     )
@@ -2208,7 +2815,7 @@ def test_a_caller_s_model_out_of_quota_leaves_the_rest_of_the_run_to_another_mak
     assert models(done) == [
         ("first", "gpt-codex", "failed"),
         ("first", "kimi-coder", "succeeded"),
-        ("then", "claude-sonnet", "succeeded"),
+        ("then", "claude-haiku", "succeeded"),
     ]
     assert [a.routed.reasons[-1] for a in done.attempts] == [
         "caller_manufacturer",
@@ -2297,18 +2904,19 @@ def within(client: str, usd: str) -> TaskRequest:
 def test_the_caller_s_models_are_preferred_only_where_the_budget_allows_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    two = plan(
+    # The plan is split: the router adds the review of the first part (ADR 0022).
+    two = reviewed_plan(
         node("first", "implementer"),
         node("then", "implementer", "first"),
         node("review", "reviewer", "first", "then"),
     )
-    paid = registry(**{"gpt-codex": PAID_CODEX})
+    paid = registry(**{"gpt-codex": PAID_CODEX, "kimi-coder": OPENAI_REVIEWS})
     for client, usd, writer, reviewer in (
         ("codex", "1.00", "gpt-codex", "claude-sonnet"),
         # On Codex the two writers (0.044 USD) would not fit in 0.03: every writer goes by
-        # cost alone, and the review the policy demands to Codex (0.022 USD), which fits.
-        ("codex", "0.03", "claude-sonnet", "gpt-codex"),
-        ("cli", "0.03", "claude-sonnet", "gpt-codex"),
+        # cost alone, and both reviews to Kimi, OpenAI's on its subscription, which fits.
+        ("codex", "0.03", "claude-sonnet", "kimi-coder"),
+        ("cli", "0.03", "claude-sonnet", "kimi-coder"),
     ):
         done, _, made = run(
             two, ended, risk=RiskLevel.MEDIUM, request=within(client, usd), models=paid
@@ -2317,8 +2925,20 @@ def test_the_caller_s_models_are_preferred_only_where_the_budget_allows_them(
         assert models(done) == [
             ("first", writer, "succeeded"),
             ("then", writer, "succeeded"),
+            ("review-first", reviewer, "succeeded"),
             ("review", reviewer, "succeeded"),
         ], (client, usd)
+    # Without a reviewer of OpenAI's that costs nothing, the reviews the split owes cost 0.044
+    # USD on Codex, wherever the writers go: the run cannot afford them, and nothing starts.
+    done, runner, _ = run(
+        two,
+        ended,
+        risk=RiskLevel.MEDIUM,
+        request=within("codex", "0.03"),
+        models=registry(**{"gpt-codex": PAID_CODEX}),
+    )
+    assert done.state == "blocked" and codes(done) == ["budget_exhausted"], done.blockers
+    assert runner.batches == []
     # One writer and no money at all: it is decided by cost alone from the start, on the
     # subscription, with nothing refused.
     alone = plan(node("change", "implementer"))
@@ -2375,9 +2995,9 @@ def test_a_plan_the_caller_s_models_would_take_past_the_ceiling_is_routed_by_cos
     )
     for client, usd, wrote, reviewed in (
         ("codex", "1.00", "gpt-codex", "claude-sonnet"),
-        ("codex", "0.03", "claude-sonnet", "gpt-codex"),
+        ("codex", "0.03", "claude-sonnet", "kimi-coder"),
     ):
-        # The project reviews everything: the router adds the review the policy demands.
+        # The plan is split: the router adds a review of the first part and one of both.
         with bench(
             tmp_path / f"{client}-{usd}", Sources(), files={"docs/deploy.md": "# Deploy\n"}
         ) as found:
@@ -2393,7 +3013,7 @@ def test_a_plan_the_caller_s_models_would_take_past_the_ceiling_is_routed_by_cos
                 if entry["id"] == "gpt-codex":
                     entry.update(PAID_CODEX)
                 if entry["id"] == "kimi-coder":
-                    entry.update(OPENAI_LOOKS)
+                    entry.update(OPENAI_REVIEWS)
             run_ = replace(
                 found.run,
                 snapshot=replace(found.run.snapshot, registry=ModelRegistry.parse(document)),
@@ -2413,6 +3033,7 @@ def test_a_plan_the_caller_s_models_would_take_past_the_ceiling_is_routed_by_cos
             "first": ("implementer", wrote),
             "then": ("implementer", wrote),
             "look": ("investigator", "kimi-coder"),
+            "review-first": ("reviewer", reviewed),
             "review": ("reviewer", reviewed),
         }, (client, usd)
         (looked,) = (node for node in made.plan.nodes if node.id == "look")
@@ -2529,31 +3150,33 @@ def _qualification(model: str, role: str) -> dict[str, Any]:
 
 
 def test_a_plan_with_no_review_keeps_the_caller_s_models_where_the_rest_still_fits() -> None:
-    # Only Codex integrates. On Codex the change and the merge (0.044 USD) would not fit in
-    # 0.03: the change goes by cost alone, and the merge, which costs the same either way,
-    # stays the caller's.
-    chain = plan(node("change", "implementer"), node("merge", "integrator", "change"))
+    # One step and a reader, at low risk: no review. On Codex the change and the look (0.044
+    # USD) would not fit in 0.03: the change, first in the plan, stays the caller's, and the
+    # look goes by cost alone. Two writers would be a split plan, reviewed (ADR 0022).
+    chain = plan(node("change", "implementer"), node("look", "investigator", "change"))
     paid = registry(**{"gpt-codex": PAID_CODEX})
-    for client, usd, change in (
-        ("codex", "1.00", "gpt-codex"),
-        ("codex", "0.03", "claude-sonnet"),
-        ("cli", "0.03", "claude-sonnet"),
+    for client, usd, change, look in (
+        ("codex", "1.00", "gpt-codex", "gpt-codex"),
+        ("codex", "0.03", "gpt-codex", "claude-haiku"),
+        ("cli", "0.03", "claude-sonnet", "claude-haiku"),
     ):
         done, _, made = run(chain, ended, request=within(client, usd), models=paid)
         assert done.state == "completed", (client, usd, done.blockers)
         assert models(done) == [
             ("change", change, "succeeded"),
-            ("merge", "gpt-codex", "succeeded"),
+            ("look", look, "succeeded"),
         ], (client, usd)
         assert made.unsent == [], (client, usd)
-    first, merge = done.attempts
+    first, looked = done.attempts
     assert not {"caller_manufacturer", "caller_manufacturer_unavailable"} & set(
         first.routed.reasons
     )
     done, _, _ = run(chain, ended, request=within("codex", "0.03"), models=paid)
-    first, merge = done.attempts
-    assert "caller_manufacturer" not in first.routed.reasons
-    assert merge.routed.reasons[-1] == "caller_manufacturer"
+    first, looked = done.attempts
+    assert first.routed.reasons[-1] == "caller_manufacturer"
+    assert not {"caller_manufacturer", "caller_manufacturer_unavailable"} & set(
+        looked.routed.reasons
+    )
 
 
 def test_a_ceiling_lowered_after_admission_is_the_one_the_caller_s_models_must_fit() -> None:
@@ -2689,19 +3312,32 @@ def test_a_writer_after_a_review_is_not_counted_among_the_work_it_reviews() -> N
     only_codex_reviews = ModelRegistry.parse(document)
     # Only Codex reviews and integrates; the merge comes after the review and adds nothing
     # it reads. The change leaves the review its one reviewer, at dispatch and at planning.
-    chain = plan(
+    steps = (
         node("change", "implementer"),
         node("review", "reviewer", "change"),
         node("merge", "integrator", "review"),
     )
-    for client in ("codex", "cli"):
-        done, _, _ = run(chain, ended, request=from_client(client), models=only_codex_reviews)
-        assert done.state == "completed", (client, done.blockers)
-        assert models(done) == [
-            ("change", "claude-sonnet", "succeeded"),
-            ("review", "gpt-codex", "succeeded"),
-            ("merge", "gpt-codex", "succeeded"),
-        ], client
+    chain = plan(*steps)
+    # The plan is split, and owes a review of both, by neither Anthropic nor OpenAI: none.
+    done, runner, _ = run(chain, ended, request=from_client("cli"), models=only_codex_reviews)
+    assert done.state == "blocked" and codes(done) == ["missing_independent_review"]
+    assert runner.batches == []
+    # Kimi reviews too: the router's review of both is Kimi's, and the merge is still Codex's,
+    # the maker of the review before it.
+    kimi = only_codex_reviews.model_dump(mode="json")
+    for entry in kimi["models"]:
+        if entry["id"] == "kimi-coder":
+            entry["qualifications"].append(_qualification("gpt-codex", "reviewer"))
+    also_kimi = ModelRegistry.parse(kimi)
+    whole = reviewed_plan(*steps)
+    done, _, _ = run(whole, ended, request=from_client("cli"), models=also_kimi)
+    assert done.state == "completed", done.blockers
+    assert models(done) == [
+        ("change", "claude-sonnet", "succeeded"),
+        ("review", "gpt-codex", "succeeded"),
+        ("merge", "gpt-codex", "succeeded"),
+        ("review-2", "kimi-coder", "succeeded"),
+    ]
     proposal = PlanProposal(
         contract_version="1",
         nodes=(
@@ -2732,19 +3368,20 @@ def test_a_writer_after_a_review_is_not_counted_among_the_work_it_reviews() -> N
         ),
     )
     routes = planning._routes(
-        proposal,
-        DispatchTerms(policy=POLICY, registry=only_codex_reviews),
+        planning._with_review(proposal, False),
+        DispatchTerms(policy=POLICY, registry=also_kimi),
         FALLBACK.context,
         USE,
         RiskLevel.LOW,
         RUN_TOKENS,
         False,
-        "openai",
+        None,
     )
     assert {node_id: each.model for node_id, each in routes.items()} == {
         "change": "claude-sonnet",
         "review": "gpt-codex",
         "merge": "gpt-codex",
+        "review-2": "kimi-coder",
     }
 
 
@@ -2810,16 +3447,26 @@ OPENAI_LOOKS = {
 }
 
 
+#: Kimi also a reviewer of OpenAI's on the Codex subscription: the reviews of a split cost nothing.
+OPENAI_REVIEWS = {
+    **OPENAI_LOOKS,
+    "qualifications": [
+        _qualification("gpt-codex", "investigator"),
+        _qualification("gpt-codex", "reviewer"),
+    ],
+}
+
+
 def test_a_step_whose_preference_costs_nothing_keeps_it_when_others_cannot() -> None:
-    four = plan(
+    four = reviewed_plan(
         node("first", "implementer"),
         node("then", "implementer", "first"),
         node("review", "reviewer", "first", "then"),
         node("look", "investigator"),
     )
-    paid = registry(**{"gpt-codex": PAID_CODEX, "kimi-coder": OPENAI_LOOKS})
-    # The writers go by cost alone to fit 0.03; the investigation costs nothing on either
-    # manufacturer, and stays the caller's.
+    paid = registry(**{"gpt-codex": PAID_CODEX, "kimi-coder": OPENAI_REVIEWS})
+    # The writers go by cost alone to fit 0.03, and the reviews the split owes to Kimi; the
+    # investigation costs nothing on either manufacturer, and stays the caller's.
     done, _, made = run(
         four, ended, risk=RiskLevel.MEDIUM, request=within("codex", "0.03"), models=paid
     )
@@ -2827,7 +3474,8 @@ def test_a_step_whose_preference_costs_nothing_keeps_it_when_others_cannot() -> 
     assert sorted(models(done)) == [
         ("first", "claude-sonnet", "succeeded"),
         ("look", "kimi-coder", "succeeded"),
-        ("review", "gpt-codex", "succeeded"),
+        ("review", "kimi-coder", "succeeded"),
+        ("review-first", "kimi-coder", "succeeded"),
         ("then", "claude-sonnet", "succeeded"),
     ]
     look = next(each for each in done.attempts if each.node == "look")

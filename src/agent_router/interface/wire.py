@@ -503,7 +503,11 @@ class SocketTasks:
         outcome = document.get("outcome")
         try:
             if outcome == "done" and set(document) == {"v", "outcome", "result"}:
-                return OPERATIONS[name].answers.parse(document["result"])
+                answers = OPERATIONS[name].answers
+                # A result is one the router's ledger kept: read by the rules it was decided
+                # under, as the ledger reads it (``TaskResult.recorded``, ADR 0022).
+                read = TaskResult.recorded if answers is TaskResult else answers.parse
+                return read(document["result"])
             if outcome in ("refused", "unknown") and set(document) == {"v", "outcome", "error"}:
                 error = RouterError.parse(document["error"])
                 if outcome == "refused" and error.code is not ErrorCode.INTERNAL:

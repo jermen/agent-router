@@ -18,12 +18,14 @@ steps:
     run: fixed
     expect: {state: running}
 
-  # Classification, the plan, the workers, integration and the reassessed risk.
+  # Classification, the plan, the workers, the review of each part of the split plan
+  # (ADR 0022), integration and the reassessed risk.
   - op: work
     run: fixed
     result: execute-accepted-after-fix
-    nodes: [classify, plan, inspect-network, inspect-monitoring, add-rule, update-docs, integrate, reassess]
-    expect: {worked: 8}
+    nodes: [classify, plan, inspect-network, inspect-monitoring, add-rule, update-docs,
+            review-update-docs, review-add-rule, integrate, reassess]
+    expect: {worked: 10}
 
   # The first head is pushed so that CI can check it.
   - op: begin_action
@@ -103,7 +105,7 @@ steps:
     expect:
       status: completed
       has_patch: true
-      agent_runs: 12
+      agent_runs: 14
       actions:
         push-run-branch@first: confirmed
         push-run-branch@head: confirmed
@@ -211,7 +213,7 @@ steps:
   - op: work
     run: moved
     result: execute-accepted
-    expect: {worked: 9}
+    expect: {worked: 11}
 
   - op: begin_action
     run: moved

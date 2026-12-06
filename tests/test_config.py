@@ -1499,7 +1499,7 @@ def test_what_the_operator_took_from_the_policy_since_is_gone_for_a_running_run(
         policy.budget.max_parallel,
     ) == (
         2.5,
-        12,
+        14,
         1,
     )
     assert policy.limits.max_retries == 0
@@ -2212,6 +2212,10 @@ def test_the_example_configuration_loads(tmp_path: Path) -> None:
     # Nothing to resolve from a store; /home/me is nobody's home on this machine.
     missing = {problem.where for problem in readiness_problems(snapshot, environ={})}
     assert missing == {"accounts/0/home", "accounts/1/home"}
+    # Out of the box a task done in one step is reviewed from high risk only; a split task
+    # is reviewed whatever its risk (ADR 0022).
+    assert snapshot.trusted.review_from is RiskLevel.HIGH
+    assert snapshot.trusted.version == "3"
 
 
 def test_the_example_project_narrows_the_example_policy(tmp_path: Path) -> None:
@@ -2236,6 +2240,8 @@ def test_the_example_project_narrows_the_example_policy(tmp_path: Path) -> None:
     me = Principal(id="me", tenant="home", auth="local_process")
     run = configuration.authorize(me, project="example", mode=Mode.EXECUTE, cwd=str(repository))
     assert run.policy.max_sensitivity is Sensitivity.INTERNAL
+    # The project starts review earlier than the operator's floor, as a project may.
+    assert run.policy.review_from is RiskLevel.LOW
     assert run.eligibility(Sensitivity.INTERNAL, INTERACTIVE).eligible_models == (
         "claude-sonnet",
         "gpt-codex",

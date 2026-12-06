@@ -4,8 +4,9 @@ Risk-aware multi-provider agent router for interactive Claude Code and Codex ses
 
 From a normal session, `autoroute <task>` hands a whole task to the cheapest qualified
 agent runtime of the session's own manufacturer (another's only when it has none left),
-has the result checked and independently reviewed by a model of another manufacturer,
-and returns a patch or merge request with its evidence.
+has the result checked, has it reviewed by a model of another manufacturer when the task
+was split among several writers or its risk asks for it, and returns a patch or merge
+request with its evidence.
 `autoroute plan <task>` returns classification, a proposed plan and a cost estimate
 without changing anything. Ordinary prompts are not routed. The router never deploys.
 
@@ -18,9 +19,11 @@ the task interface (TCD-70), budgets and usage (TCD-73) and the evaluation (TCD-
 
 A run returns what the calling session would have produced (ADR 0023): a patch the
 gate accepted lands in the caller's working tree as uncommitted changes, and text its
-read-only steps found is returned as the answer. A risk that needs a review gets one
-from a model of another manufacturer,
-and fixes it asks for are reviewed again (ADR 0018). Required local checks run in
+read-only steps found is returned as the answer. A task the planner splits among several
+writers gets each part's work and all of it reviewed by a model of another manufacturer,
+and a task done in one step gets a review only from the risk the policy names
+(`review_from`; `high` in the example, which a project may lower) (ADR 0022). Fixes a
+review asks for are reviewed again (ADR 0018). Required local checks run in
 the router's sandbox before each review, and the gate joins both (ADR 0020). A
 required CI job has no evidence yet: such a project ends `blocked` with the patch
 file and the missing evidence named. Nothing is pushed, and nothing deploys. The context is the request's

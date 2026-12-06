@@ -1,5 +1,5 @@
 {
-  "why": "The context files the Jira issue of the request under reference material, and the reviewer was given only the person's instruction. The issue is still what was asked.",
+  "why": "The context files the Jira issue of the request under reference material, and every reviewer, of each part's work and of all of it, was given only the person's instruction. The issue is still what was asked.",
   "journey": "execute-accepted",
   "patch": {
     "context": [
@@ -13,6 +13,14 @@
       {
         "op": "remove",
         "path": "/reviews/0/inputs/requirements/0"
+      },
+      {
+        "op": "remove",
+        "path": "/reviews/1/inputs/requirements/0"
+      },
+      {
+        "op": "remove",
+        "path": "/reviews/2/inputs/requirements/0"
       }
     ]
   },

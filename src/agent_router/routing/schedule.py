@@ -54,20 +54,24 @@ What it holds to:
   known (``uncertain``) is not repeated: it may have done what it was for. A
   node that has nowhere to go is blocked, and a blocked node blocks the run:
   nothing more is started.
-* **Reviews.** While the policy demands a review at the risk known, the plan
-  has a review after every writer, asked in the router's words
+* **Reviews.** While the plan is split among several writers, or the policy
+  demands a review at the risk known (``demanded``), the plan has every review
+  it owes (``contracts.plan.owed``: of each part's work and of all of it when
+  split, ADR 0022), asked in the router's words
   (``planning.REVIEW_INSTRUCTIONS``), or the run blocks for a new plan: the
-  gate takes one approval independent of every manufacturer that wrote; a
+  gate takes one approval of all the work independent of every manufacturer
+  that wrote, and one of each part's work independent of its writers; a
   writer is routed away from the manufacturer kept for the review
   (``route.side``), so a reviewer independent of every writer is left;
   the money for the reviews is kept back from that side's prices, and the
   first attempt of every review keeps its place in the budget against any
   other dispatch, another review's retry too (``drive``); money the charges
-  since have taken from it stops other work. A run completes only with a
-  review of all the work by a manufacturer that wrote none of it, by a model
-  the registries still name under its ID and qualify as a reviewer at the
-  last risk known on the last terms. A missing, failed or no longer qualified
-  reviewer blocks; it is never a reason to go without the review.
+  since have taken from it stops other work. A run completes only with an
+  approval of each review it owes by a manufacturer that wrote none of that
+  work, by a model the registries still name under its ID and qualify as a
+  reviewer at the last risk known on the last terms. A missing, failed or no
+  longer qualified reviewer blocks; it is never a reason to go without the
+  review.
 * **New risk.** A reassessment can only raise the risk, and the risk is kept
   at once, also when the terms cannot be had at that moment. Later routes are
   made at the new risk, and work done by a model that is not qualified at it
@@ -102,7 +106,7 @@ from ..contracts import ErrorCode
 from ..contracts.base import MAX_ATTEMPTS, WRITING_ROLES, RiskLevel, Role, UseMode, risk_rank
 from ..contracts.dispatch import DispatchTerms
 from ..contracts.identity import Lineage, RunIdentity
-from ..contracts.plan import PlanNode
+from ..contracts.plan import PlanNode, listed, owed, part_reviews, parts, split, unowed
 from ..contracts.project import EffectivePolicy
 from ..contracts.result import Blocker, BlockerCode
 from ..contracts.review import Finding, ReviewOpinion
@@ -120,7 +124,7 @@ from ..intake.assess import digest
 from ..intake.context import bound
 from ..review import ROUNDS, fixers
 from .planning import REVIEW_INSTRUCTIONS, Planned, downstream, plan_content, reviewed, topological
-from .route import Need, Routed, Side, Signals, Tokens, better, caller, route, side
+from .route import SIDES, Need, Routed, Side, Signals, Tokens, better, caller, route, side
 
 #: Errors that say the model is unavailable to the run, not that the work failed.
 _UNAVAILABLE: dict[str, Literal["rate_limited", "quota_exhausted"]] = {
@@ -357,6 +361,29 @@ class Schedule:
             for reviewer, writers in reviewed(plan.nodes).items()
             if writers and self.nodes[reviewer].plan.instructions.startswith(REVIEW_INSTRUCTIONS)
         }
+        #: Whether the plan splits its task among several writers: then each part's work and
+        #: all of it are owed a review, whatever the risk (ADR 0022).
+        self.split = split(plan.nodes)
+        #: The reviews of one part's work, by node, with the writers whose work they read.
+        self.parts = {
+            reviewer: work
+            for reviewer, work in part_reviews(plan.nodes).items()
+            if reviewer in self.reviews
+        }
+        #: For each review of one part's work, the part: the writer whose work it is, which
+        #: comes after the others of it.
+        of_work = {work: writer for writer, work in parts(plan.nodes).items()}
+        self.part_of = {reviewer: of_work[work] for reviewer, work in self.parts.items()}
+        #: Where a writer's dispatch put its work (``put(agent_run_id)``): the revision of the
+        #: run branch it left. A review of one part reads the revision its part left.
+        #: ``None``, or nothing known of the dispatch: it reads the run's head.
+        self.put: Callable[[str], str | None] | None = None
+        #: Whether the last side not found (``_side``) was searched for only to its bound.
+        self.side_bounded = False
+        #: The dispatches the run makes after its nodes, which every attempt leaves a place for
+        #: while its reviews are owed: the assessment of its final diff
+        #: (``planning.CLOSING``, set by the executor).
+        self.closing = 0
         self.exhausted: set[str] = set()
         #: What the run observed beside its schedule, under the terms of a decision: the
         #: models its own questions saw run out, and those it cannot launch here.
@@ -387,8 +414,9 @@ class Schedule:
         return min(self.plan.limits.max_retries, terms.policy.limits.max_retries)
 
     def demanded(self, terms: DispatchTerms) -> bool:
-        """Whether the policy demands an independent review at the risk known now."""
-        return terms.policy.controls(self.risk)[0]
+        """Whether the run's reviews are owed: its plan is split, or the policy demands one at
+        the risk known now (ADR 0022)."""
+        return self.split or terms.policy.controls(self.risk)[0]
 
     def _writers(self) -> frozenset[str]:
         return frozenset(
@@ -396,17 +424,16 @@ class Schedule:
         )
 
     def _uncovered(self, terms: DispatchTerms) -> tuple[str, ...]:
-        """The writers, while the policy demands a review and none of the plan reviews all of them.
+        """The writers whose work the plan owes a review of that none of its reviews is.
 
-        The gate takes one approval independent of every manufacturer that
-        wrote the revision: reviews of a part each do not make one.
+        The gate takes one approval of all the work independent of every
+        manufacturer that wrote the revision: reviews of a part each do not
+        make one. A split plan owes one of each part's work besides
+        (``contracts.plan.owed``).
         """
-        writers = self._writers()
-        if not self.demanded(terms) or not writers:
-            return ()
-        if any(writers <= covered for covered in self.reviews.values()):
-            return ()
-        return tuple(node_id for node_id in self.nodes if node_id in writers)
+        missing = unowed(self.plan.nodes, self.demanded(terms), self.reviews)
+        left = frozenset[str]().union(*missing)
+        return tuple(node_id for node_id in self.nodes if node_id in left)
 
     # --- what goes next ------------------------------------------------------------------
 
@@ -441,8 +468,8 @@ class Schedule:
             self._block(
                 Blocker(
                     code="missing_independent_review",
-                    message=f"the policy demands a review at {self.risk} of all the work of "
-                    f"{', '.join(missing)}, which the plan does not have: it needs a new plan",
+                    message=f"{self._why()} of the work of {listed(missing)}, "
+                    "which the plan does not have: it needs a new plan",
                 )
             )
             return ()
@@ -481,12 +508,28 @@ class Schedule:
             for attempt in (*self.running.values(), *chosen)
         )
 
+    def _pinned(self, node: _Node) -> str | None:
+        """The revision a review of one part reads: the one its part's last success put on
+        the run branch (``put``). ``None``: the run's head.
+
+        Work put on the branch after its part's is not of it, and may change or undo
+        what the part did (ADR 0022).
+        """
+        writer = self.part_of.get(node.plan.id)
+        if writer is None or self.put is None:
+            return None
+        done = [end for end in self.nodes[writer].ends if end.state == "succeeded"]
+        return self.put(done[-1].agent_run_id) if done else None
+
     def _writers_of(self, node: _Node) -> frozenset[str]:
         """The manufacturers of the work a reviewer reads: of every writer that succeeded.
 
         A reviewer is shown the run's head, which holds all the work put on the run
-        branch, not only the writers it follows. A writer that ends after the
-        reviewer was decided is caught when the reviewer starts (``ledger.executor``).
+        branch, not only the writers it follows. A review of one part is shown the
+        revision its part left (``_pinned``), which holds no more: it is kept
+        independent of the same writers, as its side was (``_side``). A writer that
+        ends after the reviewer was decided is caught when the reviewer starts
+        (``ledger.executor``).
         """
         return frozenset(
             end.model.manufacturer
@@ -494,22 +537,31 @@ class Schedule:
             if end.state == "succeeded" and end.workspace.writable
         )
 
-    def _wanted(self, writer: str) -> tuple[str, ...]:
-        """What the reviews of a writer's work need."""
-        found: dict[str, None] = {}
-        for reviewer, covered in self.reviews.items():
-            if writer in covered:
-                found.update(dict.fromkeys(self.nodes[reviewer].plan.capabilities))
-        return tuple(found)
+    def _wanted(self, writer: str) -> tuple[tuple[str, ...], ...]:
+        """What each review of a writer's work needs: each may be another manufacturer's."""
+        return tuple(
+            dict.fromkeys(
+                self.nodes[reviewer].plan.capabilities
+                for reviewer, covered in self.reviews.items()
+                if writer in covered
+            )
+        )
 
     def _prompt(self, node: _Node, revision: str | None) -> int | Blocker:
-        """What the node's prompt takes to read from ``revision`` (the run's head when ``None``)."""
+        """What the node's prompt takes to read from ``revision``.
+
+        ``None``: the revision it would start from now, the one its part left for a review
+        of one part (``_pinned``), the run's head for every other node. It is held and
+        priced on what it will read.
+        """
         if self.reads is None or not all(
             self.nodes[dependency].state == "succeeded" for dependency in node.plan.depends_on
         ):
             return 0
+        if revision is None:
+            revision = self._pinned(node) or self._head()
         # Its prompt is known now: the revision it starts from and what was found for it.
-        return self.reads(node.plan.id, self._head() if revision is None else revision)
+        return self.reads(node.plan.id, revision)
 
     def _need(self, node: _Node, revision: str | None = None) -> Need:
         prompt = self._prompt(node, revision)
@@ -535,6 +587,7 @@ class Schedule:
             tried=frozenset(end.model.registry_id for end in node.ends),
             review_capabilities=self._wanted(node.plan.id),
             reads=reads,
+            reviewed=self.split and node.role in WRITING_ROLES,
             prefer=self.prefer
             if not node.thrifty and (self.preferring is None or node.plan.id in self.preferring)
             else None,
@@ -697,6 +750,7 @@ class Schedule:
             for node in self.nodes.values()
             if node.role in WRITING_ROLES and node.state == "waiting" and readers(node.plan.id)
         ]
+        bounded: list[bool] = []
         kept = side(
             terms,
             [self._option(node, terms) for node in writers],
@@ -704,8 +758,18 @@ class Schedule:
             signals=self._signals(terms),
             reads=[readers(node.plan.id) for node in writers],
             fixed_by=fixed_by,
+            bounded=bounded,
         )
+        #: Whether the last side not found was not found within the search's bound: then one
+        #: may exist, and a blocker does not say none does.
+        self.side_bounded = bool(bounded)
         return kept, writers, reviews
+
+    def _unsearched(self) -> str:
+        """What a blocker for want of a side adds when the search stopped at its bound."""
+        if not self.side_bounded:
+            return ""
+        return f" among the ways the search tries ({SIDES}); one may exist past them"
 
     def _decide(
         self, terms: DispatchTerms, node: _Node, chosen: list[Attempt]
@@ -740,8 +804,9 @@ class Schedule:
             busy[model] = busy.get(model, 0) + 1
         # One revision for the whole decision: the prompt it is sized by, the route, the hold
         # and the workspace the attempt starts from. A writer's work put on the run branch
-        # meanwhile is for the next decision.
-        revision = self._head()
+        # meanwhile is for the next decision. A review of one part reads what its part left.
+        pinned = self._pinned(node)
+        revision = self._head() if pinned is None else pinned
         prompt = self._prompt(node, revision)
         if isinstance(prompt, Blocker):
             self._block_node(node, prompt.code, prompt.message)
@@ -758,7 +823,7 @@ class Schedule:
                         node,
                         "missing_independent_review",
                         f"node '{node.plan.id}': no reviewer independent of every writer "
-                        "would be left for the review the policy demands",
+                        "would be left for the review the run owes" + self._unsearched(),
                     )
                     return None
                 if kept is not None:
@@ -859,7 +924,7 @@ class Schedule:
             return Blocker(
                 code="missing_independent_review",
                 message="no reviewer independent of every writer is left for the review "
-                "the policy demands",
+                "the run owes" + self._unsearched(),
             )
         if kept is not None:
             for node, routed in zip(reviews, kept.reviews, strict=True):
@@ -882,13 +947,19 @@ class Schedule:
         return found
 
     def owed(self, terms: DispatchTerms, attempt: Attempt) -> int:
-        """The places the budget must leave after an attempt: the first of every other review.
+        """The places the budget must leave after an attempt: the first of every other step.
 
-        Each review the policy demands that has not had its first attempt is
-        owed one, whatever comes first: work, or another review's retry.
+        When the run's reviews are owed (the policy demands one, or the plan is
+        split), each other step that has not had its first attempt of the round it
+        is in is owed one, whatever comes first: work, or another step's retry. The
+        reviews need the work before them: work that leaves no place for them is
+        not started (ADR 0022). The assessment of the final diff after them
+        (``closing``) is owed its place whether reviews are or not: without it the
+        gate decides at a risk nobody judged, which blocks a run a judged risk
+        would have let through.
         """
         if not self.demanded(terms):
-            return 0
+            return self.closing
         starting = {each.node for key, each in self.running.items() if key not in self.started}
         # A review sent back while it reads owes the place of its next reading as well.
         rereading = {
@@ -896,20 +967,22 @@ class Schedule:
             for key, each in self.running.items()
             if key in self.started and self.nodes[each.node].sent > each.served
         }
-        return len(
-            [
-                node
-                for node_id, node in self.nodes.items()
-                if node_id in self.reviews
-                and node_id != attempt.node
-                and (
-                    (
-                        len(node.ends) == node.opened
-                        and (node.state == "waiting" or node_id in starting)
+        return (
+            len(
+                [
+                    node
+                    for node_id, node in self.nodes.items()
+                    if node_id != attempt.node
+                    and (
+                        (
+                            len(node.ends) == node.opened
+                            and (node.state == "waiting" or node_id in starting)
+                        )
+                        or node_id in rereading
                     )
-                    or node_id in rereading
-                )
-            ]
+                ]
+            )
+            + self.closing
         )
 
     # --- what happened -------------------------------------------------------------------
@@ -1177,13 +1250,13 @@ class Schedule:
         )
 
     def short(self, attempt: Attempt) -> None:
-        """No place would be left in the budget for a review the policy demands."""
+        """No place would be left in the budget for the steps and reviews the run owes."""
         node = self._unsend(attempt, "no place would be left for a required review")
         self._block_node(
             node,
             "budget_exhausted",
-            f"node '{attempt.node}': the run would have no dispatch left for the review "
-            "the policy demands",
+            f"node '{attempt.node}': the run would have no dispatch left for the steps "
+            "and the reviews the run owes",
         )
 
     def abandon(self, attempt: Attempt, why: str) -> None:
@@ -1272,35 +1345,43 @@ class Schedule:
             return True
         return all(node.state == "succeeded" for node in self.nodes.values()) or not self._ready()
 
-    def _unreviewed(self) -> tuple[str, ...]:
-        """The writers, unless one review of all their work counts, as the gate counts it.
+    def _why(self) -> str:
+        """Why the run owes its reviews, in the router's words."""
+        if self.split:
+            return "the plan is split, and owes a review"
+        return f"the policy demands a review at {self.risk}"
 
-        It succeeded, in a node after every writer, by a manufacturer that
-        wrote none of the work, by a model the registries still name as the one
-        that did it and qualify as a reviewer at the risk known now.
+    def _unreviewed(self) -> tuple[str, ...]:
+        """The writers whose work the plan owes a review of that no review counts for.
+
+        For each work owed a review (``contracts.plan.owed``: all of it, and each
+        part's of a split plan), one review of it succeeded, in a node after
+        exactly those writers, by a manufacturer that wrote none of it, by a
+        model the registries still name as the one that did it and qualify as a
+        reviewer at the risk known now. Of each node, only its last dispatch
+        counts: an approval its next reading of the work did not give again is
+        none. Of all the work, this is the review the gate counts.
         """
-        writers = self._writers()
-        if not self.demanded(self.terms) or not writers:
-            return ()
-        made = {
-            end.model.manufacturer
-            for node_id in writers
-            for end in self.nodes[node_id].ends
-            if end.state == "succeeded"
-        }
-        for reviewer, covered in self.reviews.items():
-            if not writers <= covered:
-                continue
-            for end in self.nodes[reviewer].ends:
-                if (
-                    end.state == "succeeded"
-                    and self._approved(end)
-                    and end.model.manufacturer not in made
-                    and _bears(self.terms, end)
-                    and self.terms.qualified(end.model.registry_id, Role.REVIEWER, self.risk, None)
-                ):
-                    return ()
-        return tuple(node_id for node_id in self.nodes if node_id in writers)
+        left: set[str] = set()
+        for work in owed(self.plan.nodes, self.demanded(self.terms)):
+            made = {
+                end.model.manufacturer
+                for node_id in work
+                for end in self.nodes[node_id].ends
+                if end.state == "succeeded"
+            }
+            if not any(
+                end.state == "succeeded"
+                and self._approved(end)
+                and end.model.manufacturer not in made
+                and _bears(self.terms, end)
+                and self.terms.qualified(end.model.registry_id, Role.REVIEWER, self.risk, None)
+                for reviewer, covered in self.reviews.items()
+                if covered == work
+                for end in self.nodes[reviewer].ends[-1:]
+            ):
+                left |= work
+        return tuple(node_id for node_id in self.nodes if node_id in left)
 
     def _approved(self, end: AgentRun) -> bool:
         """Whether a review's dispatch approved, as far as its opinion is read."""
@@ -1319,9 +1400,9 @@ class Schedule:
                     self._block(
                         Blocker(
                             code="missing_independent_review",
-                            message=f"the policy demands a review at {self.risk} of all the "
-                            f"work of {', '.join(unreviewed)} by a manufacturer that wrote none "
-                            "of it, which no review of the run is",
+                            message=f"{self._why()} of the work of "
+                            f"{listed(unreviewed)} by a manufacturer that wrote none of it, "
+                            "which no review of the run is",
                         )
                     )
             else:
@@ -1373,9 +1454,10 @@ def drive(
 ) -> Finished:
     """Carry a schedule out: refresh, decide, hold the budget, launch, take the ends.
 
-    Before every round the money for each review the policy demands is kept
-    back (``Budgets.keep``, at ``Schedule.reserves``, again when the policy
-    changed: the run cannot afford its own reviews, and the work does not
+    Before every round the money for each review the run owes (the policy
+    demands it, or the plan is split) is kept back (``Budgets.keep``, at
+    ``Schedule.reserves``, again when the policy changed: the run cannot
+    afford its own reviews, and the work does not
     start). Each attempt of a round is launched only on the terms it was
     decided on (asked again before every attempt after the first: other terms
     give up the rest of the round, to be decided again, and none block), only

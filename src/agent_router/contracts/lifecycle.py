@@ -135,7 +135,9 @@ class Ledger(Protocol):
     def authorize_dispatch(self, run_id: str, agent_run: AgentRun) -> None: ...
     def record_agent_run(self, run_id: str, agent_run: AgentRun) -> None: ...
     def record_gate(self, run_id: str, decision: GateDecision) -> None: ...
-    def finish(self, run_id: str, result: TaskResult, now: datetime) -> RunState: ...
+    def finish(
+        self, run_id: str, result: TaskResult, now: datetime, *, recorded: bool = False
+    ) -> RunState: ...
     def begin_action(
         self, run_id: str, key: ActionKey, revision: str | None = None
     ) -> ActionState: ...
@@ -417,7 +419,9 @@ class ReferenceLedger:
             raise LedgerError(ErrorCode.INTERNAL, "the gate decision was not made for this run")
         run.gate = decision
 
-    def finish(self, run_id: str, result: TaskResult, now: datetime) -> RunState:
+    def finish(
+        self, run_id: str, result: TaskResult, now: datetime, *, recorded: bool = False
+    ) -> RunState:
         """Commit the end of a run that was started.
 
         The offered result must be this run's. What the client then receives is
@@ -430,6 +434,13 @@ class ReferenceLedger:
         own, and its gate decision and dispatches are exactly the ones the ledger
         holds: none left out, none added, none changed. A run whose write into the
         working tree began is ended only with its delivery.
+
+        ``recorded``: the run is ended after a restart, by a gate decision on
+        record from before it. That decision is read by the rules it was made
+        under (``TaskResult.recorded``): a split an earlier version accepted
+        without reviews of its parts keeps its patch and delivery (ADR 0022).
+        Without a decision on record for the patch the result returns, it is
+        read as every new end is.
         """
         run = self._state.runs[run_id]
         if run.state in TERMINAL_STATES:
@@ -475,8 +486,9 @@ class ReferenceLedger:
                 raise LedgerError(
                     ErrorCode.INTERNAL, "the result leaves out the delivery the run began"
                 )
+            read = TaskResult.recorded if recorded and decided is not None else TaskResult.parse
             try:
-                stored = TaskResult.parse(
+                stored = read(
                     {
                         **result.model_dump(mode="json"),
                         "external_actions": self._reported(run),
