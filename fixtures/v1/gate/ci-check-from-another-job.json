@@ -1,5 +1,5 @@
 {
-  "why": "Evidence from a CI job other than the one the project names for the check does not count.",
+  "why": "Evidence from a CI job other than the one the project names for the check does not count. Nor does the same check of each part's revision, which that part's review was given. A part's review given no evidence of the check as the project defines it does not count either.",
   "journey": "execute-accepted",
   "patch": {
     "result": [
@@ -7,10 +7,21 @@
         "op": "replace",
         "path": "/evidence/2/producer/job",
         "value": "plan:sandbox"
+      },
+      {
+        "op": "replace",
+        "path": "/evidence/5/producer/job",
+        "value": "plan:sandbox"
+      },
+      {
+        "op": "replace",
+        "path": "/evidence/8/producer/job",
+        "value": "plan:sandbox"
       }
     ]
   },
   "blockers": [
-    "missing_evidence"
+    "missing_evidence",
+    "missing_independent_review"
   ]
 }

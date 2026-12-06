@@ -1,0 +1,11 @@
+{
+  "why": "A split plan's review of one part's work did not approve it: the work is not accepted.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/reviews/1"
+    }
+  ],
+  "error": "a split plan's review of one part's work has no approval that counts"
+}

@@ -140,11 +140,55 @@
       }
     },
     {
+      "id": "review-add-rule",
+      "role": "reviewer",
+      "title": "Independent review of one part of the work",
+      "instructions": "Review every change of this run against the whole task.",
+      "depends_on": [
+        "add-rule"
+      ],
+      "capabilities": [
+        "read-repo"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "reason": "added by the router: the plan is split: each part's work and all of it are reviewed; qualified reviewer of another manufacturer"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    },
+    {
+      "id": "review-update-docs",
+      "role": "reviewer",
+      "title": "Independent review of one part of the work",
+      "instructions": "Review every change of this run against the whole task.",
+      "depends_on": [
+        "update-docs"
+      ],
+      "capabilities": [
+        "read-repo"
+      ],
+      "routing": {
+        "proposed_by": "router",
+        "model": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "reason": "added by the router: the plan is split: each part's work and all of it are reviewed; qualified reviewer of another manufacturer"
+      },
+      "estimate": {
+        "basis": "subscription"
+      }
+    },
+    {
       "id": "review",
       "role": "reviewer",
       "title": "Independent review",
       "instructions": "Review the integrated diff against the ticket requirements.",
       "depends_on": [
+        "review-add-rule",
+        "review-update-docs",
         "integrate"
       ],
       "capabilities": [

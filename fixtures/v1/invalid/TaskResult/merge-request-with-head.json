@@ -4,7 +4,7 @@
   "patch": [
     {
       "op": "add",
-      "path": "/external_actions/1/revision",
+      "path": "/external_actions/3/revision",
       "value": "2222222222222222222222222222222222222222"
     }
   ],

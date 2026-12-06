@@ -1,0 +1,16 @@
+{
+  "why": "A split plan's work is reviewed whole at any risk: a risk the policy reviews no step at does not let it go without that review.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/risk/effective/requires_independent_review",
+      "value": false
+    },
+    {
+      "op": "remove",
+      "path": "/reviews/0"
+    }
+  ],
+  "error": "no approving review of this diff by a recorded reviewer independent of all contributors"
+}

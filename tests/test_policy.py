@@ -58,7 +58,7 @@ def test_project_narrows() -> None:
     policy = effective_policy(TRUSTED, project, CONFIG)
     assert policy.allowed_manufacturers == ("anthropic", "openai")
     assert policy.max_sensitivity is Sensitivity.INTERNAL
-    assert policy.budget.max_agent_runs == 12
+    assert policy.budget.max_agent_runs == 14
     assert policy.review_from is RiskLevel.LOW
     assert policy.human_approval_from is RiskLevel.HIGH
     assert policy.allowed_modes == (Mode.PLAN, Mode.EXECUTE)

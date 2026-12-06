@@ -9,7 +9,8 @@
   something that may be a file and is not one, or that name a file as
   supporting material, are planned. The plan is assessed like any other, and a
   direct plan that is not low after all is planned instead. No planner is
-  asked for a direct plan.
+  asked for a direct plan. A direct plan is one step: it owes no review of a
+  split (ADR 0022).
 * **Planned.** Anything else is planned by a model qualified as a planner at
   the risk, that may see the context: the cheapest first, and a second only as
   a registered fallback of the first after it gave no usable plan (the rule a
@@ -26,11 +27,14 @@ policy's limits (``ExecutionPlan.from_proposal``); every capability a node
 asks for must be one the policy gives the role's tool profile; every node is
 routed (or says why it cannot be); one attempt of every node must fit the
 budget the run has (the lower of the policy's and the person's money, the
-policy's number of dispatches). A review the policy demands at the risk,
-which the plan does not have, is added by the router as a node of its own
-(``review``) after every writer, and every review of a writer's work is given
-the router's instructions, whether a review is demanded at the risk known yet
-or not: the planner cannot plan it away or narrow it. Nodes are routed in a
+policy's number of dispatches). The reviews the plan owes and does not have
+are added by the router as nodes of their own (``_with_review``, ADR 0022): a
+plan split among several writers owes a review of each part's work
+(``review-<part>``, after it) and one of all the work (``review``, after
+those), whatever its risk; a plan of one writer owes one of its work while
+the policy demands a review at the risk. Every review of a writer's work is
+given the router's instructions, whether a review is owed at the risk known
+yet or not: the planner cannot plan it away or narrow it. Nodes are routed in a
 stable order of their dependencies, writers away from the manufacturers kept
 for the reviews that may read them (``route.side``); a plan whose reviews
 cannot each be kept a manufacturer says so (``missing_independent_review``). The plan is then
@@ -68,10 +72,21 @@ from ..contracts.base import (
 from ..contracts.dispatch import DispatchTerms
 from ..contracts.evaluation import EvalRequest
 from ..contracts.identity import RunIdentity
-from ..contracts.plan import ExecutionPlan, NodeRouting, PlanLimits, PlanProposal, ProposedNode
+from ..contracts.plan import (
+    ExecutionPlan,
+    NodeRouting,
+    PlanLimits,
+    PlanNode,
+    PlanProposal,
+    ProposedNode,
+    covered,
+    owed,
+    parts,
+    split,
+)
 from ..contracts.project import EffectivePolicy
 from ..contracts.redaction import redact
-from ..contracts.result import Blocker
+from ..contracts.result import Blocker, BlockerCode
 from ..contracts.risk import RiskAssessment, RiskSubject
 from ..contracts.task import TaskContext, TaskRequest
 from ..evaluation import prompts
@@ -90,14 +105,16 @@ from ..intake.classify import (
     shown,
 )
 from ..intake.context import bound
-from .route import Need, Routed, Signals, Tokens, allowed, caller, route, side
+from .route import SIDES, Need, Routed, Signals, Tokens, allowed, caller, route, side
 
 #: The node the router adds when the policy demands a review the plan does not have.
 REVIEW_NODE = "review"
 #: What every review the policy demands is asked, whatever else the plan asks of it.
 REVIEW_INSTRUCTIONS = "Review every change of this run against the whole task."
-#: The title of the review the router adds.
+#: The title of the review of all the work the router adds.
 REVIEW_TITLE = "Independent review of every change"
+#: The title of the review of one part's work the router adds to a split plan.
+PART_TITLE = "Independent review of one part of the work"
 #: How many planners are asked at most.
 TRIES = 2
 
@@ -154,22 +171,7 @@ def topological(nodes: Sequence[ProposedNode]) -> tuple[ProposedNode, ...]:
 
 def reviewed(nodes: Sequence[ProposedNode]) -> dict[str, frozenset[str]]:
     """For each reviewer, the writers it depends on, transitively: the work it reviews."""
-    by_id = {node.id: node for node in nodes}
-    found: dict[str, frozenset[str]] = {}
-    for node in nodes:
-        if node.role != "reviewer":
-            continue
-        seen: set[str] = set()
-        stack = list(node.depends_on)
-        while stack:
-            current_id = stack.pop()
-            if current_id not in seen:
-                seen.add(current_id)
-                stack.extend(by_id[current_id].depends_on)
-        found[node.id] = frozenset(
-            node_id for node_id in seen if Role(by_id[node_id].role) in WRITING_ROLES
-        )
-    return found
+    return covered(nodes)
 
 
 def downstream(nodes: Sequence[ProposedNode]) -> dict[str, frozenset[str]]:
@@ -187,7 +189,12 @@ def downstream(nodes: Sequence[ProposedNode]) -> dict[str, frozenset[str]]:
 
 
 def direct_path(assessment: RiskAssessment, policy_review: bool) -> bool:
-    """Whether a request goes to one worker without a planner."""
+    """Whether a request goes to one worker without a planner.
+
+    A direct plan is one step: it owes a review only when the policy demands one
+    at the risk (ADR 0022), and it has no node for one, so it is taken only
+    when the policy demands none.
+    """
     effective = assessment.effective
     return (
         effective.risk == RiskLevel.LOW
@@ -353,8 +360,9 @@ def _need(
     replaces: str | None = None,
     independent_of: frozenset[str] = frozenset(),
     keep_for_review: frozenset[str] = frozenset(),
-    review_capabilities: tuple[str, ...] = (),
+    review_capabilities: tuple[tuple[str, ...], ...] = (),
     prefer: str | None = None,
+    reviewed: bool = False,
 ) -> Need:
     return Need(
         role=role,
@@ -372,6 +380,7 @@ def _need(
         keep_for_review=keep_for_review,
         review_capabilities=review_capabilities,
         prefer=prefer,
+        reviewed=reviewed,
     )
 
 
@@ -394,29 +403,169 @@ def _free(taken: set[str]) -> str:
     return found
 
 
+#: A node ID (``contracts.base.Slug``).
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def _named(writer: str, taken: set[str]) -> str:
+    """The ID of the router's review of one writer's part: ``review-<writer>`` when it is free,
+    otherwise the first free ``review-N``. Never the bare ``review``: that names a review of
+    all the work."""
+    wanted = f"{REVIEW_NODE}-{writer}"
+    return wanted if _SLUG.match(wanted) and wanted not in taken else _free(taken | {REVIEW_NODE})
+
+
 def _with_review(proposal: PlanProposal, demanded: bool) -> PlanProposal:
-    """The proposal with its reviews asked in full, and the review the policy demands.
+    """The proposal with its reviews asked in full, and every review it owes (ADR 0022).
 
     Every review of a writer's work is given the router's instructions, the
-    planner's own after them, whether a review is demanded yet or not: the
-    risk may be raised later, and the review then counts. A review after
-    every writer is added if the policy demands one and the plan has none.
+    planner's own after them. The reviews the plan owes
+    (``contracts.plan.owed``) and does not have are added: when it is split,
+    one of each part's work, after that part, and one of all the work, after
+    the reviews of the parts and every writer that has none of its own; when
+    it is one step, one of its work while the policy demands it (``demanded``).
+    A review the planner put after the same work counts: none is added twice.
+    Every review of all the work comes after every review of a part's work,
+    the planner's as much as the router's: where the plan does not order them
+    already, it is put after them. The router's review of all the work is
+    ``review`` when the plan has no node of that name. One step the policy does
+    not have reviewed gets no review: a review the planner put after its work is
+    taken out, and a step after that review follows what the review followed.
     """
     writers = {node.id for node in proposal.nodes if Role(node.role) in WRITING_ROLES}
     if not writers:
         return proposal
     of = reviewed(proposal.nodes)
-    nodes = tuple(_instructed(node) if of.get(node.id) else node for node in proposal.nodes)
-    if not demanded or any(writers <= covered for covered in of.values()):
-        return proposal.model_copy(update={"nodes": nodes})
-    review = ProposedNode(
-        id=_free({node.id for node in proposal.nodes}),
-        role="reviewer",
-        title=REVIEW_TITLE,
-        instructions=REVIEW_INSTRUCTIONS,
-        depends_on=tuple(node.id for node in proposal.nodes if node.id in writers),
+    if not split(proposal.nodes) and not demanded:
+        return proposal.model_copy(
+            update={"nodes": _without(proposal.nodes, {node_id for node_id, w in of.items() if w})}
+        )
+    nodes = list(_instructed(node) if of.get(node.id) else node for node in proposal.nodes)
+    have = {work: node_id for node_id, work in of.items() if work}
+    taken = {node.id for node in proposal.nodes}
+    whole = frozenset(writers)
+    work_of = parts(proposal.nodes)
+    owing = owed(proposal.nodes, demanded)
+    # The review of all the work keeps the bare name before a part's review falls back to a
+    # numbered one.
+    named_whole = have.get(whole)
+    if named_whole is None and whole in owing:
+        named_whole = _free(taken)
+        taken.add(named_whole)
+    reviews_of: dict[frozenset[str], str] = {}
+    for work in owing:
+        if work in have:
+            reviews_of[work] = have[work]
+            continue
+        if work != whole:
+            # One part's work: the part is the writer whose work it is, which comes last.
+            (part,) = (writer for writer, its in work_of.items() if its == work)
+            review = ProposedNode(
+                id=_named(part, taken),
+                role="reviewer",
+                title=PART_TITLE,
+                instructions=REVIEW_INSTRUCTIONS,
+                depends_on=(part,),
+            )
+        else:
+            # All the work, after each part was reviewed: a writer whose own work is not all
+            # of it is followed through its review.
+            separate = {
+                writer
+                for writer, work_of_writer in work_of.items()
+                if work_of_writer != whole and work_of_writer in reviews_of
+            }
+            after = [
+                reviews_of[work_of[node.id]] if node.id in separate else node.id
+                for node in proposal.nodes
+                if node.id in writers
+            ]
+            assert named_whole is not None
+            review = ProposedNode(
+                id=named_whole,
+                role="reviewer",
+                title=REVIEW_TITLE,
+                instructions=REVIEW_INSTRUCTIONS,
+                depends_on=_latest(nodes, list(dict.fromkeys(after))),
+            )
+        taken.add(review.id)
+        reviews_of[work] = review.id
+        nodes.append(review)
+    return proposal.model_copy(update={"nodes": _ordered(nodes, whole, set(work_of.values()))})
+
+
+def _before(nodes: Sequence[ProposedNode], node_id: str) -> set[str]:
+    """Every node ``node_id`` comes after, directly or through others."""
+    by_id = {node.id: node for node in nodes}
+    seen: set[str] = set()
+    stack = list(by_id[node_id].depends_on) if node_id in by_id else []
+    while stack:
+        current = stack.pop()
+        if current not in seen and current in by_id:
+            seen.add(current)
+            stack.extend(by_id[current].depends_on)
+    return seen
+
+
+def _latest(nodes: Sequence[ProposedNode], ids: list[str]) -> tuple[str, ...]:
+    """Of ``ids``, those no other of them comes after: a dependency on the rest adds no order,
+    only fan-out."""
+    earlier = set().union(*(_before(nodes, one) for one in ids)) if ids else set()
+    return tuple(one for one in ids if one not in earlier)
+
+
+def _ordered(
+    nodes: list[ProposedNode], whole: frozenset[str], works: set[frozenset[str]]
+) -> tuple[ProposedNode, ...]:
+    """Each review of all the work after each review of a part's work (``works``).
+
+    A part a review of it sends back is done again before all of it is read. An
+    order the plan has, directly or through other steps, is kept as it is: a
+    dependency is added only where it is missing. None of the reviews of a part
+    comes after a review of all of it: what does reads all the work.
+    """
+    scope = reviewed(nodes)
+    of_part = [node.id for node in nodes if scope.get(node.id, whole) in works - {whole}]
+    of_all = [node.id for node in nodes if scope.get(node.id) == whole]
+
+    # Those that come after others of them first: one put after the reviews of the parts is
+    # then before the next, which needs no dependency of its own. Of the reviews missing, only
+    # the latest of each chain: an earlier one is before it already.
+    for node_id in sorted(of_all, key=lambda one: len(_before(nodes, one))):
+        missing = _latest(nodes, [part for part in of_part if part not in _before(nodes, node_id)])
+        if missing:
+            at = next(index for index, node in enumerate(nodes) if node.id == node_id)
+            nodes[at] = nodes[at].model_copy(
+                update={"depends_on": (*nodes[at].depends_on, *missing)}
+            )
+    return tuple(nodes)
+
+
+def _without(nodes: Sequence[ProposedNode], dropped: set[str]) -> tuple[ProposedNode, ...]:
+    """The nodes but ``dropped``: a node after one of those follows what it followed."""
+    by_id = {node.id: node for node in nodes}
+    # What each dropped node followed, once: a join of many paths through dropped nodes is
+    # not walked once for each.
+    known: dict[str, tuple[str, ...]] = {}
+
+    def through(node: ProposedNode) -> tuple[str, ...]:
+        found: list[str] = []
+        for dependency in node.depends_on:
+            if dependency not in dropped:
+                found.append(dependency)
+                continue
+            if dependency not in known:
+                known[dependency] = tuple(dict.fromkeys(through(by_id[dependency])))
+            found.extend(known[dependency])
+        return tuple(found)
+
+    return tuple(
+        node.model_copy(update={"depends_on": tuple(dict.fromkeys(through(node)))})
+        if set(node.depends_on) & dropped
+        else node
+        for node in nodes
+        if node.id not in dropped
     )
-    return proposal.model_copy(update={"nodes": (*nodes, review)})
 
 
 def _routes(
@@ -443,19 +592,25 @@ def _routes(
     when it is given. ``signals`` is what the run observed of its models so far:
     those it saw run out, and those it cannot launch here. A writer after every
     review (``downstream``) adds nothing a review reads: the side does not bind it.
+    A split plan's reviews are owed whatever the risk (ADR 0022): its writers are
+    priced with a review of their work, as under a policy that demands one, each
+    review with what it needs. A review is routed after every writer, independent
+    of each that may have ended before it starts (not one after it): as the
+    schedule keeps the side and holds the reviews (``Schedule._side``).
     """
     seen = replace(signals or Signals(), running={})
     nodes = topological(proposal.nodes)
     of = reviewed(proposal.nodes)
     later = downstream(proposal.nodes)
-    demanded = terms.policy.controls(risk)[0]
+    divided = split(proposal.nodes)
+    demanded = divided or terms.policy.controls(risk)[0]
 
     def need(
         node: ProposedNode,
         *,
         independent_of: frozenset[str] = frozenset(),
         keep_for_review: frozenset[str] = frozenset(),
-        review_capabilities: tuple[str, ...] = (),
+        review_capabilities: tuple[tuple[str, ...], ...] = (),
     ) -> Need:
         return _need(
             context,
@@ -469,15 +624,14 @@ def _routes(
             keep_for_review=keep_for_review,
             review_capabilities=review_capabilities,
             prefer=prefer if preferring is None or node.id in preferring else None,
+            reviewed=divided and Role(node.role) in WRITING_ROLES,
         )
 
-    def wanted(writer: str) -> tuple[str, ...]:
-        """What the reviews of a writer's work need."""
-        found: dict[str, None] = {}
-        for node in nodes:
-            if writer in of.get(node.id, ()):
-                found.update(dict.fromkeys(node.capabilities))
-        return tuple(found)
+    def wanted(writer: str) -> tuple[tuple[str, ...], ...]:
+        """What each review of a writer's work needs: each may be another manufacturer's."""
+        return tuple(
+            dict.fromkeys(node.capabilities for node in nodes if writer in of.get(node.id, ()))
+        )
 
     reviews = [node for node in nodes if of.get(node.id)]
     writers = [
@@ -487,6 +641,7 @@ def _routes(
         and any(node.id not in later[review.id] for review in reviews)
     ]
     kept = None
+    bounded: list[bool] = []
     if writers and reviews:
         kept = side(
             terms,
@@ -502,19 +657,22 @@ def _routes(
                 )
                 for writer in writers
             ],
+            bounded=bounded,
         )
     routes: dict[str, Routed] = {}
     if demanded and writers and reviews and kept is None:
         # The schedule keeps a manufacturer free for each review of the writers' work.
+        note = (
+            f"no way of keeping a manufacturer for every review of the writers' work was found "
+            f"within the {SIDES} the search tries; one may exist"
+            if bounded
+            else "no one manufacturer is left to do every review of the writers' work "
+            "with what each review needs, and of none of the writers it may read"
+        )
         for node in reviews:
-            routes[node.id] = Routed(
-                None,
-                (),
-                (),
-                note="no one manufacturer is left to do every review of the writers' work "
-                "with what each review needs, and of none of the writers it may read",
-            )
-    for node in nodes:
+            routes[node.id] = Routed(None, (), (), note=note)
+    # Every writer first: a review may read one that is not before it in the plan's order.
+    for node in (*(n for n in nodes if n not in reviews), *reviews):
         if node.id in routes:
             continue
         if Role(node.role) in WRITING_ROLES:
@@ -531,8 +689,10 @@ def _routes(
             )
             continue
         independent: set[str] = set()
-        for writer in of.get(node.id, ()):
-            chosen = routes[writer].model
+        for writer in nodes if of.get(node.id) else ():
+            if Role(writer.role) not in WRITING_ROLES or writer.id in later[node.id]:
+                continue
+            chosen = routes[writer.id].model
             entry = terms.registry.get(chosen) if chosen is not None else None
             if entry is not None:
                 independent.add(entry.manufacturer)
@@ -587,20 +747,42 @@ def _total(routes: dict[str, Routed]) -> Decimal:
     return sum((routed.attempt_usd or Decimal(0) for routed in routes.values()), Decimal(0))
 
 
-def _routing(routed: Routed, terms: DispatchTerms, added: bool) -> NodeRouting:
+#: Why the router added a review to a plan, by whether the plan is split.
+ADDED = {
+    True: "the plan is split: each part's work and all of it are reviewed",
+    False: "the policy demands an independent review",
+}
+
+
+def _routing(routed: Routed, terms: DispatchTerms, added: str | None) -> NodeRouting:
     if routed.model is None:
         return NodeRouting(proposed_by="router", reason=routed.why_not[:500])
     entry = terms.registry.get(routed.model)
     assert entry is not None
     reason = ", ".join(routed.reasons)
-    if added:
-        reason = f"added by the router: the policy demands an independent review; {reason}"
+    if added is not None:
+        reason = f"added by the router: {added}; {reason}"
     return NodeRouting(
         proposed_by="router",
         model=entry.id,
         manufacturer=entry.manufacturer,
         reason=reason[:500],
     )
+
+
+#: The dispatches an executed plan's run makes after its nodes when it has a writer: its final
+#: diff is assessed by a classifier (``reassess``), and the gate decides at that risk (ADR
+#: 0022). A plan of readers alone makes no diff, and returns its answer without one.
+CLOSING = 1
+
+
+def closing(nodes: Sequence[PlanNode] | Sequence[ProposedNode]) -> int:
+    """The dispatches a run of these nodes makes after them (``CLOSING``)."""
+    return CLOSING if any(Role(node.role) in WRITING_ROLES for node in nodes) else 0
+
+
+class _Short(str):
+    """Why a plan is turned down: the run has not the dispatches it takes (``budget_exhausted``)."""
 
 
 def _split_edits(proposal: PlanProposal) -> str | None:
@@ -656,11 +838,16 @@ def _validated(
     origin: tuple[Literal["direct"], None] | tuple[Literal["model"], str],
     signals: Signals | None = None,
     left: Decimal | None = None,
+    places: int | None = None,
 ) -> tuple[ExecutionPlan | None, dict[str, Routed], str | None]:
     """The plan a proposal becomes, its routes, or why it is turned down.
 
     ``left`` is what the run may still spend, when the router's own questions
-    already spent some of the ceiling."""
+    already spent some of the ceiling; ``places`` the dispatches it may still
+    make, when they already took some: an executed plan needs one for each node,
+    and one for the assessment of its final diff when it has a writer
+    (``closing``). A plan that is only returned is not held to them: a run that
+    executes it has its own."""
     terms = run.terms
     for node in proposal.nodes:
         beyond = sorted(set(node.capabilities) - allowed(run.policy, Role(node.role)))
@@ -676,12 +863,24 @@ def _validated(
             return None, {}, why
     demanded = run.policy.controls(risk)[0]
     full = _with_review(proposal, demanded)
-    places = run.policy.budget.max_agent_runs
-    if len(full.nodes) > places:
+    allows = run.policy.budget.max_agent_runs
+    if len(full.nodes) > allows:
+        # More than the whole budget, as much as more than what is left, is the budget's.
         return (
             None,
             {},
-            f"the plan has {len(full.nodes)} nodes; the budget allows {places} dispatches",
+            _Short(f"the plan has {len(full.nodes)} nodes; the budget allows {allows} dispatches"),
+        )
+    after = closing(full.nodes)
+    if places is not None and identity.mode == "execute" and len(full.nodes) + after > places:
+        diff = ", and its final diff one assessment" if after else ""
+        return (
+            None,
+            {},
+            _Short(
+                f"the plan has {len(full.nodes)} nodes{diff}; the run has {max(places, 0)} of "
+                f"the {allows} dispatches the budget allows left"
+            ),
         )
     consent = request.budget is not None and request.budget.max_cost_usd > 0
     prefer = caller(request)
@@ -706,8 +905,10 @@ def _validated(
             f"one attempt of every node is estimated at {total} USD, over {ceiling}",
         )
     limits = PlanLimits.from_policy(run.policy)
+    why = ADDED[split(full.nodes)]
     routing = {
-        node_id: _routing(routed, terms, node_id in added) for node_id, routed in routes.items()
+        node_id: _routing(routed, terms, why if node_id in added else None)
+        for node_id, routed in routes.items()
     }
     # A node no model can take has no price: its cost, and the plan's, is not known.
     estimates = {
@@ -785,6 +986,7 @@ def _settled(
     clock: Callable[[], datetime],
     signals: Signals | None = None,
     left: Decimal | None = None,
+    places: int | None = None,
 ) -> _Settled:
     """The plan a proposal becomes at the risk it has as a plan, with that assessment.
 
@@ -808,6 +1010,7 @@ def _settled(
             origin=origin,
             signals=signals,
             left=left,
+            places=places,
         )
         if plan is None:
             return _Settled(None, routes, why)
@@ -850,6 +1053,7 @@ def make_plan(
     tries: int = TRIES,
     seen: Seen | None = None,
     purse: Purse | None = None,
+    places: Callable[[RunConfiguration], int | None] | None = None,
 ) -> Planned:
     """The plan of a run. ``run`` is refreshed for it; ``ask`` asks a planner (never in direct).
 
@@ -872,7 +1076,10 @@ def make_plan(
     ``purse`` is what the run may still spend and what its mandatory work needs
     at least: the plan's routes fit in the first, and a planner of the caller's
     manufacturer whose question would take what the work needs is not
-    preferred.
+    preferred. ``places`` is how many dispatches the run may still make: an
+    executed plan of more nodes than that, with the assessment of its final
+    diff, is turned down before any of them starts; when no other plan is
+    left, the blocker is the budget's (``budget_exhausted``).
 
     Raises ``ValueError`` when the pin, identity, request and context are not of
     one run, or the assessment is of another run or subject.
@@ -888,6 +1095,7 @@ def make_plan(
         return Planned(None, {}, (_stale(),))
     risk = RiskLevel(assessment.effective.risk)
     rejected: list[tuple[str, str]] = []
+    short = False
     scope = (
         _grounded(run, context, request)
         if direct_path(assessment, run.policy.controls(risk)[0])
@@ -916,6 +1124,7 @@ def make_plan(
             clock=clock,
             signals=seen(run.terms) if seen is not None else None,
             left=_left(run, purse),
+            places=places(run) if places is not None else None,
         )
         if found.plan is None:
             blocker = Blocker(code="budget_exhausted", message=(found.why or "no plan")[:500])
@@ -1035,6 +1244,7 @@ def make_plan(
             clock=clock,
             signals=seen(run.terms) if seen is not None else None,
             left=_left(run, purse),
+            places=places(run) if places is not None else None,
         )
         if found.plan is not None:
             return Planned(
@@ -1047,8 +1257,9 @@ def make_plan(
                 run.terms,
             )
         rejected.append((model, found.why or "not a plan"))
+        short = short or isinstance(found.why, _Short)
         failed = model
     message = "; ".join(f"{model}: {why}" for model, why in rejected) or "no planner gave a plan"
-    return Planned(
-        None, {}, (Blocker(code="no_eligible_model", message=message[:500]),), tuple(rejected)
-    )
+    # A plan the run had no dispatches for: the budget is why there is none.
+    code: BlockerCode = "budget_exhausted" if short else "no_eligible_model"
+    return Planned(None, {}, (Blocker(code=code, message=message[:500]),), tuple(rejected))

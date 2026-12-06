@@ -1815,13 +1815,14 @@ def test_versions_are_kept_only_for_a_run_that_is_made(
 
 
 def test_a_plan_that_splits_the_edits_of_a_directory_is_turned_down(tmp_path: Path) -> None:
-    from test_executor import _plan, _writer
+    from test_executor import REVIEWS, _plan, _writer
 
     split = _plan(
         _writer("one", "Fix docs/a.md."),
         {**_writer("two", "Fix docs/a.md again.", after=("one",))},
     )
-    here, notes = _directory_machine(tmp_path, plan=split)
+    # Codex reviews: in a checkout the split owes reviews by another maker (ADR 0022).
+    here, notes = _directory_machine(tmp_path, plan=split, codex=REVIEWS)
     submitted = here.served.submit(_asked(notes, "Tidy the notes."))
     here.run(submitted.run_id)
     result = here.served.result(submitted.run_id)

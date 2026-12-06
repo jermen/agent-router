@@ -1,0 +1,58 @@
+{
+  "why": "Each part's review read the final revision and approved, and the review of all the work abstained. A review of one part judged only that part: the final diff has no approval of all of it.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviews/0/opinion/verdict",
+      "value": "abstain"
+    },
+    {
+      "op": "replace",
+      "path": "/reviews/1/subject",
+      "value": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "2222222222222222222222222222222222222222",
+        "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "/reviews/1/inputs/evidence",
+      "value": [
+        "ev_00000000000000000000000000000001",
+        "ev_00000000000000000000000000000002",
+        "ev_00000000000000000000000000000003"
+      ]
+    },
+    {
+      "op": "replace",
+      "path": "/agent_runs/9/workspace/base_revision",
+      "value": "2222222222222222222222222222222222222222"
+    },
+    {
+      "op": "replace",
+      "path": "/reviews/2/subject",
+      "value": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "2222222222222222222222222222222222222222",
+        "diff_digest": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "/reviews/2/inputs/evidence",
+      "value": [
+        "ev_00000000000000000000000000000001",
+        "ev_00000000000000000000000000000002",
+        "ev_00000000000000000000000000000003"
+      ]
+    },
+    {
+      "op": "replace",
+      "path": "/agent_runs/10/workspace/base_revision",
+      "value": "2222222222222222222222222222222222222222"
+    }
+  ],
+  "error": "no approving review of this diff by a recorded reviewer independent of all contributors"
+}

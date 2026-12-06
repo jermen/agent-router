@@ -13,12 +13,13 @@ Three documents share the same records:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Iterator, Mapping
 from decimal import Decimal
 from types import MappingProxyType
-from typing import Annotated, ClassVar, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, ValidationInfo, model_validator
 
 from .base import (
     WRITING_ROLES,
@@ -44,7 +45,7 @@ from .base import (
     unique,
 )
 from .evidence import ArtifactRef, GateEvidence, RevisionSubject
-from .plan import ExecutionPlan
+from .plan import ExecutionPlan, covered, owed, part_reviews, parts, split, unowed
 from .review import ReviewResult, left_open
 from .risk import RiskAssessment
 from .run import AgentRun, NormalizedError
@@ -68,6 +69,9 @@ BlockerCode = Literal[
     "delivery_conflict",
     "delivery_failed",
 ]
+
+#: The validation context of a result the ledger kept (``TaskResult.recorded``).
+RECORDED = "recorded"
 
 #: The only effects a run has outside the router. ``write-working-tree`` is the delivery of an
 #: accepted patch into the caller's working tree (ADR 0023): once begun, a cancellation no
@@ -479,7 +483,9 @@ class _RunRecords(VersionedContract):
             return run if genuine else None
         return None
 
-    def approvals(self, subject: RevisionSubject, cited: Iterable[str]) -> Iterator[ReviewResult]:
+    def approvals(
+        self, subject: RevisionSubject, cited: Iterable[str], *, of_all: bool = True
+    ) -> Iterator[ReviewResult]:
         """Every approving review that counts for this revision.
 
         It must come from a recorded read-only reviewer dispatch on that revision,
@@ -488,7 +494,18 @@ class _RunRecords(VersionedContract):
         given the infrastructure plan the decision rests on, when there is one.
         ``cited`` is the evidence the gate selected: a plan job of the same name
         from a runner the project did not choose is not a plan the reviewer owes.
+        Of a split plan (``of_all``), it must be of a node after every writer: a
+        review of one part that read the same revision judged only that part;
+        and of that node's last dispatch, in the order of its attempts: an
+        approval its next reading did not give again does not stand (ADR 0022).
         """
+        whole = (
+            frozenset(parts(self.plan.nodes))
+            if of_all and self.plan is not None and self.is_split()
+            else None
+        )
+        nodes = {} if self.plan is None else covered(self.plan.nodes)
+        latest = self._latest()
         manufacturers = set(self.writers().values())
         selected = set(cited)
         current = {e.evidence_id for e in self.evidence if e.subject == subject}
@@ -508,9 +525,94 @@ class _RunRecords(VersionedContract):
                 and review.independent
                 and given <= current
                 and plans <= given
-                and self.reviewer_run(review) is not None
+                and (run := self.reviewer_run(review)) is not None
+                and (
+                    whole is None or (nodes.get(run.node) == whole and run == latest.get(run.node))
+                )
             ):
                 yield review
+
+    def _latest(self) -> dict[str, AgentRun]:
+        """Each node's last dispatch, in the order of its attempts."""
+        latest: dict[str, AgentRun] = {}
+        for run in self.agent_runs:
+            if run.node not in latest or run.attempt > latest[run.node].attempt:
+                latest[run.node] = run
+        return latest
+
+    def is_split(self) -> bool:
+        """Whether the run's plan split its task among several writers (ADR 0022)."""
+        return self.plan is not None and split(self.plan.nodes)
+
+    def unreviewed_work(self) -> tuple[frozenset[str], ...]:
+        """The work a split plan owes a review of and has no review node for (ADR 0022).
+
+        Each as the set of writers a review of it would read
+        (``contracts.plan.unowed``); empty for a plan that is not split.
+        """
+        if self.plan is None or not split(self.plan.nodes):
+            return ()
+        return unowed(self.plan.nodes, False, covered(self.plan.nodes))
+
+    def part_approvals(self) -> dict[str, ReviewResult | None]:
+        """For each review of one part's work a split plan owes, the approval that counts.
+
+        By node (``contracts.plan.part_reviews``): the opinion of the node's last
+        recorded review, in the order of its attempts, when it approves, from a
+        recorded read-only reviewer dispatch of that node, names among its
+        contributors every manufacturer whose dispatches wrote that part's work
+        and is independent of all it names, refers only to evidence of the
+        revision it read, and settles every blocker the node asked to change
+        before (``left_open``). ``None``: none counts. The last recorded review
+        is the one of the node's last dispatch: when that dispatch gave none, an
+        earlier approval does not stand for it. A review of a part reads the
+        revision its part left on the run branch, which may hold the work of
+        another writer that ended before: it may name more. A review of an
+        earlier revision than its part's last work is read again by the schedule
+        (ADR 0018); its last opinion is what is asked.
+        """
+        if self.plan is None:
+            return {}
+        at = {run.agent_run_id: (run.node, run.attempt) for run in self.agent_runs}
+        latest = self._latest()
+        found: dict[str, ReviewResult | None] = {}
+        for node, work in part_reviews(self.plan.nodes).items():
+            wrote = {
+                run.model.manufacturer
+                for run in self.agent_runs
+                if run.node in work and run.workspace.writable and run.state == "succeeded"
+            }
+            mine = sorted(
+                (
+                    review
+                    for review in self.reviews
+                    if at.get(review.reviewer.agent_run_id, ("", 0))[0] == node
+                ),
+                key=lambda review: at[review.reviewer.agent_run_id][1],
+            )
+            dispatch = latest.get(node)
+            last = next(
+                (
+                    review
+                    for review in reversed(mine)
+                    if dispatch is not None
+                    and review.reviewer.agent_run_id == dispatch.agent_run_id
+                ),
+                None,
+            )
+            found[node] = (
+                last
+                if last is not None
+                and last.opinion.verdict == "approve"
+                and wrote <= set(last.contributors)
+                and last.independent
+                and self.reviewer_run(last) is not None
+                and set(last.inputs.evidence)
+                <= {e.evidence_id for e in self.evidence if e.subject == last.subject}
+                and not left_open(mine, at, last.subject)
+                else None
+            )
+        return found
 
     # --- validation -----------------------------------------------------------------------------
 
@@ -604,8 +706,20 @@ class TaskResult(_RunRecords):
         del records["patch"]["file"]
         return Candidate.parse(records)
 
+    @classmethod
+    def recorded(cls, document: Any) -> Self:
+        """A result the ledger kept, read by the rules it was decided under.
+
+        It was checked whole when it was kept. A split plan's reviews of its
+        parts (ADR 0022) are asked of a decision when it is made: a result an
+        earlier version kept without them is read as it was decided, not
+        refused. Everything else is checked as ``parse`` checks it.
+        """
+        text = document if isinstance(document, str | bytes) else json.dumps(document, default=str)
+        return cls.model_validate_json(text, context={RECORDED: True})
+
     @model_validator(mode="after")
-    def _coherent(self) -> Self:
+    def _coherent(self, info: ValidationInfo) -> Self:
         if (self.status == "failed") != (self.error is not None):
             raise ValueError("a failed result carries its error, and only a failed result does")
         if self.status == "completed" and self.blockers:
@@ -617,10 +731,11 @@ class TaskResult(_RunRecords):
             raise ValueError("a cancelled run offers no plan, patch or gate decision")
         if self.answer is not None and self.status not in ("completed", "blocked"):
             raise ValueError("only a run that completed or is blocked answers")
+        recorded = isinstance(info.context, dict) and bool(info.context.get(RECORDED))
         self._decision()
         self._actions()
         self._delivered()
-        self._answered()
+        self._answered(recorded=recorded)
         if self.mode is Mode.PLAN:
             self._plan_mode()
         elif self.status == "completed" and self.patch is None:
@@ -628,11 +743,37 @@ class TaskResult(_RunRecords):
                 raise ValueError(
                     "a completed execute run returns a patch accepted by the gate, or an answer"
                 )
+            if self.is_split() and not recorded:
+                self._reviewed_without_patch()
         elif self.status == "completed" and (self.gate is None or self.gate.decision != "accepted"):
             raise ValueError("a completed execute run returns a patch accepted by the gate")
         if self.gate is not None and self.gate.decision == "accepted":
-            self._accepted(self.gate)
+            self._accepted(self.gate, recorded=recorded)
         return self
+
+    def _reviewed_without_patch(self) -> None:
+        """A split run that completed with an answer and no patch had each piece of work its
+        plan owes a review of approved, by the last dispatch of a review of exactly that work,
+        as the schedule asked before it ended (ADR 0022). No gate decided, so the result says
+        it: the reviews are on record whether the writers changed anything or not."""
+        assert self.plan is not None
+        latest = self._latest()
+        approving = {
+            review.reviewer.agent_run_id
+            for review in self.reviews
+            if review.opinion.verdict == "approve"
+        }
+        scope = covered(self.plan.nodes)
+        for work in owed(self.plan.nodes, False):
+            if not any(
+                (run := latest.get(node)) is not None and run.agent_run_id in approving
+                for node, of in scope.items()
+                if of == work
+            ):
+                raise ValueError(
+                    "a split run completed without the approval, by its last dispatch, of a "
+                    "review of work its plan owes one of"
+                )
 
     def _delivered(self) -> None:
         """A delivery is of the accepted patch, and one that did not apply blocks the run."""
@@ -673,8 +814,11 @@ class TaskResult(_RunRecords):
         if self.status != "blocked" or said != {DELIVERY_BLOCKERS[delivery.state]}:
             raise ValueError("a patch that was not applied blocks the run, as its delivery says")
 
-    def _answered(self) -> None:
-        """An answer comes from read-only steps of the plan, each of which succeeded."""
+    def _answered(self, *, recorded: bool = False) -> None:
+        """An answer comes from read-only steps of the plan, each of which succeeded. A review
+        of a writer's work is a record of a review, never the answer, whether its opinion is
+        on record or not: the plan says which it is (ADR 0022). ``recorded``: a result the
+        ledger kept, read by the rules it was decided under."""
         answer = self.answer
         if answer is None:
             return
@@ -685,12 +829,14 @@ class TaskResult(_RunRecords):
         reviewed = {run.node for run in self.agent_runs if run.agent_run_id in reviewers}
         # The last read-only steps: no step depends on them, and none is a review the gate
         # counted, whose record is the review and not text.
+        scope = {} if recorded else covered(self.plan.nodes)
         sources = [
             node.id
             for node in self.plan.nodes
             if Role(node.role) not in WRITING_ROLES
             and node.id not in needed
             and node.id not in reviewed
+            and not scope.get(node.id)
         ]
         reported = {
             run.node
@@ -762,7 +908,8 @@ class TaskResult(_RunRecords):
                 "a completed plan says for every node which model would run it, or why none can"
             )
 
-    def _accepted(self, gate: GateDecision) -> None:
+    def _accepted(self, gate: GateDecision, *, recorded: bool = False) -> None:
+        """What an accepted patch is. ``recorded``: one the ledger kept (``recorded``)."""
         patch, risk = self.patch, self.risk
         if patch is None or risk is None:
             raise ValueError("an accepted gate needs the patch and its risk assessment")
@@ -786,12 +933,43 @@ class TaskResult(_RunRecords):
             raise ValueError(f"required check '{check}' has no passing evidence for this diff")
         if any(e.kind is CheckKind.TERRAFORM_PLAN and e.destructive_changes for e in current):
             raise ValueError("a destructive infrastructure plan is not accepted automatically")
-        if risk.effective.requires_independent_review and not any(
-            self.approvals(subject, gate.evidence)
-        ):
+        # A split plan owes its reviews whatever the risk (ADR 0022): of a decision made, not of
+        # one an earlier version kept.
+        owes = self.is_split() and not recorded
+        approved = list(self.approvals(subject, gate.evidence, of_all=owes))
+        if (risk.effective.requires_independent_review or owes) and not approved:
             raise ValueError(
                 "no approving review of this diff by a recorded reviewer independent of all "
                 "contributors"
+            )
+        if owes and self.unreviewed_work():
+            raise ValueError("a split plan lacks a review of work it owes one of")
+        counted = self.part_approvals() if owes else {}
+        if any(review is None for review in counted.values()):
+            raise ValueError("a split plan's review of one part's work has no approval that counts")
+        for review in counted.values():
+            # The checks a reviewer starts with are named by the decision: each part's review
+            # was shown a result of every one of them, of the revision it read.
+            shown = {
+                e.check
+                for e in self.evidence
+                if review is not None
+                and e.evidence_id in review.inputs.evidence
+                and e.subject == review.subject
+            }
+            if set(gate.required_checks) - shown:
+                raise ValueError(
+                    "a split plan's review of one part's work was not given evidence of every "
+                    "required check of the revision it read"
+                )
+        given = {frozenset(review.inputs.requirements) for review in counted.values() if review}
+        if given and (
+            len(given) > 1
+            or not any(frozenset(review.inputs.requirements) in given for review in approved)
+        ):
+            raise ValueError(
+                "the reviews of a split plan's parts and of all of its work were not given the "
+                "same requirements"
             )
         if any(r.subject == subject and r.opinion.unresolved_blockers for r in self.reviews):
             raise ValueError("an unresolved blocker finding for this diff blocks acceptance")

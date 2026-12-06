@@ -1,0 +1,27 @@
+{
+  "why": "A split plan that has no review of one part's work is not accepted, though all of it was approved.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/plan/nodes/7/depends_on",
+      "value": [
+        "review-update-docs",
+        "integrate"
+      ]
+    },
+    {
+      "op": "remove",
+      "path": "/plan/nodes/5"
+    },
+    {
+      "op": "remove",
+      "path": "/reviews/1"
+    },
+    {
+      "op": "remove",
+      "path": "/agent_runs/9"
+    }
+  ],
+  "error": "a split plan lacks a review of work it owes one of"
+}

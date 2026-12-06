@@ -6,6 +6,7 @@ including the ones that close the store and open it again.
 
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -170,6 +171,63 @@ def _work(ledger: Any, run_id: str, documents: list[dict[str, Any]]) -> None:
 def _failed(run_id: str, attempts: list[dict[str, Any]], **fields: Any) -> TaskResult:
     failed = harness.rebind(WORLD["results"]["execute-failed"], run_id)
     return TaskResult.parse({**failed, "agent_runs": attempts, **fields})
+
+
+def _before_parts(result: dict[str, Any]) -> dict[str, Any]:
+    """A split result as kept before its parts were owed reviews: without the part reviews,
+    their dispatches, the evidence they were given and the diffs of the parts (ADR 0022)."""
+    out: dict[str, Any] = json.loads(json.dumps(result))
+    parts = {node["id"] for node in out["plan"]["nodes"] if node["id"].startswith("review-")}
+    runs = {run["agent_run_id"] for run in out["agent_runs"] if run["node"] in parts}
+    dropped = [review for review in out["reviews"] if review["reviewer"]["agent_run_id"] in runs]
+    given = {evidence_id for review in dropped for evidence_id in review["inputs"]["evidence"]}
+    heads = {review["subject"]["head_revision"] for review in dropped}
+    nodes = [node for node in out["plan"]["nodes"] if node["id"] not in parts]
+    for node in nodes:
+        if "depends_on" in node:
+            node["depends_on"] = [one for one in node["depends_on"] if one not in parts]
+    out["plan"]["nodes"] = nodes
+    out["agent_runs"] = [run for run in out["agent_runs"] if run["agent_run_id"] not in runs]
+    out["reviews"] = [
+        review for review in out["reviews"] if review["reviewer"]["agent_run_id"] not in runs
+    ]
+    out["evidence"] = [item for item in out["evidence"] if item["evidence_id"] not in given]
+    for run in out["agent_runs"]:
+        kept = [one for one in run.get("artifacts", ()) if one.get("head_revision") not in heads]
+        if kept:
+            run["artifacts"] = kept
+        else:
+            run.pop("artifacts", None)
+    return out
+
+
+def test_a_split_result_kept_before_its_parts_were_owed_reviews_is_still_read() -> None:
+    """The ledger reads a result by the rules it was accepted under, not today's (ADR 0022)."""
+    store, ledger, run_id = _running("sqlite")
+    accepted = harness.rebind(WORLD["results"]["execute-accepted"], run_id)
+    _work(ledger, run_id, accepted["agent_runs"])
+    ledger.record_gate(run_id, GateDecision.parse(accepted["gate"]))
+    for action in accepted["external_actions"]:
+        ledger.begin_action(run_id, action["key"], action.get("revision"))
+        ledger.resolve_action(run_id, action["key"], "present", action.get("revision"))
+    ledger.finish(run_id, TaskResult.parse(accepted), NOW)
+    kept = _before_parts(accepted)
+    with pytest.raises(ValidationError, match="split plan"):
+        TaskResult.parse(kept)
+    # The row as the version before kept it.
+    with store.file.transaction() as db:
+        (body,) = db.execute("SELECT body FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        row = json.loads(body)
+        row["result"] = TaskResult.recorded(kept).model_dump(mode="json")
+        body = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        db.execute("UPDATE runs SET body = ? WHERE run_id = ?", (body, run_id))
+    assert ledger.status(ALICE, run_id, NOW).state.value == "completed"
+    read = ledger.result(ALICE, run_id, NOW)
+    assert [node.id for node in read.plan.nodes if node.role == "reviewer"] == ["review"]
+    assert len(read.reviews) == 1 and read.is_split()
+    assert read.model_dump(mode="json") == row["result"]
+    with store.file.transaction() as db:
+        assert db.execute("SELECT body FROM runs WHERE run_id = ?", (run_id,)).fetchone() == (body,)
 
 
 @pytest.mark.parametrize("kind", STORES)

@@ -4,7 +4,7 @@
   "patch": [
     {
       "op": "replace",
-      "path": "/external_actions/1/state",
+      "path": "/external_actions/3/state",
       "value": "uncertain"
     }
   ],

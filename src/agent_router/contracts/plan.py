@@ -11,7 +11,7 @@ Two documents, two authors:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
@@ -119,6 +119,104 @@ def _shape(nodes: Sequence[ProposedNode]) -> tuple[int, int]:
 
     roots = sum(1 for node in nodes if not node.depends_on)
     return max(visit(node_id) for node_id in by_id), max(roots, *dependents.values())
+
+
+#: The roles whose nodes are the parts of a plan: what they leave is the run's change.
+PART_ROLES = frozenset({"implementer", "integrator"})
+
+
+def covered(nodes: Sequence[ProposedNode]) -> dict[str, frozenset[str]]:
+    """For each review, the writers it depends on, transitively: the work it reviews."""
+    by_id = {node.id: node for node in nodes}
+    found: dict[str, frozenset[str]] = {}
+    for node in nodes:
+        if node.role != "reviewer":
+            continue
+        seen: set[str] = set()
+        stack = list(node.depends_on)
+        while stack:
+            current = stack.pop()
+            if current not in seen and current in by_id:
+                seen.add(current)
+                stack.extend(by_id[current].depends_on)
+        found[node.id] = frozenset(node_id for node_id in seen if by_id[node_id].role in PART_ROLES)
+    return found
+
+
+def parts(nodes: Sequence[ProposedNode]) -> dict[str, frozenset[str]]:
+    """For each part (a writer), its work as a review reads it: it and the writers it builds on.
+
+    A writer that depends on another, directly or through any step, starts
+    from the revision that holds the other's work.
+    """
+    by_id = {node.id: node for node in nodes}
+    found: dict[str, frozenset[str]] = {}
+    for node in nodes:
+        if node.role not in PART_ROLES:
+            continue
+        seen: set[str] = set()
+        stack = list(node.depends_on)
+        while stack:
+            current = stack.pop()
+            if current not in seen and current in by_id:
+                seen.add(current)
+                stack.extend(by_id[current].depends_on)
+        found[node.id] = frozenset(
+            {node.id, *(node_id for node_id in seen if by_id[node_id].role in PART_ROLES)}
+        )
+    return found
+
+
+def split(nodes: Sequence[ProposedNode]) -> bool:
+    """Whether a plan splits its task: more than one part does the work (ADR 0022)."""
+    return sum(node.role in PART_ROLES for node in nodes) > 1
+
+
+def owed(nodes: Sequence[ProposedNode], demanded: bool) -> tuple[frozenset[str], ...]:
+    """The work the plan's reviews must cover, each as the set of writers a review reads.
+
+    A split plan owes a review of each part's work (the part and the writers it
+    builds on) and one of all the work; a part whose work is all of it is
+    reviewed by that one. A plan of one part owes one review of it when the
+    policy demands one at the risk (``demanded``), and none otherwise. A plan
+    with no part owes none. In the order of the plan, the whole last.
+    """
+    found = parts(nodes)
+    if not found:
+        return ()
+    whole = frozenset(found)
+    if not split(nodes):
+        return (whole,) if demanded else ()
+    each = [work for work in found.values() if work != whole]
+    return (*dict.fromkeys(each), whole)
+
+
+def unowed(
+    nodes: Sequence[ProposedNode], demanded: bool, reviews: Mapping[str, frozenset[str]]
+) -> tuple[frozenset[str], ...]:
+    """The work a plan owes a review of (``owed``) that none of ``reviews`` covers exactly."""
+    have = set(reviews.values())
+    return tuple(work for work in owed(nodes, demanded) if work not in have)
+
+
+def listed(ids: Iterable[str], most: int = 4) -> str:
+    """Node IDs for a message, in order: the first ``most``, and how many more there are."""
+    ordered = list(ids)
+    shown = ", ".join(ordered[:most])
+    return shown if len(ordered) <= most else f"{shown} and {len(ordered) - most} more"
+
+
+def part_reviews(nodes: Sequence[ProposedNode]) -> dict[str, frozenset[str]]:
+    """The reviews of a split plan that review one part's work, not all of it: by node.
+
+    The review of all the work is the gate's review of the final diff; these
+    are reviews of earlier revisions, each of the work it covers.
+    """
+    if not split(nodes):
+        return {}
+    whole = frozenset(parts(nodes))
+    wanted = set(owed(nodes, demanded=True)) - {whole}
+    return {node_id: work for node_id, work in covered(nodes).items() if work in wanted}
 
 
 class PlanProposal(VersionedContract):

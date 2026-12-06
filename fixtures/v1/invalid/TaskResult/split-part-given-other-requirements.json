@@ -1,0 +1,11 @@
+{
+  "why": "A part's review was given one requirement of the two the review of all the work was given: they did not judge against the same task.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/reviews/1/inputs/requirements/1"
+    }
+  ],
+  "error": "the reviews of a split plan's parts and of all of its work were not given the same requirements"
+}

@@ -40,6 +40,7 @@ from agent_router.budget import (
     priced,
 )
 from agent_router.budget.account import attempts
+from agent_router.budget.account import finished as finished_record
 from agent_router.budget.sqlite_file import State, states
 from agent_router.budget.store import APPLICATION, FORMAT, USAGE_FILE
 from agent_router.contracts import (
@@ -458,6 +459,15 @@ def test_a_run_is_reconciled_across_workers_retries_and_review(
     assert subscriptions == sum(
         hold.terms.dispatch.pricing == "subscription" for hold in account.holds
     )
+    # A split run's review is required whatever the policy asks at its risk (ADR 0022).
+    assert result.risk is not None
+    split = result.is_split()
+    assert finished.review_required is (result.risk.effective.requires_independent_review or split)
+    effective = result.risk.effective.model_copy(update={"requires_independent_review": False})
+    unasked = result.model_copy(
+        update={"risk": result.risk.model_copy(update={"effective": effective})}
+    )
+    assert finished_record(identity, unasked, account, None).review_required is split
 
 
 def test_a_step_that_is_repeated_changes_nothing(store: UsageStore) -> None:
@@ -868,7 +878,8 @@ def test_a_required_step_that_cannot_be_paid_does_not_run_and_is_not_waived(
         }
     )
     decision = decide(unreviewed, ACCEPTED.gate_inputs())
-    assert [blocker.code for blocker in decision.blockers] == ["missing_independent_review"]
+    # Each review of the split plan is missing: of all the work, and of each part (ADR 0022).
+    assert [blocker.code for blocker in decision.blockers] == ["missing_independent_review"] * 3
 
 
 def test_the_number_of_dispatches_and_of_those_at_once_is_bounded(store: UsageStore) -> None:

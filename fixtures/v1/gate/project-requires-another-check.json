@@ -1,5 +1,5 @@
 {
-  "why": "The result lists the checks it passed. The gate takes the required checks from the project configuration, which asks for one more.",
+  "why": "The result lists the checks it passed. The gate takes the required checks from the project configuration, which asks for one more. No reviewer of a part was given evidence of it either: their reviews do not count.",
   "journey": "execute-accepted",
   "patch": {
     "project": [
@@ -27,6 +27,7 @@
     ]
   },
   "blockers": [
-    "missing_evidence"
+    "missing_evidence",
+    "missing_independent_review"
   ]
 }

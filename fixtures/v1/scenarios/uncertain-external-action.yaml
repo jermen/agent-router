@@ -20,7 +20,7 @@ steps:
   - op: work
     run: clean
     result: execute-accepted
-    expect: {worked: 9}
+    expect: {worked: 11}
 
   - op: begin_action
     run: clean

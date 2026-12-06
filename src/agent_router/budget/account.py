@@ -1076,7 +1076,10 @@ def finished(
         risk=None if risk is None else risk.effective.risk,
         complexity=None if risk is None else risk.effective.complexity,
         task_class=kind_of_work,
-        review_required=None if risk is None else risk.effective.requires_independent_review,
+        # Owed by the policy at the risk, or by a split plan whatever the risk (ADR 0022).
+        review_required=None
+        if risk is None
+        else risk.effective.requires_independent_review or result.is_split(),
         human_approval_required=None if risk is None else risk.effective.requires_human_approval,
         dispatches=len(result.agent_runs),
         retries=retries,

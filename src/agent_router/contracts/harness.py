@@ -59,6 +59,7 @@ from .gate import (
     produced_as_defined,
     push_blockers,
     recorded_dispatch_blockers,
+    unshown_checks,
 )
 from .identity import ConfigVersions, Principal, RunIdentity
 from .lifecycle import (
@@ -676,7 +677,9 @@ def schedule_problems(
     after a review that asked for changes to the revision that had gone through
     every required check, a check after the diff it checks, a
     reviewer after the evidence it was given, never more dispatches at once than
-    policy allows, and nothing after the result.
+    policy allows, and nothing after the result. A review given the result of a
+    required CI job had it of a head the run pushed: a pipeline tests what it was
+    sent, a part's revision as much as the final one (ADR 0022).
     """
     problems: list[str] = []
     timed = [run for run in result.agent_runs if run.started_at and run.finished_at]
@@ -815,6 +818,16 @@ def schedule_problems(
         if made is None or item.started_at < made:
             problems.append(f"schedule: check '{item.check}' starts before its diff exists")
     for review in result.reviews:
+        unpushed = {
+            evidence[i].subject.head_revision
+            for i in review.inputs.evidence
+            if i in evidence
+            and any(check.ci_job and produced_as_defined(evidence[i], check) for check in required)
+        } - pushed
+        if unpushed:
+            problems.append(
+                "schedule: a review is given a CI job's result of a head the run had not pushed"
+            )
         reviewer = by_id.get(review.reviewer.agent_run_id)
         given = [evidence[i].finished_at for i in review.inputs.evidence if i in evidence]
         if reviewer is None or reviewer.started_at is None or reviewer.finished_at is None:
@@ -830,6 +843,27 @@ def schedule_problems(
     ]
     if any(at > result.finished_at for at in ends):
         problems.append("schedule: the result is finished before its work")
+    return problems
+
+
+def unshown_evidence(result: TaskResult, required: Sequence[CheckDef]) -> list[str]:
+    """The reviews given no evidence of a required check of the revision they read.
+
+    A reviewer is given evidence of every required check of the revision it
+    reads, from the runner the project defines for it (``required``): without
+    it, none is started (``review_evidence``). A review of one part's work of a
+    split plan as much as one of all of it (ADR 0022).
+    """
+    nodes = {run.agent_run_id: run.node for run in result.agent_runs}
+    problems: list[str] = []
+    for review in result.reviews:
+        unproven = unshown_checks(review, result.evidence, required)
+        if unproven:
+            node = nodes.get(review.reviewer.agent_run_id, review.reviewer.agent_run_id)
+            problems.append(
+                f"schedule: '{node}' starts without evidence of {', '.join(unproven)} of the "
+                "revision it reads"
+            )
     return problems
 
 
@@ -1081,6 +1115,7 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
     if plan is not None and result.status == "completed" and result.mode is Mode.EXECUTE:
         expect(planned <= done, "result: every plan node succeeded")
     problems += schedule_problems(result, policy.budget.max_parallel, inputs.required_checks)
+    problems += unshown_evidence(result, inputs.required_checks)
     for review in result.reviews:
         expect(
             set(review.inputs.requirements) == inputs.requirements,

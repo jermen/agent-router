@@ -105,7 +105,8 @@ def _decode(body: str) -> _Run:
         state=RunState(data["state"]),
         updated_at=datetime.fromisoformat(data["updated_at"]),
         cancel_requested=data["cancel_requested"],
-        result=None if data["result"] is None else TaskResult.parse(data["result"]),
+        # Checked whole when it was kept: read by the rules it was decided under.
+        result=None if data["result"] is None else TaskResult.recorded(data["result"]),
         result_expires_at=None if expires is None else datetime.fromisoformat(expires),
         progress=[ProgressEvent.parse(event) for event in data["progress"]],
         actions={(key, revision): state for key, revision, state in data["actions"]},
@@ -447,8 +448,12 @@ class SqliteLedger:
     def record_gate(self, run_id: str, decision: GateDecision) -> None:
         self._one(run_id, lambda ledger: ledger.record_gate(run_id, decision))
 
-    def finish(self, run_id: str, result: TaskResult, now: datetime) -> RunState:
-        return self._one(run_id, lambda ledger: ledger.finish(run_id, result, now))
+    def finish(
+        self, run_id: str, result: TaskResult, now: datetime, *, recorded: bool = False
+    ) -> RunState:
+        return self._one(
+            run_id, lambda ledger: ledger.finish(run_id, result, now, recorded=recorded)
+        )
 
     def begin_action(self, run_id: str, key: ActionKey, revision: str | None = None) -> ActionState:
         return self._one(run_id, lambda ledger: ledger.begin_action(run_id, key, revision))

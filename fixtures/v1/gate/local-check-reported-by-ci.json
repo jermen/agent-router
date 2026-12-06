@@ -1,5 +1,5 @@
 {
-  "why": "A check the project runs through the trusted runner is not accepted from a pipeline, whose definition the patch itself may have changed.",
+  "why": "A check the project runs through the trusted runner is not accepted from a pipeline, whose definition the patch itself may have changed. Nor is the same check of each part's revision, which that part's review was given. A part's review given no evidence of the check as the project defines it does not count either.",
   "journey": "execute-accepted",
   "patch": {
     "result": [
@@ -12,10 +12,31 @@
           "job": "lint",
           "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48600"
         }
+      },
+      {
+        "op": "replace",
+        "path": "/evidence/3/producer",
+        "value": {
+          "kind": "external_ci",
+          "id": "gitlab:pipeline/48600",
+          "job": "lint",
+          "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48600"
+        }
+      },
+      {
+        "op": "replace",
+        "path": "/evidence/6/producer",
+        "value": {
+          "kind": "external_ci",
+          "id": "gitlab:pipeline/48600",
+          "job": "lint",
+          "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48600"
+        }
       }
     ]
   },
   "blockers": [
-    "missing_evidence"
+    "missing_evidence",
+    "missing_independent_review"
   ]
 }

@@ -54,7 +54,8 @@ before it runs, and a run without the money for one ends blocked.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Iterable, Mapping, Sequence
+import math
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Literal
@@ -137,8 +138,9 @@ class Need:
     keep_for_review: frozenset[str] = frozenset()
     #: A reviewer: the one manufacturer it must be of (the side kept for it).
     of_manufacturer: str | None = None
-    #: A writer: what the review of its work needs (``ProposedNode.capabilities``).
-    review_capabilities: tuple[str, ...] = ()
+    #: A writer: what each review of its work needs (``ProposedNode.capabilities``), one
+    #: set per review: each is routed on its own. None: one review that needs nothing more.
+    review_capabilities: tuple[tuple[str, ...], ...] = ()
     #: Models the dispatch's own question was larger than they can be held to read.
     unfit: frozenset[str] = frozenset()
     #: The most the dispatch's prompt, when it is known, may take to read (every byte a
@@ -147,6 +149,8 @@ class Need:
     #: The manufacturer of the client the task came from (``caller``): any role but a
     #: reviewer goes to one of its models while one is left to choose.
     prefer: str | None = None
+    #: A writer of a split plan: its work is reviewed whatever the risk (ADR 0022).
+    reviewed: bool = False
 
 
 @dataclass(frozen=True)
@@ -283,9 +287,10 @@ def expected(
 
 
 def review_needed(terms: DispatchTerms, need: Need) -> bool:
-    """Whether the policy demands an independent review of this work at the risk known now."""
-    return (
-        need.role in WRITING_ROLES and need.risk is not None and terms.policy.controls(need.risk)[0]
+    """Whether this work is owed an independent review: always when its plan is split
+    (``Need.reviewed``), otherwise when the policy demands one at the risk known now."""
+    return need.role in WRITING_ROLES and (
+        need.reviewed or (need.risk is not None and terms.policy.controls(need.risk)[0])
     )
 
 
@@ -425,10 +430,11 @@ def _cheapest(
 def route(terms: DispatchTerms, need: Need, signals: Signals | None = None) -> Routed:
     """The model a dispatch goes to, or none, with the reasons and every model considered.
 
-    When the policy demands an independent review of the work at this risk,
-    each candidate is priced with the cheapest reviewer of another
-    manufacturer (of the one kept for the review, when one is) that may have
-    the data, has what the review needs and is qualified at this risk. A
+    When the work is owed an independent review (``review_needed``: its plan
+    is split, or the policy demands one at this risk), each candidate is
+    priced with the cheapest reviewer of another manufacturer (of the one kept
+    for the review, when one is) that may have the data, has what the review
+    needs and is qualified at this risk. A
     candidate without one is excluded: a missing reviewer blocks, it is never
     a reason to go without the review. The caller's manufacturer's models go
     first (``preferred``), each priced with its review alike.
@@ -444,30 +450,43 @@ def route(terms: DispatchTerms, need: Need, signals: Signals | None = None) -> R
                 continue
             entry = terms.registry.get(each.model)
             assert entry is not None
-            reviewer = route(
-                terms,
-                Need(
-                    role=Role.REVIEWER,
-                    risk=need.risk,
-                    sensitivity=need.sensitivity,
-                    use_mode=need.use_mode,
-                    eligible=need.eligible,
-                    input_tokens=need.input_tokens,
-                    output_tokens=need.output_tokens,
-                    capabilities=need.review_capabilities,
-                    consent=need.consent,
-                    # Of a manufacturer kept for its reviews, when there are any.
-                    independent_of=frozenset({entry.manufacturer})
-                    | (
-                        frozenset(manufacturers(terms)) - need.keep_for_review
-                        if need.keep_for_review
-                        else frozenset()
+            # Each review of its work on its own: one with what each needs, of another
+            # manufacturer; priced by the dearest of them.
+            reviewer: Routed | None = None
+            for capabilities in need.review_capabilities or ((),):
+                found = route(
+                    terms,
+                    Need(
+                        role=Role.REVIEWER,
+                        risk=need.risk,
+                        sensitivity=need.sensitivity,
+                        use_mode=need.use_mode,
+                        eligible=need.eligible,
+                        input_tokens=need.input_tokens,
+                        output_tokens=need.output_tokens,
+                        capabilities=capabilities,
+                        consent=need.consent,
+                        # Of a manufacturer kept for its reviews, when there are any.
+                        independent_of=frozenset({entry.manufacturer})
+                        | (
+                            frozenset(manufacturers(terms)) - need.keep_for_review
+                            if need.keep_for_review
+                            else frozenset()
+                        ),
                     ),
-                ),
-                # A review comes after the work: what is in flight now does not bind it.
-                replace(signals, running={}),
-            )
-            if reviewer.model is None or reviewer.expected_usd is None:
+                    # A review comes after the work: what is in flight now does not bind it.
+                    replace(signals, running={}),
+                )
+                if found.model is None or found.expected_usd is None:
+                    reviewer = None
+                    break
+                if (
+                    reviewer is None
+                    or reviewer.expected_usd is None
+                    or found.expected_usd > reviewer.expected_usd
+                ):
+                    reviewer = found
+            if reviewer is None or reviewer.model is None or reviewer.expected_usd is None:
                 priced_with_review.append(
                     Considered(each.model, "no independent reviewer for its work")
                 )
@@ -572,8 +591,9 @@ def manufacturers(terms: DispatchTerms) -> tuple[str, ...]:
     return tuple(dict.fromkeys(entry.manufacturer for entry in terms.registry.models))
 
 
-#: The most ways of keeping manufacturers for a plan's reviews that are tried; past it,
-#: only one manufacturer for every review is.
+#: The most ways of keeping manufacturers for a plan's reviews that are tried, of those
+#: that can do each review; past it, one manufacturer for every review, and the ways a
+#: search finds in as many steps (``side``).
 SIDES = 1024
 
 
@@ -586,8 +606,13 @@ def side(
     signals: Signals | None = None,
     reads: Sequence[frozenset[int]] | None = None,
     fixed_by: Sequence[frozenset[str]] | None = None,
+    bounded: list[bool] | None = None,
 ) -> Side | None:
     """The cheapest manufacturers to keep for the reviews, or ``None`` when none can be.
+
+    ``None`` is also what a search past ``SIDES`` gives when it stopped at its
+    bound with no way found: ``bounded``, when given, is then told so (``True``
+    is put in it), so that a caller does not say none exists.
 
     ``writers`` are the writes still to be routed, ``reviews`` the reviews of
     them still to be done. ``reads`` gives, for each writer, the reviews (by
@@ -608,41 +633,93 @@ def side(
     makers = manufacturers(terms)
     reading = list(reads) if reads is not None else [frozenset(range(len(reviews)))] * len(writers)
     owned = list(fixed_by) if fixed_by is not None else [fixed] * len(reviews)
-    if len(makers) ** len(reviews) <= SIDES:
-        ways: Iterable[tuple[str, ...]] = itertools.product(makers, repeat=len(reviews))
-    else:
-        ways = ((maker,) * len(reviews) for maker in makers)
     # A route depends on one review's manufacturer, or one writer's set: each is asked once.
     checks: dict[tuple[int, str], Routed] = {}
     routes: dict[tuple[int, frozenset[str]], Routed] = {}
+    # Each review is kept only a manufacturer one of whose models can do it: the ways are
+    # counted after that, so a plan of many reviews keeps the mixed ones that can be had.
+    able: list[list[str]] = []
+    for index, need in enumerate(reviews):
+        able.append([])
+        for maker in makers:
+            if maker in owned[index]:
+                continue
+            checks[index, maker] = route(
+                terms,
+                replace(
+                    need,
+                    of_manufacturer=maker,
+                    independent_of=need.independent_of | owned[index],
+                ),
+                signals,
+            )
+            if checks[index, maker].model is not None:
+                able[index].append(maker)
+
+    def writer(at: int, away: frozenset[str]) -> Routed:
+        if (at, away) not in routes:
+            routes[at, away] = route(terms, replace(writers[at], keep_for_review=away), signals)
+        return routes[at, away]
+
+    read_by = [
+        [at for at in range(len(writers)) if index in reading[at]] for index in range(len(reviews))
+    ]
+
+    stopped = [False]
+
+    def searched() -> Iterator[tuple[str, ...]]:
+        """Ways found depth first within ``SIDES`` steps: the review with the fewest makers
+        first, each kept a maker another review is kept first, so the writers have fewer to
+        keep away from. A way is not gone on with once a writer every review of which is
+        kept a maker cannot be routed away from them: what more reviews are kept changes
+        nothing for it. A writer with reviews still to keep is not judged yet: one that
+        keeps a maker it needs for a review is still to come.
+        """
+        sequence = sorted(range(len(reviews)), key=lambda index: len(able[index]))
+        kept: dict[int, str] = {}
+        steps = [0]
+
+        def deeper(depth: int) -> Iterator[tuple[str, ...]]:
+            if depth == len(sequence):
+                yield tuple(kept[index] for index in range(len(reviews)))
+                return
+            index = sequence[depth]
+            used = set(kept.values())
+            for maker in sorted(able[index], key=lambda one: (one not in used, makers.index(one))):
+                steps[0] += 1
+                if steps[0] > SIDES:
+                    stopped[0] = True
+                    return
+                kept[index] = maker
+                if all(
+                    writer(at, frozenset(kept[i] for i in reading[at])).model is not None
+                    for at in read_by[index]
+                    if reading[at] <= kept.keys()
+                ):
+                    yield from deeper(depth + 1)
+                del kept[index]
+
+        yield from deeper(0)
+
+    if math.prod(len(each) for each in able) <= SIDES:
+        ways: Iterable[tuple[str, ...]] = itertools.product(*able)
+    else:
+        # Too many to try each: one manufacturer for every review, and what a bounded search
+        # finds of the mixed ones.
+        ways = itertools.chain(
+            ((maker,) * len(reviews) for maker in makers if all(maker in each for each in able)),
+            searched(),
+        )
     best: Side | None = None
     best_key: tuple[int, Decimal, tuple[int, ...]] | None = None
     for kept in ways:
         if any(maker in owned[index] for index, maker in enumerate(kept)):
             continue
-        checked = []
-        for index, (need, maker) in enumerate(zip(reviews, kept, strict=True)):
-            if (index, maker) not in checks:
-                checks[index, maker] = route(
-                    terms,
-                    replace(
-                        need,
-                        of_manufacturer=maker,
-                        independent_of=need.independent_of | owned[index],
-                    ),
-                    signals,
-                )
-            checked.append(checks[index, maker])
+        checked = [checks[index, maker] for index, maker in enumerate(kept)]
         if any(each.model is None for each in checked):
             continue
         away = tuple(frozenset(kept[index] for index in reading[at]) for at in range(len(writers)))
-        routed = []
-        for at, need in enumerate(writers):
-            if (at, away[at]) not in routes:
-                routes[at, away[at]] = route(
-                    terms, replace(need, keep_for_review=away[at]), signals
-                )
-            routed.append(routes[at, away[at]])
+        routed = [writer(at, away[at]) for at in range(len(writers))]
         if any(each.model is None for each in routed):
             continue
         found = Side(tuple(kept), tuple(routed), tuple(checked), away)
@@ -653,4 +730,6 @@ def side(
         )
         if best_key is None or key < best_key:
             best, best_key = found, key
+    if best is None and stopped[0] and bounded is not None:
+        bounded.append(True)
     return best

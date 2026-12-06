@@ -174,7 +174,8 @@ the request it repeats.
   caller's: when no model of the caller's is left, a run says
   `caller_manufacturer_unavailable`.
 * Reviews are unchanged: when they are demanded, and by whom, stays ADR 0016's
-  and ADR 0018's.
+  and ADR 0018's. Amended by ADR 0022: when a review is owed (a split plan, or
+  the policy's risk) is ADR 0022's; who reviews stays ADR 0018's.
 
 ## Tests
 

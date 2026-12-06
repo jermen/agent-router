@@ -41,6 +41,10 @@ reviewer was decided and puts work of the reviewer's manufacturer on the
 revision keeps the reviewer from starting. The qualification is
 the registry's and the risk from which a review is demanded is the policy's
 (`review_from`): the operator configures both, no model and no request does.
+Amended by ADR 0022: a plan split among several writers is reviewed whatever
+its risk, each part's work and all of it; the review of all of it is the one
+the gate takes for the final diff, and the reviews of each part must approve
+too.
 The registry's `provider` (a gateway, a reseller) never counts as a
 manufacturer.
 

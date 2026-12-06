@@ -191,11 +191,55 @@
         }
       },
       {
+        "id": "review-add-rule",
+        "role": "reviewer",
+        "title": "Independent review of one part of the work",
+        "instructions": "Review every change of this run against the whole task.",
+        "depends_on": [
+          "add-rule"
+        ],
+        "capabilities": [
+          "read-repo"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-sonnet",
+          "manufacturer": "anthropic",
+          "reason": "added by the router: the plan is split: each part's work and all of it are reviewed; qualified reviewer of another manufacturer"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
+        "id": "review-update-docs",
+        "role": "reviewer",
+        "title": "Independent review of one part of the work",
+        "instructions": "Review every change of this run against the whole task.",
+        "depends_on": [
+          "update-docs"
+        ],
+        "capabilities": [
+          "read-repo"
+        ],
+        "routing": {
+          "proposed_by": "router",
+          "model": "claude-sonnet",
+          "manufacturer": "anthropic",
+          "reason": "added by the router: the plan is split: each part's work and all of it are reviewed; qualified reviewer of another manufacturer"
+        },
+        "estimate": {
+          "basis": "subscription"
+        }
+      },
+      {
         "id": "review",
         "role": "reviewer",
         "title": "Independent review",
         "instructions": "Review the integrated diff against the ticket requirements.",
         "depends_on": [
+          "review-add-rule",
+          "review-update-docs",
           "integrate"
         ],
         "capabilities": [
@@ -423,6 +467,18 @@
           "size_bytes": 2048,
           "media_type": "text/plain",
           "created_at": "2026-12-02T10:07:00Z"
+        },
+        {
+          "artifact_id": "art_00000000000000000000000000000c1d",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "diff",
+          "digest": "sha256:e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4",
+          "size_bytes": 1024,
+          "media_type": "text/x-diff",
+          "created_at": "2026-12-02T10:07:00Z",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "4444444444444444444444444444444444444444",
+          "retain_until": "2026-12-09T10:07:00Z"
         }
       ]
     },
@@ -459,7 +515,21 @@
         }
       },
       "started_at": "2026-12-02T10:03:00Z",
-      "finished_at": "2026-12-02T10:05:00Z"
+      "finished_at": "2026-12-02T10:05:00Z",
+      "artifacts": [
+        {
+          "artifact_id": "art_00000000000000000000000000000c2d",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "diff",
+          "digest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "size_bytes": 1024,
+          "media_type": "text/x-diff",
+          "created_at": "2026-12-02T10:05:00Z",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "5555555555555555555555555555555555555555",
+          "retain_until": "2026-12-09T10:05:00Z"
+        }
+      ]
     },
     {
       "contract_version": "1",
@@ -700,6 +770,76 @@
       },
       "started_at": "2026-12-02T10:19:00Z",
       "finished_at": "2026-12-02T10:21:00Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_000000000000000000000000000000c1",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "review-add-rule",
+      "attempt": 1,
+      "role": "reviewer",
+      "model": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-sonnet-5-5",
+        "actual_model": "claude-sonnet-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "reviewer",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "4444444444444444444444444444444444444444",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:07:50Z",
+      "finished_at": "2026-12-02T10:08:40Z"
+    },
+    {
+      "contract_version": "1",
+      "agent_run_id": "arun_000000000000000000000000000000c2",
+      "run_id": "run_000000000000000000000000000000a1",
+      "node": "review-update-docs",
+      "attempt": 1,
+      "role": "reviewer",
+      "model": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "runtime_adapter": "claude-code",
+        "requested_model": "claude-sonnet-5-5",
+        "actual_model": "claude-sonnet-5-5"
+      },
+      "use_mode": "personal_interactive",
+      "mcp_profile": "reviewer",
+      "workspace": {
+        "kind": "snapshot",
+        "base_revision": "5555555555555555555555555555555555555555",
+        "writable": false
+      },
+      "lineage": {
+        "root_run_id": "run_000000000000000000000000000000a1",
+        "parent_run_id": "run_000000000000000000000000000000a1",
+        "depth": 1
+      },
+      "state": "succeeded",
+      "usage": {
+        "cost": {
+          "basis": "subscription"
+        }
+      },
+      "started_at": "2026-12-02T10:05:50Z",
+      "finished_at": "2026-12-02T10:06:40Z"
     }
   ],
   "reviews": [
@@ -809,6 +949,80 @@
         "verdict": "approve"
       },
       "created_at": "2026-12-02T10:21:00Z"
+    },
+    {
+      "contract_version": "1",
+      "review_id": "rev_000000000000000000000000000000c1",
+      "run_id": "run_000000000000000000000000000000a1",
+      "reviewer": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "agent_run_id": "arun_000000000000000000000000000000c1"
+      },
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "4444444444444444444444444444444444444444",
+        "diff_digest": "sha256:e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+      },
+      "contributors": [
+        "openai"
+      ],
+      "inputs": {
+        "requirements": [
+          "sha256:137120e3b008e522365f3180b57341ddda483f0990e967f940d310e16001a33e",
+          "sha256:8baa974b5475058fada33d6415d7793d486bcc6c30639d4aa81bed699e6fe256"
+        ],
+        "evidence": [
+          "ev_00000000000000000000000000000c1a",
+          "ev_00000000000000000000000000000c1b",
+          "ev_00000000000000000000000000000c1c"
+        ],
+        "implementer_rationale_included": false
+      },
+      "round": 1,
+      "opinion": {
+        "contract_version": "1",
+        "findings": [],
+        "verdict": "approve"
+      },
+      "created_at": "2026-12-02T10:08:40Z"
+    },
+    {
+      "contract_version": "1",
+      "review_id": "rev_000000000000000000000000000000c2",
+      "run_id": "run_000000000000000000000000000000a1",
+      "reviewer": {
+        "registry_id": "claude-sonnet",
+        "manufacturer": "anthropic",
+        "agent_run_id": "arun_000000000000000000000000000000c2"
+      },
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "5555555555555555555555555555555555555555",
+        "diff_digest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+      },
+      "contributors": [
+        "openai"
+      ],
+      "inputs": {
+        "requirements": [
+          "sha256:137120e3b008e522365f3180b57341ddda483f0990e967f940d310e16001a33e",
+          "sha256:8baa974b5475058fada33d6415d7793d486bcc6c30639d4aa81bed699e6fe256"
+        ],
+        "evidence": [
+          "ev_00000000000000000000000000000c2a",
+          "ev_00000000000000000000000000000c2b",
+          "ev_00000000000000000000000000000c2c"
+        ],
+        "implementer_rationale_included": false
+      },
+      "round": 1,
+      "opinion": {
+        "contract_version": "1",
+        "findings": [],
+        "verdict": "approve"
+      },
+      "created_at": "2026-12-02T10:06:40Z"
     }
   ],
   "evidence": [
@@ -983,6 +1197,178 @@
           "head_revision": "2222222222222222222222222222222222222222"
         }
       ]
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000c2a",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "lint",
+      "kind": "lint",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "5555555555555555555555555555555555555555",
+        "diff_digest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "trusted_runner",
+        "id": "router-runner@gateway"
+      },
+      "started_at": "2026-12-02T10:05:00Z",
+      "finished_at": "2026-12-02T10:05:10Z",
+      "artifacts": [
+        {
+          "artifact_id": "art_0000000000000000000000000000c2a0",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "log",
+          "digest": "sha256:a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "size_bytes": 2048,
+          "media_type": "text/plain",
+          "created_at": "2026-12-02T10:05:10Z"
+        }
+      ]
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000c2b",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "terraform-validate",
+      "kind": "terraform_validate",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "5555555555555555555555555555555555555555",
+        "diff_digest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "trusted_runner",
+        "id": "router-runner@gateway"
+      },
+      "started_at": "2026-12-02T10:05:10Z",
+      "finished_at": "2026-12-02T10:05:20Z"
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000c2c",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "terraform-plan",
+      "kind": "terraform_plan",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "5555555555555555555555555555555555555555",
+        "diff_digest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "external_ci",
+        "id": "gitlab:pipeline/48598",
+        "job": "plan:staging",
+        "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48598"
+      },
+      "started_at": "2026-12-02T10:05:20Z",
+      "finished_at": "2026-12-02T10:05:50Z",
+      "plan_digest": "sha256:b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+      "destructive_changes": 0,
+      "replacements": 0,
+      "artifacts": [
+        {
+          "artifact_id": "art_0000000000000000000000000000c2c0",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "iac_plan",
+          "digest": "sha256:b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+          "size_bytes": 2048,
+          "media_type": "application/json",
+          "created_at": "2026-12-02T10:05:50Z",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "5555555555555555555555555555555555555555"
+        }
+      ]
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000c1a",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "lint",
+      "kind": "lint",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "4444444444444444444444444444444444444444",
+        "diff_digest": "sha256:e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "trusted_runner",
+        "id": "router-runner@gateway"
+      },
+      "started_at": "2026-12-02T10:07:00Z",
+      "finished_at": "2026-12-02T10:07:10Z",
+      "artifacts": [
+        {
+          "artifact_id": "art_0000000000000000000000000000c1a0",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "log",
+          "digest": "sha256:a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "size_bytes": 2048,
+          "media_type": "text/plain",
+          "created_at": "2026-12-02T10:07:10Z"
+        }
+      ]
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000c1b",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "terraform-validate",
+      "kind": "terraform_validate",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "4444444444444444444444444444444444444444",
+        "diff_digest": "sha256:e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "trusted_runner",
+        "id": "router-runner@gateway"
+      },
+      "started_at": "2026-12-02T10:07:10Z",
+      "finished_at": "2026-12-02T10:07:20Z"
+    },
+    {
+      "contract_version": "1",
+      "evidence_id": "ev_00000000000000000000000000000c1c",
+      "run_id": "run_000000000000000000000000000000a1",
+      "check": "terraform-plan",
+      "kind": "terraform_plan",
+      "subject": {
+        "base_revision": "1111111111111111111111111111111111111111",
+        "head_revision": "4444444444444444444444444444444444444444",
+        "diff_digest": "sha256:e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+      },
+      "status": "passed",
+      "producer": {
+        "kind": "external_ci",
+        "id": "gitlab:pipeline/48599",
+        "job": "plan:staging",
+        "url": "https://gitlab.example.com/acme/infra-live/-/pipelines/48598"
+      },
+      "started_at": "2026-12-02T10:07:20Z",
+      "finished_at": "2026-12-02T10:07:50Z",
+      "plan_digest": "sha256:b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+      "destructive_changes": 0,
+      "replacements": 0,
+      "artifacts": [
+        {
+          "artifact_id": "art_0000000000000000000000000000c1c0",
+          "run_id": "run_000000000000000000000000000000a1",
+          "kind": "iac_plan",
+          "digest": "sha256:b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+          "size_bytes": 2048,
+          "media_type": "application/json",
+          "created_at": "2026-12-02T10:07:50Z",
+          "base_revision": "1111111111111111111111111111111111111111",
+          "head_revision": "4444444444444444444444444444444444444444"
+        }
+      ]
     }
   ],
   "contributors": [
@@ -1021,6 +1407,16 @@
     "blockers": []
   },
   "external_actions": [
+    {
+      "key": "push-run-branch",
+      "revision": "5555555555555555555555555555555555555555",
+      "state": "confirmed"
+    },
+    {
+      "key": "push-run-branch",
+      "revision": "4444444444444444444444444444444444444444",
+      "state": "confirmed"
+    },
     {
       "key": "push-run-branch",
       "revision": "3333333333333333333333333333333333333333",

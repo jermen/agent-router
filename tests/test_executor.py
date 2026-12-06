@@ -25,6 +25,7 @@ from typing import Any
 import clients
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from agent_router.budget import Scope
 from agent_router.budget.store import USAGE_FILE, SqliteUsageStore
@@ -42,7 +43,7 @@ from agent_router.contracts.evidence import RevisionSubject
 from agent_router.contracts.identity import ConfigVersions
 from agent_router.contracts.lifecycle import Caller
 from agent_router.contracts.registry import ModelRegistry
-from agent_router.contracts.result import Delivery
+from agent_router.contracts.result import Delivery, TaskResult
 from agent_router.contracts.run import NormalizedError
 from agent_router.contracts.task import TaskRequest
 from agent_router.interface import Refused
@@ -245,10 +246,12 @@ def machine(
     required_checks: list[str] | None = None,
     checks: dict[str, dict[str, Any]] | None = None,
     codex: dict[str, Any] | None = None,
+    max_parallel: int | None = None,
 ) -> Machine:
     """An installation with the person's repository; ``codex``: Codex is bound too, and answers
     as the rule of its runs says (``clients.codex``). ``checks``: the project's checks by id,
-    each as it is to be instead (a key set to ``None`` is dropped)."""
+    each as it is to be instead (a key set to ``None`` is dropped). ``max_parallel``: the
+    project's limit of dispatches at once instead."""
     repository = base / "work" / "infra-live"
     repository.mkdir(parents=True)
     _git(repository, "init", "-q", "-b", "master")
@@ -262,6 +265,8 @@ def machine(
     policy = _fixture("ProjectPolicy", "infra-narrowing.yaml")
     policy["review_from"] = review_from
     policy["risk_floors"] = risk_floors or []
+    if max_parallel is not None:
+        policy["budget"]["max_parallel"] = max_parallel
     if token_budget is not None:
         project["context"]["token_budget"] = token_budget
     _yaml(repository / PROJECT_FILE, project)
@@ -745,6 +750,7 @@ def test_writers_of_files_apart_work_side_by_side_and_both_works_are_on_the_run_
             {"seen": f"match: docs/{name}.md.", "writes": {f"docs/{name}.md": f"{name} fixed\n"}}
             for name in ("a", "b")
         ],
+        codex=REVIEWS,
     )
     before = _seen(here.repository)
     submitted = here.served.submit(here.request("Fix the typos in docs/a.md and docs/b.md."))
@@ -962,6 +968,34 @@ def test_a_model_s_answer_is_read_as_its_one_document(
 # --- round 1 of the review: the hand-over, the terms, the questions, the runner -----------------
 
 
+#: Codex bound besides, approving every review it is asked: a plan of two writers is split, and
+#: each part's work and all of it are reviewed by another manufacturer (ADR 0022).
+REVIEWS: dict[str, Any] = {
+    "out_if": [
+        {
+            "seen": "You review the work of other models",
+            "out": [
+                clients.CODEX_STARTED,
+                clients.CODEX_TURN,
+                clients.codex_item("agent_message", text='{"verdict": "approve", "findings": []}'),
+                clients.codex_done(),
+            ],
+        }
+    ]
+}
+
+
+def _codex_reviews_to_medium(models: dict[str, Any]) -> None:
+    """Codex qualified only to review, up to medium risk: high work has no reviewer."""
+    for model in models["models"]:
+        if model["id"] == "gpt-codex":
+            model["qualifications"] = [
+                {**one, "max_risk": "medium"}
+                for one in model["qualifications"]
+                if one["role"] == "reviewer"
+            ]
+
+
 def _plan(*nodes: dict[str, Any]) -> dict[str, Any]:
     return {"contract_version": "1", "nodes": list(nodes), "rationale": "Steps in order."}
 
@@ -1159,6 +1193,7 @@ def test_work_on_the_run_branch_is_handed_over_when_a_later_step_fails(tmp_path:
             {"seen": "FIRST:", "writes": {"docs/a.md": "Alpha has a typo: the.\n"}},
             {"seen": "SECOND:", "exit": 3},
         ],
+        codex=REVIEWS,
     )
     submitted = here.served.submit(here.request("Fix docs/a.md, then look at docs/b.md."))
     here.run(submitted.run_id)
@@ -1190,6 +1225,7 @@ def test_work_that_undoes_itself_changed_nothing(tmp_path: Path) -> None:
             {"seen": "FIRST:", "writes": {"docs/a.md": "Alpha has a typo: the.\n"}},
             {"seen": "SECOND:", "writes": {"docs/a.md": "Alpha has a typo: teh.\n"}},
         ],
+        codex=REVIEWS,
     )
     submitted = here.served.submit(here.request("Fix docs/a.md, then look at docs/b.md."))
     here.run(submitted.run_id)
@@ -1268,6 +1304,61 @@ def test_a_run_that_only_reads_answers_with_what_its_last_steps_found(tmp_path: 
     assert "## Look at beta\n\ndocs/b.md says Beta." in text
     assert "hunter2hunter2" not in text
     assert _seen(here.repository) == before
+
+
+def test_a_split_run_that_changed_nothing_answers_only_with_its_reviews_on_record(
+    tmp_path: Path,
+) -> None:
+    """Two writers that found nothing to change, and a reader that answered: the answer is
+    the reader's, never a review's, and the run completes with an approval of each piece of
+    work the split owes a review of (ADR 0022). A copy without them is no completed run."""
+    here = machine(
+        tmp_path,
+        writes={},
+        plan=_plan(
+            _writer("first", "Write FIRST only if docs/a.md has no title."),
+            _writer("second", "Write SECOND only if docs/a.md has no end.", after=("first",)),
+            {
+                **_reader("count", "COUNT: how many headings has docs/a.md?"),
+                "depends_on": ["second"],
+            },
+        ),
+        says_if=[{"seen": "COUNT:", "says": "docs/a.md has no headings."}],
+        # Codex reviews, and answers the count when it takes it.
+        codex={
+            "out_if": [
+                *REVIEWS["out_if"],
+                {
+                    "seen": "COUNT:",
+                    "out": [
+                        clients.CODEX_STARTED,
+                        clients.CODEX_TURN,
+                        clients.codex_item("agent_message", text="docs/a.md has no headings."),
+                        clients.codex_done(),
+                    ],
+                },
+            ]
+        },
+    )
+    submitted = here.served.submit(here.request("Check docs/a.md and count its headings."))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.patch is None and result.gate is None
+    assert result.answer is not None and result.answer.nodes == ("count",)
+    reviewed = {run.node for run in result.agent_runs if run.node.startswith("review")}
+    assert reviewed == {"review-first", "review"}
+    document = result.model_dump(mode="json")
+    TaskResult.parse(document)
+    # Without the reviews' opinions: no completed run.
+    with pytest.raises(ValidationError, match="without the approval"):
+        TaskResult.parse({**document, "reviews": []})
+    # Nor is the review of all the work the answer, opinion or not.
+    told = {**document["answer"], "nodes": ["review"]}
+    with pytest.raises(ValidationError, match="read-only steps"):
+        TaskResult.parse({**document, "reviews": [], "answer": told})
+    # A result kept before is read as it was decided.
+    TaskResult.recorded({**document, "reviews": []})
 
 
 def test_a_run_that_writes_and_reads_returns_its_patch_and_its_reader_s_answer(
@@ -1942,6 +2033,7 @@ def test_a_floor_the_first_writer_s_work_meets_holds_the_next_one(tmp_path: Path
             {"seen": "FIRST:", "writes": {"docs/a.md": "Alpha uses terraform destroy.\n"}},
             {"seen": "SECOND:", "writes": {"docs/b.md": "Beta.\n"}},
         ],
+        codex=REVIEWS,
         risk_floors=[
             {
                 "id": "destroys",
@@ -2504,6 +2596,112 @@ def test_a_run_with_no_dispatch_left_is_blocked_by_its_budget(tmp_path: Path) ->
     assert [blocker.code for blocker in result.blockers] == ["budget_exhausted"]
 
 
+def test_a_split_run_reaches_the_working_tree_only_once_each_of_its_reviews_approved(
+    tmp_path: Path,
+) -> None:
+    """The delivery (ADR 0023) begins after the gate accepted the patch, and the gate accepts a
+    split only with an approval of each part and of all of it (ADR 0022): a part its reviewer
+    did not approve leaves the person's tree as it was, and nothing is begun."""
+    split = _plan(
+        _writer("first", "Write FIRST."),
+        _writer("second", "Write SECOND.", after=("first",)),
+    )
+    approve = '{"verdict": "approve", "findings": []}'
+
+    def run(name: str, part: str) -> tuple[Any, Machine, tuple[str, str, str]]:
+        # A part's reviewer says ``part``; the reviewer of all the work approves.
+        said = [
+            {"seen": "Review one part of this run's work", "say": part},
+            {"seen": "You review the work of other models", "say": approve},
+        ]
+        here = machine(
+            tmp_path / name,
+            writes={},
+            writes_if=[
+                {"seen": "Write FIRST.", "writes": {"docs/a.md": "First.\n"}},
+                {"seen": "Write SECOND.", "writes": {"docs/a.md": "Second.\n"}},
+            ],
+            plan=split,
+            codex={
+                "out_if": [
+                    {
+                        "seen": one["seen"],
+                        "out": [
+                            clients.CODEX_STARTED,
+                            clients.CODEX_TURN,
+                            clients.codex_item("agent_message", text=one["say"]),
+                            clients.codex_done(),
+                        ],
+                    }
+                    for one in said
+                ]
+            },
+        )
+        before = _seen(here.repository)
+        submitted = here.served.submit(here.request("Write docs/a.md twice."))
+        here.run(submitted.run_id)
+        return here.served.result(submitted.run_id), here, before
+
+    held, here, before = run("abstained", '{"verdict": "abstain", "findings": []}')
+    assert held.status == "blocked" and held.delivery is None
+    assert "missing_independent_review" in {blocker.code for blocker in held.blockers}
+    assert _seen(here.repository) == before
+    assert ("write-working-tree", None) not in here.ledger.run(held.run_id).actions
+    done, here, _ = run("approved", approve)
+    assert done.status == "completed", (done.blockers, done.error)
+    assert done.delivery is not None and done.delivery.state == "applied"
+    assert (here.repository / "docs" / "a.md").read_text() == "Second.\n"
+    assert {"review-first", "review"} <= {one.node for one in done.agent_runs}
+
+
+def test_a_plan_with_more_steps_than_the_dispatches_left_never_starts(tmp_path: Path) -> None:
+    """Classifying and planning took two places: the four steps of a split plan (two writers
+    and the reviews they owe) and the assessment of its final diff need five more. With fewer
+    none is started, and the budget is why; a plan that is only returned needs none."""
+    split = _plan(
+        _writer("first", "Write FIRST."),
+        _writer("second", "Write SECOND.", after=("first",)),
+    )
+
+    def run(places: int, mode: str = "execute") -> Any:
+        here = machine(
+            tmp_path / f"{mode}-{places}",
+            writes={},
+            writes_if=[
+                {"seen": "Write FIRST.", "writes": {"docs/a.md": "First.\n"}},
+                {"seen": "Write SECOND.", "writes": {"docs/a.md": "Second.\n"}},
+            ],
+            plan=split,
+            codex=REVIEWS,
+        )
+        policy = yaml.safe_load((here.repository / POLICY_FILE).read_text(encoding="utf-8"))
+        policy["budget"]["max_agent_runs"] = places
+        _yaml(here.repository / POLICY_FILE, policy)
+        _git(here.repository, "commit", "-q", "-am", f"{places} dispatches")
+        submitted = here.served.submit(here.request("Write docs/a.md twice.", mode=mode))
+        here.run(submitted.run_id)
+        return here.served.result(submitted.run_id)
+
+    for places in (3, 5, 6):
+        result = run(places)
+        assert result.status == "blocked"
+        assert [one.node for one in result.agent_runs] == ["classify", "plan"]
+        assert [blocker.code for blocker in result.blockers] == ["budget_exhausted"]
+        said = (
+            "the plan has 4 nodes; the budget allows 3 dispatches"
+            if places == 3
+            else f"the plan has 4 nodes, and its final diff one assessment; the run has "
+            f"{places - 2} of the {places}"
+        )
+        assert said in result.blockers[0].message
+    done = run(7)
+    assert done.status == "completed", (done.blockers, done.error)
+    assert [one.node for one in done.agent_runs][-1] == "reassess"
+    returned = run(5, "plan")
+    assert returned.status == "completed" and returned.plan is not None
+    assert len(returned.plan.nodes) == 4
+
+
 def test_a_patch_whose_file_cannot_be_written_is_handed_over_all_the_same(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2794,6 +2992,7 @@ def test_a_run_stopped_after_its_hand_over_ends_with_it_on_the_next_start(
 
 
 def _two_files(tmp_path: Path) -> Machine:
+    # Two writers split the task: each part and all of it are reviewed, by Codex (ADR 0022).
     return machine(
         tmp_path,
         writes={},
@@ -2802,6 +3001,7 @@ def _two_files(tmp_path: Path) -> Machine:
             "nodes": [_fixing("a"), _fixing("b")],
             "rationale": "Two files that nothing shares.",
         },
+        codex=REVIEWS,
         writes_if=[
             {"seen": f"match: docs/{name}.md.", "writes": {f"docs/{name}.md": f"{name} fixed\n"}}
             for name in ("a", "b")
@@ -2871,6 +3071,50 @@ def test_a_restart_after_the_whole_delivery_says_it_was_applied(
     assert result.delivery is not None and result.delivery.state == "applied"
     assert result.delivery.paths == ("docs/a.md", "docs/b.md")
     assert [blocker.code for blocker in result.blockers] == ["router_error"]
+
+
+def test_a_split_an_earlier_version_accepted_keeps_its_delivery_after_the_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The version before ADR 0022 reviewed a split only by the policy's risk, accepted it,
+    applied the patch, and stopped before the run's end was recorded. The next version ends
+    the run by the decision on record, under the rules it was made under: the patch and its
+    delivery stay. A decision it makes itself is held to the new rules (ADR 0022)."""
+    from agent_router.contracts import plan as plans
+    from agent_router.contracts import result as results
+    from agent_router.ledger import executor
+    from agent_router.routing import planning
+    from agent_router.routing import schedule as schedules
+
+    deliver = executor.deliver
+
+    def stopped(**named: Any) -> Any:
+        deliver(**named)
+        raise _Stopped
+
+    # The earlier version: no plan is split.
+    earlier = [plans, planning, schedules, results]
+    for module in earlier:
+        monkeypatch.setattr(module, "split", lambda nodes: False)
+    monkeypatch.setattr(executor, "deliver", stopped)
+    here = _two_files(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typos in docs/a.md and docs/b.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    held = here.ledger.run(submitted.run_id)
+    assert held.gate is not None and held.gate.decision == "accepted"
+    assert not any(one.node.startswith("review-") for one in held.agent_runs.values())
+    # The next version starts.
+    monkeypatch.undo()
+    _restart(here)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is not None
+    assert result.gate is not None and result.gate.decision == "accepted"
+    assert result.delivery is not None and result.delivery.state == "applied"
+    assert [blocker.code for blocker in result.blockers] == ["router_error"]
+    # A new decision is held to the new rules: the same result is no new end.
+    with pytest.raises(ValidationError, match="review"):
+        TaskResult.parse(result.model_dump(mode="json"))
 
 
 def test_an_account_ends_with_the_registry_its_run_kept_whatever_changed_since(
@@ -2978,6 +3222,9 @@ def test_work_that_cannot_be_read_is_held_high_in_the_one_assessment_the_run_car
             {"seen": "FIRST:", "writes": {"docs/a.md": "Alpha has a typo: the.\n"}},
             {"seen": "SECOND:", "writes": {"docs/b.md": "Beta.\n"}},
         ],
+        # The split is reviewed (ADR 0022); work held high has no reviewer, as before.
+        codex=REVIEWS,
+        registry=_codex_reviews_to_medium,
     )
     submitted = here.served.submit(here.request("Fix docs/a.md and docs/b.md."))
     here.run(submitted.run_id)
@@ -3135,6 +3382,7 @@ def test_a_restart_after_a_partial_hand_over_keeps_what_blocked_the_work(
             {"seen": "FIRST:", "writes": {"docs/a.md": "Alpha has a typo: the.\n"}},
             {"seen": "SECOND:", "exit": 3},
         ],
+        codex=REVIEWS,
     )
     submitted = here.served.submit(here.request("Fix docs/a.md, then look at docs/b.md."))
     with pytest.raises(_Stopped):

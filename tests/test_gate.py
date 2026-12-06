@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -390,7 +392,10 @@ def test_the_gate_produces_the_decision_a_result_records() -> None:
     assert (decision.decision, decision.blockers) == ("accepted", ())
     assert (decision.subject, decision.policy_version) == (candidate.patch.subject, "3/1")
     assert decision.run_id == candidate.run_id
-    assert set(decision.evidence) == {item.evidence_id for item in candidate.evidence}
+    # The evidence of the final diff: that of a part's revision was its review's (ADR 0022).
+    assert set(decision.evidence) == {
+        item.evidence_id for item in candidate.evidence if item.subject == decision.subject
+    }
 
 
 def _later_trusted(version: str, **changes: Any) -> TrustedPolicy:
@@ -1004,15 +1009,205 @@ def test_the_order_of_reviews_does_not_change_the_decision() -> None:
     inputs = journey.gate_inputs()
     base = journey.result.candidate()
     assert base is not None
-    strong_review = result["reviews"][0]
+    strong_review, *parts = result["reviews"]
 
     def decision(reviews: list[dict[str, Any]]) -> str:
-        document = {**base.model_dump(mode="json"), "reviews": reviews}
+        # The reviews of each part of the split plan stay (ADR 0022).
+        document = {**base.model_dump(mode="json"), "reviews": [*reviews, *parts]}
         return decide(Candidate.parse(document), inputs).decision
 
     assert decision([weak_review, strong_review]) == "accepted"
     assert decision([strong_review, weak_review]) == "accepted"
     assert decision([weak_review]) == "blocked"
+
+
+def test_the_gate_demands_the_reviews_of_a_split_plan() -> None:
+    """Each part's work and all of it, by another manufacturer, whatever the risk (ADR 0022)."""
+    candidate = ACCEPTED.result.candidate()
+    assert candidate is not None and candidate.is_split()
+    assert candidate.unreviewed_work() == ()
+    assert set(candidate.part_approvals()) == {"review-add-rule", "review-update-docs"}
+    records = candidate.model_dump(mode="json")
+    run_of = {run["node"]: run for run in records["agent_runs"]}
+    registry = yaml.safe_load((VALID / "ModelRegistry/three-manufacturers.yaml").read_text())
+
+    def reviewing(level: str) -> harness.Journey:
+        """Haiku qualified to review up to ``level`` besides."""
+        to = {**registry["models"][0]["qualifications"][2], "max_risk": level}
+        return harness.load_journey(
+            ROOT,
+            JOURNEYS["execute-accepted"],
+            {"registry": [{"op": "add", "path": "/models/1/qualifications/-", "value": to}]},
+        )
+
+    # Review starts at high for one step: this medium change is reviewed only as it is split.
+    later = harness.load_journey(
+        ROOT,
+        JOURNEYS["execute-accepted"],
+        {
+            "trusted_policy": [{"op": "replace", "path": "/review_from", "value": "high"}],
+            "project_policy": [{"op": "replace", "path": "/review_from", "value": "high"}],
+        },
+    )
+    assert not later.policy().controls(RiskLevel.MEDIUM)[0]
+
+    def blocked(
+        change: Callable[[dict[str, Any]], None], journey: harness.Journey = ACCEPTED
+    ) -> list[str]:
+        document = copy.deepcopy(records)
+        change(document)
+        decision = decide(Candidate.parse(document), journey.gate_inputs())
+        return [b.message for b in decision.blockers if b.code == "missing_independent_review"]
+
+    def part(document: dict[str, Any]) -> dict[str, Any]:
+        mine = run_of["review-add-rule"]["agent_run_id"]
+        return next(r for r in document["reviews"] if r["reviewer"]["agent_run_id"] == mine)
+
+    def unplanned(document: dict[str, Any]) -> None:
+        mine = run_of["review-add-rule"]["agent_run_id"]
+        document["plan"]["nodes"] = [
+            {**node, "depends_on": [d for d in node["depends_on"] if d != "review-add-rule"]}
+            for node in document["plan"]["nodes"]
+            if node["id"] != "review-add-rule"
+        ]
+        document["agent_runs"] = [r for r in document["agent_runs"] if r["agent_run_id"] != mine]
+        document["reviews"] = [
+            r for r in document["reviews"] if r["reviewer"]["agent_run_id"] != mine
+        ]
+
+    def by(model: dict[str, Any]) -> Callable[[dict[str, Any]], None]:
+        def change(document: dict[str, Any]) -> None:
+            mine = run_of["review-add-rule"]["agent_run_id"]
+            run = next(r for r in document["agent_runs"] if r["agent_run_id"] == mine)
+            run["model"] = model
+            part(document)["reviewer"].update(
+                registry_id=model["registry_id"], manufacturer=model["manufacturer"]
+            )
+
+        return change
+
+    def again(first: str, last: str) -> Callable[[dict[str, Any]], None]:
+        """The review of the part read twice: its opinions in the order of its attempts."""
+
+        def change(document: dict[str, Any]) -> None:
+            run = copy.deepcopy(run_of["review-add-rule"])
+            run.update(agent_run_id=f"arun_{0x78:032x}", attempt=2)
+            second = {**copy.deepcopy(part(document)), "review_id": f"rev_{0x78:032x}"}
+            second["reviewer"]["agent_run_id"] = run["agent_run_id"]
+            part(document)["opinion"]["verdict"] = first
+            second["opinion"]["verdict"] = last
+            document["agent_runs"].append(run)
+            # Listed first: the order of the list is not the order of the readings.
+            document["reviews"].insert(0, second)
+
+        return change
+
+    def unread(document: dict[str, Any]) -> None:
+        """The review of the part read again, and its second dispatch gave no opinion."""
+        run = copy.deepcopy(run_of["review-add-rule"])
+        run.update(agent_run_id=f"arun_{0x79:032x}", attempt=2)
+        document["agent_runs"].append(run)
+
+    def read(document: dict[str, Any], revision: str) -> None:
+        mine = run_of["review-add-rule"]["agent_run_id"]
+        run = next(r for r in document["agent_runs"] if r["agent_run_id"] == mine)
+        run["workspace"]["base_revision"] = revision
+
+    def unsaid(document: dict[str, Any]) -> None:
+        part(document)["inputs"]["requirements"] = part(document)["inputs"]["requirements"][:1]
+
+    said = "its review 'review-add-rule' of one part's work has no approval"
+    assert blocked(lambda document: None) == []
+    assert blocked(unplanned) == ["the plan is split, and has no review of the work of add-rule"]
+    assert blocked(lambda d: part(d)["opinion"].update(verdict="abstain")) == [
+        f"the plan is split, and {said} against every requirement by a qualified reviewer "
+        "independent of the work it read"
+    ]
+    haiku = run_of["classify"]["model"]
+    for change, journey in (
+        # It says it reviewed another manufacturer's work than the part's.
+        (lambda d: part(d).update(contributors=["moonshot"]), ACCEPTED),
+        # Its dispatch read another revision than the review names.
+        (lambda d: read(d, "2" * 40), ACCEPTED),
+        (by(haiku), reviewing("low")),
+        (unsaid, ACCEPTED),
+        (again("approve", "abstain"), ACCEPTED),
+        (unread, ACCEPTED),
+    ):
+        assert [said in message for message in blocked(change, journey)] == [True]
+    assert blocked(by(haiku), reviewing("medium")) == []
+    # It read the run branch with another part's work on it as well: it still counts.
+    assert blocked(lambda d: part(d).update(contributors=["moonshot", "openai"])) == []
+    assert blocked(again("abstain", "approve")) == []
+    # All of the work is reviewed too, though the policy would not review one step at this risk.
+    whole = run_of["review"]["agent_run_id"]
+
+    def unwhole(document: dict[str, Any]) -> None:
+        document["reviews"] = [
+            r for r in document["reviews"] if r["reviewer"]["agent_run_id"] != whole
+        ]
+
+    assert blocked(lambda document: None, later) == []
+    assert [
+        message.startswith("no approval of this diff") for message in blocked(unwhole, later)
+    ] == [True]
+    # Every review read the final revision: those of the parts judged only their part, and the
+    # review of all of it is the one that counts for the final diff.
+    final = records["patch"]["subject"]
+
+    def shared(document: dict[str, Any]) -> None:
+        of_all = next(r for r in document["reviews"] if r["reviewer"]["agent_run_id"] == whole)
+        for name in ("review-add-rule", "review-update-docs"):
+            mine = run_of[name]["agent_run_id"]
+            run = next(r for r in document["agent_runs"] if r["agent_run_id"] == mine)
+            run["workspace"]["base_revision"] = final["head_revision"]
+            review = next(r for r in document["reviews"] if r["reviewer"]["agent_run_id"] == mine)
+            review["subject"] = dict(final)
+            review["inputs"]["evidence"] = list(of_all["inputs"]["evidence"])
+
+    def abstained(document: dict[str, Any]) -> None:
+        shared(document)
+        next(r for r in document["reviews"] if r["reviewer"]["agent_run_id"] == whole)["opinion"][
+            "verdict"
+        ] = "abstain"
+
+    assert blocked(shared) == []
+    assert [message.startswith("no approval of this diff") for message in blocked(abstained)] == [
+        True
+    ]
+
+    # The review of all of it read the same revision again: only its last dispatch counts.
+    def whole_again(verdict: str | None) -> Callable[[dict[str, Any]], None]:
+        def change(document: dict[str, Any]) -> None:
+            run = copy.deepcopy(run_of["review"])
+            run.update(agent_run_id=f"arun_{0x7A:032x}", attempt=2)
+            document["agent_runs"].append(run)
+            if verdict is not None:
+                first = next(
+                    r for r in document["reviews"] if r["reviewer"]["agent_run_id"] == whole
+                )
+                second = {**copy.deepcopy(first), "review_id": f"rev_{0x7A:032x}"}
+                second["reviewer"]["agent_run_id"] = run["agent_run_id"]
+                second["opinion"]["verdict"] = verdict
+                document["reviews"].append(second)
+
+        return change
+
+    for verdict in (None, "abstain"):
+        assert [
+            message.startswith("no approval of this diff")
+            for message in blocked(whole_again(verdict))
+        ] == [True], verdict
+    assert blocked(whole_again("approve")) == []
+
+    # A part's review given no evidence of a required check of the revision it read.
+    def unshown(document: dict[str, Any]) -> None:
+        part(document)["inputs"]["evidence"] = part(document)["inputs"]["evidence"][1:]
+
+    assert blocked(unshown) == [
+        "the plan is split, and its review 'review-add-rule' of one part's work was not given "
+        "evidence of every required check of the revision it read"
+    ]
 
 
 # --- what a run is recorded to have done ----------------------------------------------------------
@@ -1080,6 +1275,33 @@ def at(minute: int, second: int = 0) -> str:
 def test_an_impossible_schedule_is_noticed(result: TaskResult, parallel: int, problem: str) -> None:
     problems = harness.schedule_problems(result, parallel)
     assert any(problem in line for line in problems), problems
+
+
+def test_a_review_without_the_evidence_of_the_revision_it_reads_is_noticed() -> None:
+    """No reviewer starts without evidence of every required check of the revision it reads
+    (``review_evidence``): a review of one part's work of a split plan too (ADR 0022)."""
+    document = _raw("execute-accepted.json")
+    for review in document["reviews"]:
+        if review["reviewer"]["agent_run_id"].endswith("c1"):
+            review["inputs"]["evidence"] = review["inputs"]["evidence"][1:]
+    # Read as kept: a decision made on it would refuse it too (``TaskResult._accepted``).
+    assert harness.unshown_evidence(TaskResult.recorded(document), REQUIRED) == [
+        "schedule: 'review-add-rule' starts without evidence of lint of the revision it reads"
+    ]
+    assert harness.unshown_evidence(ACCEPTED.result, REQUIRED) == []
+    # Evidence of every check, of another revision than the one it reads: none of it counts.
+    other = TaskResult.recorded(_raw("execute-accepted.json"))
+    (part,) = [one for one in other.reviews if one.reviewer.agent_run_id.endswith("c1")]
+    whole = other.reviews[0]
+    assert other.gate is not None and whole.subject == other.gate.subject
+    shown = part.model_copy(update={"inputs": whole.inputs})
+    swapped = other.model_copy(
+        update={"reviews": tuple(shown if one is part else one for one in other.reviews)}
+    )
+    assert harness.unshown_evidence(swapped, REQUIRED) == [
+        "schedule: 'review-add-rule' starts without evidence of lint, terraform-validate, "
+        "terraform-plan of the revision it reads"
+    ]
 
 
 @pytest.mark.parametrize("name", sorted(JOURNEYS))
@@ -1216,10 +1438,29 @@ def _without_the_first_push(document: dict[str, Any]) -> None:
     ]
 
 
+#: A review given a required CI job's result of a head the run had not pushed.
+UNPUSHED = ["schedule: a review is given a CI job's result of a head the run had not pushed"]
+
+
 def test_a_ci_job_only_checks_a_head_the_run_pushed() -> None:
     document = _raw("execute-accepted-after-fix.json")
     _without_the_first_push(document)
-    assert _schedule(document) == REVISED_UNASKED
+    assert _schedule(document) == [*REVISED_UNASKED, *UNPUSHED]
+
+
+@pytest.mark.parametrize(
+    "part", ["4444444444444444444444444444444444444444", "5555555555555555555555555555555555555555"]
+)
+def test_a_part_review_is_given_a_ci_job_s_result_of_a_pushed_head(part: str) -> None:
+    """Each part's revision went through its pipeline: the run pushed it first (ADR 0022)."""
+    document = _raw("execute-accepted.json")
+    assert _schedule(document) == []
+    document["external_actions"] = [
+        action for action in document["external_actions"] if action.get("revision") != part
+    ]
+    assert _schedule(document) == UNPUSHED
+    # Checked locally, the part's revision needs no push.
+    assert _schedule(document, tuple(c for c in REQUIRED if c.ci_job is None)) == []
 
 
 def test_a_locally_checked_revision_is_reviewed_before_its_first_push() -> None:

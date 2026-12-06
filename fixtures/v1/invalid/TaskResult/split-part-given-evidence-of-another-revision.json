@@ -1,0 +1,16 @@
+{
+  "why": "A part's review cites the checks of the final revision, not of the part's revision it read: it was not shown what it approves.",
+  "base": "execute-accepted.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/reviews/1/inputs/evidence",
+      "value": [
+        "ev_00000000000000000000000000000001",
+        "ev_00000000000000000000000000000002",
+        "ev_00000000000000000000000000000003"
+      ]
+    }
+  ],
+  "error": "a split plan's review of one part's work has no approval that counts"
+}
