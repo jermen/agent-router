@@ -234,9 +234,10 @@ def bound(
     it to a model, as the gate asks it of its own inputs (``GateInputs.for_run``).
     """
     run.check(identity)
-    if identity.request_fingerprint != request.fingerprint() or (request.mode, request.project) != (
-        identity.mode,
-        identity.project,
+    if (
+        identity.request_fingerprint != request.fingerprint()
+        or request.mode != identity.mode
+        or not identity.selected_by(request.project)
     ):
         raise ValueError("the request is not the one the run was accepted for")
     if context is not None and (

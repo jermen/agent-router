@@ -19,7 +19,8 @@ import clients
 import pytest
 
 from agent_router.runtime import claude_code
-from agent_router.runtime.sandbox import Sandbox, SandboxError
+from agent_router.runtime import sandbox as boxes
+from agent_router.runtime.sandbox import Place, Sandbox, SandboxError
 from agent_router.tools.projection import Projected
 
 SANDBOX = Sandbox()
@@ -125,6 +126,96 @@ def test_a_child_cannot_end_or_see_processes_outside(
     done = _inside(machine, script, writable=False)
     assert "REACHED" not in done.stdout
     assert int(done.stdout.split()[-1]) <= 4
+
+
+def test_the_router_s_files_among_the_system_s_are_hidden(tmp_path: Path) -> None:
+    """A file of the router's own in the system every child is shown is an empty file there,
+    a directory an empty one; what lies elsewhere is not the system's, and not masked."""
+    passwd, share = Path("/etc/passwd"), Path("/usr/share")
+    sandbox = Sandbox(hidden=lambda: [passwd, share, tmp_path])
+    after = ["--ro-bind", "/dev/null", str(passwd), "--tmpfs", str(share)]
+    assert sandbox.masks() == ([], after)
+    given = sandbox.arguments([], tmp_path)
+    assert given.index("/dev/null") > given.index("/etc")
+    why = _usable(tmp_path)
+    if why is not None:
+        pytest.skip(why)
+    (tmp_path / "work").mkdir()
+    (tmp_path / "private").mkdir()
+    command = sandbox.wrap(
+        ["/bin/sh", "-c", f"cat {passwd}; echo ran"],
+        workdir=tmp_path / "work",
+        writable=False,
+        private=tmp_path / "private",
+        home=None,
+        network=False,
+    )
+    # /dev/null in the file's place, which the box does not let the child open: nothing of
+    # the file is read, and the child goes on.
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert done.stdout == "ran\n", done.stderr
+
+
+def test_the_router_s_files_in_a_place_given_are_hidden_after_it_is_bound(tmp_path: Path) -> None:
+    """A place a child is given is bound before the masks, so no bind uncovers a file of the
+    router's in it; the child's own home, its login's, is its own; a place given whole is."""
+    work, private, home = tmp_path / "work", tmp_path / "private", tmp_path / "home"
+    for place in (work, private, home):
+        place.mkdir()
+    (work / "token").write_text("inert\n")
+    (work / "keys").mkdir()
+    (home / "login.json").write_text("inert\n")
+    hidden = [work / "token", work / "keys", home / "login.json", private]
+    sandbox = Sandbox(hidden=lambda: hidden)
+    places = [Place(work), Place(private, writable=True), Place(home, writable=True)]
+    given = sandbox.arguments(places, work, own=home)
+    masked = ["--ro-bind", "/dev/null", str(work / "token"), "--tmpfs", str(work / "keys")]
+    at = given.index("--chdir")
+    assert given[at - len(masked) : at] == masked
+    assert given.index(str(private)) < at - len(masked)
+    assert str(home / "login.json") not in given
+    os.link(work / "token", tmp_path / "token-again")
+    with pytest.raises(SandboxError):
+        sandbox.arguments([Place(work)], work)
+    (tmp_path / "token-again").unlink()
+    (work / "keys" / "inner").mkdir()
+    with pytest.raises(SandboxError):
+        Sandbox(hidden=lambda: [work / "keys"]).arguments(
+            [Place(work), Place(work / "keys" / "inner")], work
+        )
+    why = _usable(tmp_path)
+    if why is not None:
+        pytest.skip(why)
+    command = sandbox.wrap(
+        ["/bin/sh", "-c", f"cat {work / 'token'}; echo ran"],
+        workdir=work,
+        writable=False,
+        private=private,
+        home=home,
+        network=False,
+    )
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert done.stdout == "ran\n", done.stderr
+
+
+def test_a_place_given_in_a_hidden_directory_of_the_system_is_bound_over_its_mask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory of the router's in the system that a place given lies in is hidden first,
+    and the place bound over it: the place is shown, the rest of the directory is not."""
+    system = tmp_path / "etc"
+    (system / "router").mkdir(parents=True)
+    (system / "router" / "ca.pem").write_text("inert\n")
+    monkeypatch.setattr(boxes, "exposed", lambda: (system,))
+    place = system / "router" / "ca.pem"
+    given = Sandbox(hidden=lambda: [system / "router"]).arguments([Place(place)], tmp_path)
+    masked = [
+        at
+        for at in range(len(given) - 1)
+        if given[at : at + 2] == ["--tmpfs", str(system / "router")]
+    ]
+    bound = given.index(str(place))
+    assert len(masked) == 1 and masked[0] < bound
 
 
 def test_a_place_that_is_not_there_starts_nothing(machine: dict[str, Path]) -> None:

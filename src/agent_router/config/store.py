@@ -390,6 +390,11 @@ class ConfigStore:
         return self._current
 
     @property
+    def directory(self) -> Path:
+        """The configuration directory the operator's documents are read from."""
+        return self._directory
+
+    @property
     def log(self) -> VersionLog:
         return self._log
 

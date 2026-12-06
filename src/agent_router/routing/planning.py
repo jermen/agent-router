@@ -273,8 +273,10 @@ def _grounded(
     words = {word.casefold() for text in texts for word in _PLAIN.findall(text)}
     if not words & _EDITS or words & _SUPPORTING:
         return None
+    # A directory in no repository has its commits in the router's store, not below it.
+    where = run.repository.path if run.directory and run.repository else run.workspace.root
     try:
-        tracked = files(run.workspace.root, run.workspace.base_revision)
+        tracked = files(where, run.workspace.base_revision)
     except GitError:
         return None
     by_case: dict[str, list[str]] = {}
@@ -601,6 +603,46 @@ def _routing(routed: Routed, terms: DispatchTerms, added: bool) -> NodeRouting:
     )
 
 
+def _split_edits(proposal: PlanProposal) -> str | None:
+    """Why a plan changes files in more than one step, or ``None``.
+
+    In a directory in no repository (``RunConfiguration.one_step``), a plan
+    that has a writer has that one writer and nothing else but reviews of its
+    work, each after it: work split among nodes has no history there to be
+    brought together in. A plan of readers alone, a text answer, may be split
+    as anywhere (ADR 0024).
+    """
+    writers = [node.id for node in proposal.nodes if Role(node.role) in WRITING_ROLES]
+    others = [
+        node.id
+        for node in proposal.nodes
+        if node.id not in writers and Role(node.role) is not Role.REVIEWER
+    ]
+    if len(writers) > 1 or (writers and others):
+        return (
+            "in a directory in no repository files are changed in one step, and this plan "
+            f"has {len(writers)} writer(s) and {len(others)} other step(s); make it a repository "
+            "to split the work"
+        )
+    if writers:
+        needs = {node.id: node.depends_on for node in proposal.nodes}
+
+        def after(node: str, seen: set[str]) -> bool:
+            # Whether the node depends on the writer, through any of its dependencies.
+            if node in seen:
+                return False
+            seen.add(node)
+            return any(dep == writers[0] or after(dep, seen) for dep in needs.get(node, ()))
+
+        early = [n.id for n in proposal.nodes if n.id != writers[0] and not after(n.id, set())]
+        if early:
+            return (
+                "in a directory in no repository files are changed in one step, and a review "
+                "of it comes after it; this plan has review(s) that do not wait for the writer"
+            )
+    return None
+
+
 def _validated(
     proposal: PlanProposal,
     *,
@@ -628,6 +670,10 @@ def _validated(
                 {},
                 f"node '{node.id}' asks for capabilities the policy does not give: {beyond}",
             )
+    if run.one_step:
+        why = _split_edits(proposal)
+        if why is not None:
+            return None, {}, why
     demanded = run.policy.controls(risk)[0]
     full = _with_review(proposal, demanded)
     places = run.policy.budget.max_agent_runs

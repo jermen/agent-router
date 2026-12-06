@@ -33,6 +33,12 @@ from ..basics import is_canonical_path as is_canonical_path
 CONTRACT_VERSION = "1"
 
 
+def absent(value: object) -> bool:
+    """For a field added within a major version: ``None`` is not written, so a record
+    without the field serializes, and has the digest, it had before the field existed."""
+    return value is None
+
+
 class Contract(BaseModel):
     """Closed, immutable, strictly typed document."""
 

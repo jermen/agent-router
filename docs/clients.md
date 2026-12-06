@@ -39,7 +39,10 @@ The rules, the same for both clients (`agent_router.client.activation`,
 * Nothing in the task's text can name a mode, a project, a person or a
   budget. The mode is the phrase, the budget is the typed option, the project
   is the nearest `.agent-router/project.yaml` at or above the working
-  directory, and the caller is whoever the system says runs the client.
+  directory, within its checkout or, above the checkout, in a directory in no
+  repository (where there is none, the request names no project and the router
+  chooses: [ADR 0024](adr/0024-a-run-without-project-documents.md)), and the
+  caller is whoever the system says runs the client.
 * An alias is one more prefix for the hook, the same for both clients:
   `agent-router-hook --client codex --prefix autoroute --prefix autoroutuj`.
 
@@ -443,9 +446,31 @@ never writes an MCP entry at user scope, and `agent-router client install`
 does not write a client's own file either: each client rewrites that file
 while it runs, so the entry is added with the client's command.
 
-To route in every repository of the machine without committing anything to
-them, the operator keeps one project in a directory of their own and binds the
-directory ([ADR 0019](adr/0019-a-project-the-operator-holds.md)):
+To route anywhere on the machine without committing anything, the operator
+names a default project in the trusted policy, one of its grants
+([ADR 0024](adr/0024-a-run-without-project-documents.md)):
+
+```yaml
+# trusted-policy.yaml
+grants:
+- project: anywhere
+  principals: [me]
+default_project: anywhere
+```
+
+No binding and no project file is needed. A request from a directory with no
+`.agent-router/project.yaml` at or above it names no project; the router runs
+it under the project that binds the checkout, or else under `anywhere`, with
+the trusted policy as it is and no checks. A checkout that commits its own
+project documents is routed under `anywhere` narrowed by them, unless they name
+a project the operator grants on its own: then it is refused until it is bound.
+The router's own directories are never a workspace. A directory in no repository is routed too:
+the router reads it into a commit of its own, and a plan that changes its files
+does so in one step.
+
+The earlier way still works and is deprecated: the operator keeps one project
+in a directory of their own and binds the directory
+([ADR 0019](adr/0019-a-project-the-operator-holds.md)):
 
 ```yaml
 # bindings.local.yaml

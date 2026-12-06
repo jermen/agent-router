@@ -139,7 +139,7 @@
   "$id": "urn:agent-router:schema:v1:TaskRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Untrusted input of ``task_submit``.\n\n``project`` selects one of the caller's authorized bindings and never grants\naccess. Identity, tenant, lineage, risk and approvals are not part of the\nrequest: a document that tries to supply them does not validate.",
+  "description": "Untrusted input of ``task_submit``.\n\n``project`` selects one of the caller's authorized bindings and never grants\naccess. Without it the router takes the project that applies where the\nrequest was made, or the operator's default where none does (ADR 0024).\nIdentity, tenant, lineage, risk and approvals are not part of the request:\na document that tries to supply them does not validate.",
   "properties": {
     "budget": {
       "anyOf": [
@@ -169,9 +169,17 @@
       "$ref": "#/$defs/Mode"
     },
     "project": {
-      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
-      "title": "Project",
-      "type": "string"
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Project"
     },
     "task": {
       "$ref": "#/$defs/TaskSpec"
@@ -184,7 +192,6 @@
     "contract_version",
     "mode",
     "task",
-    "project",
     "workspace",
     "idempotency_key",
     "client"

@@ -7,7 +7,8 @@ is put in the words the session and the person read.
 
 Nothing of the request is the model's. The mode is the phrase's, the task is
 the text after it, the budget is an amount typed with the command, the project
-is the one the working directory lies in, and the caller is whoever the
+is the one the working directory lies in (or none, left to the router, where it
+lies in none), and the caller is whoever the
 supervisor finds at the other end of its socket. The session's model first
 hears of the task when it is told the run that has it.
 
@@ -59,7 +60,22 @@ from .notes import Busy, Note, Said, Unreadable
 _MAX_PROJECT_FILE = 256 * 1024
 
 
-def project_of(cwd: str) -> str:
+def _dangling(definition: Path) -> bool:
+    """Whether a project file that cannot be opened is there all the same: it, or the
+    directory it is in, is a link that leads nowhere. Nothing there is no project; a link
+    there is one that cannot be read."""
+    if os.path.lexists(definition):
+        return True
+    holder = definition.parent
+    return os.path.lexists(holder) and not os.path.exists(holder)
+
+
+def _in_repository(directory: Path) -> bool:
+    """Whether a directory is or lies in a checkout, by a ``.git`` of any kind at or above."""
+    return any(os.path.lexists(place / ".git") for place in (directory, *directory.parents))
+
+
+def project_of(cwd: str) -> str | None:
     """The project a working directory lies in: the nearest ``.agent-router/project.yaml``.
 
     It only selects. The router reads the project's documents itself, from the
@@ -67,21 +83,41 @@ def project_of(cwd: str) -> str:
     this caller may use the project and the directory (``Configuration.pin``).
     The directories looked in are those of the working directory's real path,
     links resolved, as the router resolves it: a link to a checkout finds the
-    checkout's project, not one above the link. Raises ``Refused``.
+    checkout's project, not one above the link. Above the top of the checkout
+    it starts in, only a directory in no repository is looked in (an operator's,
+    ADR 0019): a file of an enclosing repository is not this checkout's. ``None``
+    where there is none: the router takes the project a binding names, or its
+    default (ADR 0024).
+    Raises ``Refused`` for a file that names no project or cannot be read.
     """
     try:
         start = Path(os.path.realpath(cwd))
     except OSError:
         start = Path(cwd)
+    left = False  # whether the search has passed the top of the checkout it started in
     for directory in (start, *start.parents):
+        if left and _in_repository(directory):
+            # Another repository's file says nothing of this checkout: the router selects.
+            return None
+        left = left or os.path.lexists(directory / ".git")
         definition = directory / PROJECT_FILE
         try:
             with open(definition, "rb") as handle:
                 text = handle.read(_MAX_PROJECT_FILE + 1)
         except (FileNotFoundError, NotADirectoryError):
-            continue
+            if not _dangling(definition):
+                continue
+            raise refusal(
+                ErrorCode.INVALID_CONFIGURATION,
+                f"{PROJECT_FILE} of this directory is a link that leads nowhere",
+            ) from None
         except OSError:
-            break
+            # Whether this directory is in a project is not known: leaving the project out
+            # would let the router choose for a person who may be in one.
+            raise refusal(
+                ErrorCode.INVALID_CONFIGURATION,
+                f"{PROJECT_FILE} of this directory cannot be read",
+            ) from None
         try:
             document = yaml.safe_load(text) if len(text) <= _MAX_PROJECT_FILE else None
         except yaml.YAMLError:
@@ -93,11 +129,7 @@ def project_of(cwd: str) -> str:
                 f"{PROJECT_FILE} of this directory does not name its project",
             )
         return name
-    raise refusal(
-        ErrorCode.PROJECT_NOT_AUTHORIZED,
-        f"this directory is in no project that is set up for routing (no {PROJECT_FILE} here "
-        "or above)",
-    )
+    return None
 
 
 def request(
@@ -130,11 +162,13 @@ def request(
         "contract_version": "1",
         "mode": found.mode,
         "task": {"jira_key": found.jira_key, "text": found.text},
-        "project": project_of(cwd),
         "workspace": {"cwd": cwd},
         "idempotency_key": key,
         "client": {"name": client, "version": version, "bundle_version": bundle_version},
     }
+    project = project_of(cwd)
+    if project is not None:
+        document["project"] = project
     if found.budget_usd is not None:
         document["budget"] = {"max_cost_usd": str(found.budget_usd)}
     try:
@@ -174,12 +208,17 @@ def replay(asked: TaskRequest, installation: str | os.PathLike[str], router: str
 NOT_ASKED = "The hook failed or ran out of time before it had asked a router."
 
 
+def _project(asked: TaskRequest) -> str:
+    """The project of a request in the words of a message."""
+    return f"project {asked.project}" if asked.project else "project chosen by the router"
+
+
 def routed(answer: SubmitResponse, asked: TaskRequest, installation: str | os.PathLike[str]) -> str:
     """What the session is told about a prompt the router took."""
     again = "" if answer.created else " It is the run this prompt already started; no second one."
     return (
         f"[agent-router] The user's prompt was handed to the agent router as run "
-        f"{answer.run_id} (mode {answer.mode.value}, project {asked.project}).{again}\n"
+        f"{answer.run_id} (mode {answer.mode.value}, {_project(asked)}).{again}\n"
         "The router carries the task out under its own policy, with its own agents. Do not "
         "do the task yourself, and do not read, change or run anything for it.\n"
         f"Tell the user the run id. Then follow the run with the agent-router tools: "
@@ -198,7 +237,7 @@ def handed_over(
     again = "" if answer.created else " It is the run this prompt already started."
     return (
         f"agent-router: routed as run {answer.run_id} (mode {answer.mode.value}, "
-        f"project {asked.project}).{again}\n"
+        f"{_project(asked)}).{again}\n"
         "This session was not given the task. Follow the run by asking for it, or with: "
         + command_line(installation, "status", answer.run_id)
     )

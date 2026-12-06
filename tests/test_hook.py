@@ -314,12 +314,22 @@ def test_what_the_router_refuses_stops_the_prompt_with_the_blocker(served: Serve
     assert reason.startswith("agent-router: not routed (mode_not_allowed). ")
     assert "This prompt started no run, and the task was not started another way." in reason
     assert "will be refused again" in reason
-    # A directory that is in no project, and one whose project file says nothing.
+    # A directory that is in no project is sent naming none, for the router to judge
+    # (ADR 0024); this one's ledger knows it as no workspace. One whose project file says
+    # nothing is no request at all.
     outside = served.installation.repository.parent
+    sent: list[TaskRequest] = []
+
+    class Recording:
+        def submit(self, request: TaskRequest) -> SubmitResponse:
+            sent.append(request)
+            return served.tasks.submit(request)
+
     reason = stopped(
-        hook.run(CLAUDE, claude(served, "autoroute OPS-1", cwd=str(outside)), Never())[1]
+        hook.run(CLAUDE, claude(served, "autoroute OPS-1", cwd=str(outside)), Recording())[1]
     )
-    assert "(project_not_authorized)" in reason and PROJECT_FILE in reason
+    assert "(workspace_not_authorized)" in reason
+    assert [one.project for one in sent] == [None]
     for cwd in (None, "relative/path", 7):
         reason = stopped(hook.run(CLAUDE, claude(served, "autoroute OPS-1", cwd=cwd), Never())[1])
         assert "(invalid_request)" in reason
@@ -344,7 +354,8 @@ def test_a_project_is_the_nearest_definition_above_the_directory(tmp_path: Path)
     inner = outer / "services" / "billing"
     deep = inner / "src" / "pkg"
     deep.mkdir(parents=True)
-    assert refused(deep) is ErrorCode.PROJECT_NOT_AUTHORIZED
+    # None above: the router is to choose (ADR 0024).
+    assert project_of(str(deep)) is None
     (outer / ".agent-router").mkdir()
     (outer / PROJECT_FILE).write_text("project: infra\n")
     assert project_of(str(deep)) == project_of(str(outer)) == "infra"
@@ -356,6 +367,96 @@ def test_a_project_is_the_nearest_definition_above_the_directory(tmp_path: Path)
         (inner / PROJECT_FILE).write_text(text)
         assert refused(deep) is ErrorCode.INVALID_CONFIGURATION
         assert project_of(str(outer)) == "infra"
+    # One that cannot be read is not taken for none: the project is not known. A link that
+    # leads to itself, or a directory at its name, cannot be read by root either.
+    definition = inner / PROJECT_FILE
+    definition.unlink()
+    definition.symlink_to(definition.name)
+    assert refused(deep) is ErrorCode.INVALID_CONFIGURATION
+    definition.unlink()
+    definition.mkdir()
+    assert refused(deep) is ErrorCode.INVALID_CONFIGURATION
+    definition.rmdir()
+    definition.write_text("project: billing\n")
+    if os.geteuid() != 0:  # root reads a file of mode 000
+        definition.chmod(0o000)
+        try:
+            assert refused(deep) is ErrorCode.INVALID_CONFIGURATION
+        finally:
+            definition.chmod(0o600)
+    assert project_of(str(deep)) == "billing"
+
+
+def test_a_project_file_that_leads_nowhere_is_not_taken_for_none(tmp_path: Path) -> None:
+    """A link at the project file's name, or at its directory's, that leads nowhere is a
+    file that cannot be read: not none, and not the project above it either."""
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    (outer / ".agent-router").mkdir()
+    (outer / PROJECT_FILE).write_text("project: infra\n")
+    (inner / ".agent-router").mkdir()
+    (inner / PROJECT_FILE).symlink_to(tmp_path / "missing")
+    with pytest.raises(Refused) as refused:
+        project_of(str(inner))
+    assert refused.value.error.code is ErrorCode.INVALID_CONFIGURATION
+    (inner / PROJECT_FILE).unlink()
+    (inner / ".agent-router").rmdir()
+    (inner / ".agent-router").symlink_to(tmp_path / "gone")
+    with pytest.raises(Refused) as refused:
+        project_of(str(inner))
+    assert refused.value.error.code is ErrorCode.INVALID_CONFIGURATION
+    (inner / ".agent-router").unlink()
+    assert project_of(str(inner)) == "infra"
+
+
+def _repository_at(where: Path) -> None:
+    where.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(where)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(where),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+        check=True,
+    )
+
+
+def test_a_checkout_in_another_one_is_not_the_other_s_project(tmp_path: Path) -> None:
+    """Above the top of the checkout it starts in, the hook looks only in directories in no
+    repository (an operator's): a file of the repository around it is not this one's."""
+    outer = tmp_path / "outer"
+    _repository_at(outer)
+    (outer / ".agent-router").mkdir()
+    (outer / PROJECT_FILE).write_text("project: notes\n")
+    (outer / "vendor" / "lib").mkdir(parents=True)
+    assert project_of(str(outer / "vendor" / "lib")) == "notes"
+    _repository_at(outer / "vendor" / "inner")
+    (outer / "vendor" / "inner" / "src").mkdir()
+    assert project_of(str(outer / "vendor" / "inner" / "src")) is None
+    _repository_at(outer / "vendor" / "inner" / "deeper")
+    assert project_of(str(outer / "vendor" / "inner" / "deeper")) is None
+    subprocess.run(
+        ["git", "-C", str(outer), "worktree", "add", "-q", "-b", "side", str(outer / "side")],
+        check=True,
+    )
+    assert project_of(str(outer / "side")) is None
+    # A directory in no repository above a checkout, the operator's, still names it.
+    operators = tmp_path / "operators"
+    (operators / ".agent-router").mkdir(parents=True)
+    (operators / PROJECT_FILE).write_text("project: infra\n")
+    _repository_at(operators / "repo")
+    assert project_of(str(operators / "repo")) == "infra"
 
 
 class Broken:
@@ -628,16 +729,16 @@ def test_the_hook_run_again_for_a_prompt_goes_by_what_its_earlier_run_left(
     assert replayed(reason) == first and refusing.asked == 1
     assert "This run was refused (router_unavailable): nobody there" in reason
     assert "does not say what became of the earlier one" in reason
-    # Nor is a run that could not even make the request, with its project gone.
+    # Nor is a run that could not even make the request, its project file naming none.
     definition = served.installation.repository / PROJECT_FILE
     kept = definition.read_bytes()
-    definition.unlink()
+    definition.write_text("project: [infra]\n")
     reason = stopped(hook.run(here, event, Never())[1])
     # It has no request to hold against the note, so it speaks of the key's
     # earlier use, names no router's refusal, and gives the same command.
     assert reason.startswith(
         "agent-router: nothing was sent by this run of the hook. The request of this prompt "
-        "could not be made (project_not_authorized): "
+        "could not be made (invalid_configuration): "
     )
     assert "and has no answer that this machine knows of." in reason
     assert "Whether this prompt is that request could not be told" in reason
@@ -1581,14 +1682,15 @@ def test_the_hook_sends_nothing_under_a_key_that_is_another_requests(
     # has nothing to hold against the note: the run is named as the earlier
     # use of the key, never as this prompt, and no router is said to have refused.
     outside = tmp_path / "no-project"
-    outside.mkdir()
+    (outside / ".agent-router").mkdir(parents=True)
+    (outside / PROJECT_FILE).write_text("project: [infra]\n")
     nowhere = claude(served, "autoroute OPS-1240", cwd=str(outside))
     assert key_for("claude-code", json.loads(nowhere)) == key_for("claude-code", json.loads(event))
 
     def unmatched(reason: str) -> None:
         assert reason.startswith(
             "agent-router: nothing was sent by this run of the hook. The request of this "
-            "prompt could not be made (project_not_authorized): "
+            "prompt could not be made (invalid_configuration): "
         )
         assert (
             "The key of this prompt was used before, for a request that went to the router "
@@ -2283,7 +2385,7 @@ def test_the_deadline_is_for_everything_after_the_prompt_was_recognized(
     event = claude(served, "autoroute OPS-1240")
     lookup = routing.project_of
 
-    def slow_lookup(cwd: str) -> str:
+    def slow_lookup(cwd: str) -> str | None:
         time.sleep(3)
         return lookup(cwd)
 

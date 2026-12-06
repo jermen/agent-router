@@ -86,7 +86,9 @@ def test_a_session_gets_tools_to_follow_a_run_and_none_to_start_one(served: Serv
     assert "Where the block did come" in told and "do not call task_submit" in told
     submit = with_submit[0].input_schema
     assert "$ref" not in json.dumps(submit) and submit["additionalProperties"] is False
-    assert {"mode", "task", "project", "workspace", "idempotency_key"} <= set(submit["required"])
+    assert {"mode", "task", "workspace", "idempotency_key"} <= set(submit["required"])
+    # A project may be named, or left to the router (ADR 0024).
+    assert "project" in submit["properties"] and "project" not in submit["required"]
     assert submit["properties"]["task"]["additionalProperties"] is False
     # Nothing in a request can say who asks.
     assert not {"principal", "tenant", "caller"} & set(submit["properties"])

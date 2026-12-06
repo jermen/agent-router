@@ -55,7 +55,8 @@ with nothing but what the user typed:
 - `task`: `jira_key` when the task begins with a Jira key such as `OPS-1240`,
   and `text` with the rest exactly as typed (one of the two is enough)
 - `project`: the value of `project:` in the nearest `.agent-router/project.yaml`
-  at or above the working directory
+  at or above the working directory; leave it out when there is none, and the
+  router chooses
 - `workspace`: `{"cwd": "<the working directory>"}`
 - `idempotency_key`: 32 random hexadecimal characters, the same if you retry this call
 - `client`: `{"name": "claude-code"}` or `{"name": "codex"}`, with `"version": "unknown"`

@@ -366,6 +366,19 @@
       "title": "Contract Version",
       "type": "string"
     },
+    "default_project": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Default Project"
+    },
     "grants": {
       "items": {
         "$ref": "#/$defs/ProjectGrant"

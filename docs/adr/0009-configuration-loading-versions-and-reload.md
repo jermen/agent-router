@@ -1,6 +1,6 @@
 # ADR 0009: Configuration loading, versions and reload
 
-Status: accepted (TCD-63); a project bound by a directory is read from the operator's files instead ([ADR 0019](0019-a-project-the-operator-holds.md))
+Status: accepted (TCD-63); a project bound by a directory is read from the operator's files instead ([ADR 0019](0019-a-project-the-operator-holds.md)); amended by [ADR 0024](0024-a-run-without-project-documents.md): the trusted policy may name a default project, whose documents the router makes
 
 ## Context
 
@@ -41,7 +41,10 @@ read from the object store at one full commit ID, so that:
   protocol outright, on the git of the CI image (2.39.5);
 * only a regular file counts. A symbolic link, a submodule or a missing file is a
   refusal, and there is no default policy: a repository that says nothing has not
-  opted in.
+  opted in. Amended by [ADR 0024](0024-a-run-without-project-documents.md): where
+  the operator names a default project in the trusted policy, a repository that
+  no project binds is that project's, narrowed by its own documents where it
+  commits both.
 
 Git runs with a minimal environment (no `GIT_*` variable of the caller), a time
 limit, and without optional locks or a file-system monitor. An error from git
@@ -181,7 +184,9 @@ default of a field never changes.
   advice: an admission compares again under the lock.
 * The operator's versions are recorded when a configuration is accepted, at
   start or by a reload. A project's versions are recorded when a request is
-  accepted for that commit, after every other check has passed. A look at a
+  accepted for that commit, after every other check has passed (since
+  [ADR 0024](0024-a-run-without-project-documents.md): in the step in which the
+  ledger records the new run, `Configuration.keep`, so a replay records nothing). A look at a
   configuration (`config check`, `config project`) compares and records nothing,
   and neither does a request that is refused by a check, so a draft can be
   amended under one version until a run was pinned to it. One refusal is

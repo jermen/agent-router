@@ -1,6 +1,6 @@
 # ADR 0019: A project the operator holds, for every repository below a directory
 
-Status: accepted (TCD-75)
+Status: accepted (TCD-75); amended by [ADR 0024](0024-a-run-without-project-documents.md): with a default project in the trusted policy, `under` and the operator's project are not needed and are deprecated; they keep working
 
 ## Context
 

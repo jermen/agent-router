@@ -1,0 +1,26 @@
+contract_version: '1'
+project: infra
+version: '1'
+allowed_manufacturers:
+- anthropic
+- openai
+# Of the models the rest allows, only these two (ADR 0024).
+allowed_models:
+- claude-sonnet
+- gpt-codex
+max_sensitivity: internal
+profiles:
+- profile: reviewer
+  capabilities:
+  - read-repo
+budget:
+  max_cost_usd: '5.00'
+  max_agent_runs: 12
+  max_parallel: 3
+review_from: low
+risk_floors:
+- id: network-edge
+  min_risk: medium
+  reason: Touches modules/network
+  paths:
+  - modules/network/**

@@ -27,7 +27,12 @@ import yaml
 from agent_router.budget import Scope
 from agent_router.budget.store import USAGE_FILE, SqliteUsageStore
 from agent_router.config import ConfigStore, Configuration
-from agent_router.config.repository import POLICY_FILE, PROJECT_FILE, GitDirectory, toplevel
+from agent_router.config.repository import (
+    POLICY_FILE,
+    PROJECT_FILE,
+    GitDirectory,
+    workspace_root,
+)
 from agent_router.config.snapshot import BINDINGS_FILE, REGISTRY_FILE, TRUSTED_POLICY_FILE
 from agent_router.contracts import Principal
 from agent_router.contracts.api import ErrorCode, RunState
@@ -336,7 +341,7 @@ def machine(
         project_config="0",
         project_policy="0",
     )
-    ledger = SqliteStore(file, {}, unpinned, toplevel).open()
+    ledger = SqliteStore(file, {}, unpinned, workspace_root).open()
     configuration = Configuration(store)
     budgets = Recorded(file, ledger)
     executor = Executor(
@@ -837,7 +842,7 @@ def test_a_run_under_way_when_its_supervisor_ended_is_failed_on_the_next_start(
         project_config="0",
         project_policy="0",
     )
-    later = SqliteStore(file, {}, versions, toplevel).open()
+    later = SqliteStore(file, {}, versions, workspace_root).open()
     later.recover(NOW, lambda *_: "unknown")
     alice = Caller(Principal(id="alice", tenant="acme", auth="local_process"))
     status = later.status(alice, submitted.run_id, NOW)
@@ -1964,9 +1969,11 @@ def test_a_queued_run_goes_only_to_the_repository_it_was_accepted_for(tmp_path: 
     moved = tmp_path / "moved-git"
     (here.repository / ".git").rename(moved)
     (here.repository / ".git").write_text(f"gitdir: {moved}\n")
-    # Asked again under the same key, the run keeps what it was accepted with.
-    again = here.served.submit(request)
-    assert (again.run_id, again.created) == (submitted.run_id, False)
+    # Asked again under the same key, the request leads to another git directory: the run
+    # is not its answer (ADR 0024), and keeps what it was accepted with.
+    with pytest.raises(Refused) as refused:
+        here.served.submit(request)
+    assert refused.value.error.code is ErrorCode.PROJECT_NOT_AUTHORIZED
     assert here.ledger.read_note(submitted.run_id, REPOSITORY_NOTE) == kept
     _restarted(here).execute(submitted.run_id, threading.Event())
     result = here.served.result(submitted.run_id)

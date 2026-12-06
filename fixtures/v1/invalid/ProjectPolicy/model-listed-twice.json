@@ -1,0 +1,15 @@
+{
+  "why": "A model is listed once.",
+  "base": "infra-narrowing.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/allowed_models",
+      "value": [
+        "claude-sonnet",
+        "claude-sonnet"
+      ]
+    }
+  ],
+  "error": "allowed_models lists a model twice"
+}

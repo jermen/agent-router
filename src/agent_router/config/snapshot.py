@@ -202,6 +202,17 @@ def cross_problems(
                     "machine",
                 )
             )
+        if binding.project == trusted.default_project:
+            # The default has no documents: a binding would give its name documents of a
+            # repository or of the operator's, and one version two contents (ADR 0024).
+            problems.append(
+                Problem(
+                    BINDINGS_FILE,
+                    f"projects/{index}/project",
+                    f"project '{binding.project}' is the trusted policy's default_project, "
+                    "which is bound to no workspace",
+                )
+            )
     return problems
 
 

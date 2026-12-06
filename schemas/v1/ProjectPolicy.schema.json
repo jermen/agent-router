@@ -177,6 +177,23 @@
       "default": null,
       "title": "Allowed Manufacturers"
     },
+    "allowed_models": {
+      "anyOf": [
+        {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Allowed Models"
+    },
     "allowed_modes": {
       "anyOf": [
         {
