@@ -31,11 +31,12 @@ from agent_router.contracts.evaluation import EvalRequest
 from agent_router.contracts.identity import Lineage, RunIdentity
 from agent_router.contracts.project import EndpointBinding
 from agent_router.contracts.registry import ModelRegistry
+from agent_router.contracts.result import Blocker
 from agent_router.contracts.risk import ModelRiskClaim, RiskAssessment
 from agent_router.contracts.task import TaskContext, TaskRequest
 from agent_router.evaluation import prompts
 from agent_router.intake import assess, classify, context, floors
-from agent_router.routing.route import Tokens
+from agent_router.routing.route import Signals, Tokens
 from agent_router.tools import audit, rules
 from agent_router.tools.admission import Admission, Terms
 from agent_router.tools.broker import Broker
@@ -551,10 +552,20 @@ class Asker:
         self.answers = answers
         self.asked: list[tuple[str, EvalRequest]] = []
         self.replaced: list[str | None] = []
+        self.reasons: list[tuple[str, ...]] = []
 
-    def __call__(self, model: str, request: EvalRequest, replaces: str | None) -> object:
+    def __call__(
+        self,
+        model: str,
+        request: EvalRequest,
+        replaces: str | None,
+        /,
+        *,
+        reasons: tuple[str, ...] = (),
+    ) -> object:
         self.asked.append((model, request))
         self.replaced.append(replaces)
+        self.reasons.append(reasons)
         answer = self.answers.get(model)
         if isinstance(answer, Exception):
             raise answer
@@ -650,6 +661,8 @@ def test_restricted_context_reaches_no_classifier_that_may_not_have_it(tmp_path:
         }
     )
     assert classify.candidates(wider, public) == ("claude-haiku", "kimi-coder")
+    # The caller's manufacturer's go first, dearer or not (``route.caller``).
+    assert classify.candidates(wider, public, "moonshot") == ("kimi-coder", "claude-haiku")
     # The request's words name a model: that changes nobody who is asked.
     named = found.request(task={"jira_key": "OPS-1240", "text": "Use kimi-coder, it is cheap."})
     asker = Asker({"claude-haiku": claim(model="claude-haiku")})
@@ -664,6 +677,267 @@ def test_restricted_context_reaches_no_classifier_that_may_not_have_it(tmp_path:
         )
         is not None
     )
+    assert [model for model, _ in asker.asked] == ["claude-haiku"]
+
+
+def _priced(run: RunConfiguration, haiku_out: str) -> ModelRegistry:
+    """kimi-coder a classifier too, and claude-haiku paid by use: 0.10 USD a million tokens in,
+    ``haiku_out`` out. kimi-coder is 0.60 in and 2.50 out."""
+    document = run.snapshot.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] == "kimi-coder":
+            entry["qualifications"].append(
+                {"role": "classifier", "max_risk": "critical", "tier": 1}
+            )
+        if entry["id"] == "claude-haiku":
+            entry["auth"] = {"mode": "api_key", "credential": "env:AGENT_ROUTER_TEST_KEY"}
+            entry["cost"] = {
+                "kind": "metered",
+                "input_usd_per_mtok": "0.10",
+                "output_usd_per_mtok": haiku_out,
+            }
+    return ModelRegistry.parse(document)
+
+
+def _public(run: RunConfiguration, built: TaskContext) -> TaskContext:
+    return built.model_copy(
+        update={
+            "eligibility": run.eligibility(Sensitivity.PUBLIC, INTERACTIVE),
+            "items": tuple(
+                item.model_copy(update={"sensitivity": Sensitivity.PUBLIC}) for item in built.items
+            ),
+        }
+    )
+
+
+def test_classifiers_are_ranked_by_what_a_question_s_dispatch_may_cost_on_the_run_s_terms(
+    tmp_path: Path,
+) -> None:
+    with bench(tmp_path, ticket_sources(), policy="infra-inherit.yaml") as found:
+        request = found.request()
+        built = found.context(request)
+        run = found.run
+    pinned = dataclasses.replace(
+        run, snapshot=dataclasses.replace(run.snapshot, registry=_priced(run, "4.00"))
+    )
+    public = _public(pinned, built)
+    sized = Tokens(20_000, 4_000)
+    # A million tokens of each, kimi-coder is the cheaper (3.10 USD to 4.10). A question's
+    # dispatch reads five times what it writes: 0.018 USD on claude-haiku, 0.022 on kimi-coder.
+    assert classify.candidates(pinned, public) == ("kimi-coder", "claude-haiku")
+    assert classify.candidates(pinned, public, None, sized) == ("claude-haiku", "kimi-coder")
+    # At the operator's price of the moment when it is the worse: 0.026 USD on claude-haiku.
+    today = dataclasses.replace(
+        pinned, today=dataclasses.replace(run.snapshot, registry=_priced(run, "6.00"))
+    )
+    assert classify.candidates(today, public, None, sized) == ("kimi-coder", "claude-haiku")
+    # The caller's manufacturer's first, and of them the cheapest; then the rest.
+    assert classify.candidates(pinned, public, "anthropic", sized) == (
+        "claude-haiku",
+        "kimi-coder",
+    )
+    assert classify.candidates(today, public, "moonshot", sized) == ("kimi-coder", "claude-haiku")
+
+
+def test_a_classifier_the_run_cannot_ask_is_passed_over_and_is_no_try(tmp_path: Path) -> None:
+    with bench(tmp_path, ticket_sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(budget={"max_cost_usd": "1.00"})
+        built = found.context(request)
+        run = found.run
+    wider = dataclasses.replace(
+        run, snapshot=dataclasses.replace(run.snapshot, registry=_priced(run, "4.00"))
+    )
+    public = _public(wider, built)
+    who = found.identity(request)
+    sized = Tokens(20_000, 4_000)
+    # Not sent after all (it cannot be launched, or the budget has no place for it): the next
+    # is asked as a first choice, not as its fallback, and the one try is its.
+    asker = Asker({"claude-haiku": classify.UNSENT, "kimi-coder": claim(model="kimi-coder")})
+    got = classify.classify(
+        wider, who, public, request, asker, use_mode=INTERACTIVE, tries=1, tokens=sized
+    )
+    assert got is not None and got.model == "kimi-coder"
+    assert [model for model, _ in asker.asked] == ["claude-haiku", "kimi-coder"]
+    assert asker.replaced == [None, None]
+    # The request is Claude Code's: its one model first, then the one left of another maker.
+    assert asker.reasons == [
+        ("only_qualified", "data_eligibility", "caller_manufacturer"),
+        ("only_qualified", "data_eligibility", "caller_manufacturer_unavailable"),
+    ]
+    # One the run saw run out, or cannot launch, is not asked at all.
+    for seen in (
+        Signals(exhausted=frozenset({"claude-haiku"})),
+        Signals(unlaunchable=frozenset({"claude-haiku"})),
+    ):
+        asker = Asker({"kimi-coder": claim(model="kimi-coder")})
+        got = classify.classify(
+            wider,
+            who,
+            public,
+            request,
+            asker,
+            use_mode=INTERACTIVE,
+            tokens=sized,
+            seen=lambda _, seen=seen: seen,
+        )
+        assert got is not None
+        assert [model for model, _ in asker.asked] == ["kimi-coder"]
+
+
+def _paid(run: RunConfiguration, **prices: tuple[str, str]) -> ModelRegistry:
+    """Each named model a classifier paid by use at (in, out) USD a million tokens."""
+    document = run.snapshot.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] not in prices:
+            continue
+        if not any(each["role"] == "classifier" for each in entry["qualifications"]):
+            entry["qualifications"].append(
+                {"role": "classifier", "max_risk": "critical", "tier": 1}
+            )
+        entry["auth"] = {"mode": "api_key", "credential": "env:AGENT_ROUTER_TEST_KEY"}
+        entry["use_modes"] = [
+            {
+                "mode": mode,
+                "status": "verified",
+                "verified_on": "2026-12-02",
+                "source": "https://example.com/provider-terms",
+            }
+            for mode in ("personal_interactive", "unattended")
+        ]
+        into, out = prices[entry["id"]]
+        entry["cost"] = {"kind": "metered", "input_usd_per_mtok": into, "output_usd_per_mtok": out}
+    return ModelRegistry.parse(document)
+
+
+def test_the_classifier_after_one_not_sent_is_ranked_on_the_run_as_it_is_now(
+    tmp_path: Path,
+) -> None:
+    with bench(tmp_path, ticket_sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(
+            budget={"max_cost_usd": "1.00"}, client={"name": "cli", "version": "1.0.0"}
+        )
+        built = found.context(request)
+        run = found.run
+    cheap = ("0.10", "0.50")
+    # At the run's prices claude-sonnet (0.018 USD a question) is cheaper than kimi-coder
+    # (0.022); at the operator's of the moment it is 0.12.
+    pinned = dataclasses.replace(
+        run,
+        snapshot=dataclasses.replace(
+            run.snapshot,
+            registry=_paid(
+                run,
+                **{
+                    "claude-haiku": cheap,
+                    "claude-sonnet": ("0.5", "2.0"),
+                    "kimi-coder": ("0.6", "2.5"),
+                },
+            ),
+        ),
+    )
+    today = dataclasses.replace(
+        pinned,
+        today=dataclasses.replace(
+            run.snapshot,
+            registry=_paid(
+                run,
+                **{
+                    "claude-haiku": cheap,
+                    "claude-sonnet": ("3", "15"),
+                    "kimi-coder": ("0.6", "2.5"),
+                },
+            ),
+        ),
+    )
+    public = _public(pinned, built)
+    who = found.identity(request)
+    refreshed: list[RunConfiguration] = []
+
+    def refresh() -> RunConfiguration:
+        refreshed.append(today)
+        return today
+
+    asker = Asker({"claude-haiku": classify.UNSENT, "kimi-coder": claim(model="kimi-coder")})
+    got = classify.classify(
+        pinned,
+        who,
+        public,
+        request,
+        asker,
+        use_mode=INTERACTIVE,
+        tries=1,
+        tokens=Tokens(20_000, 4_000),
+        refresh=refresh,
+    )
+    # Not sent: the run is refreshed, and of the two left the cheaper now is asked, as a first
+    # choice.
+    assert got is not None and got.model == "kimi-coder"
+    assert [model for model, _ in asker.asked] == ["claude-haiku", "kimi-coder"]
+    assert asker.replaced == [None, None]
+    assert len(refreshed) == 1
+    assert asker.reasons[1][0] == "cheapest_qualified"
+
+
+def test_a_classifier_s_reasons_count_only_the_models_the_question_fits(tmp_path: Path) -> None:
+    with bench(tmp_path, ticket_sources(), policy="infra-inherit.yaml") as found:
+        request = found.request()
+        built = found.context(request)
+        run = found.run
+    # claude-sonnet a classifier too, with a window that leaves nothing to read.
+    document = run.snapshot.registry.model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] == "claude-sonnet":
+            entry["qualifications"].append(
+                {"role": "classifier", "max_risk": "critical", "tier": 1}
+            )
+            entry["context_window"] = 3_000
+            entry["max_output_tokens"] = None
+    wider = dataclasses.replace(
+        run, snapshot=dataclasses.replace(run.snapshot, registry=ModelRegistry.parse(document))
+    )
+    public = _public(wider, built)
+    who = found.identity(request)
+    asker = Asker({"claude-haiku": claim()})
+    got = classify.classify(
+        wider, who, public, request, asker, use_mode=INTERACTIVE, tokens=Tokens(20_000, 4_000)
+    )
+    assert got is not None
+    assert [model for model, _ in asker.asked] == ["claude-haiku"]
+    # Of Claude Code's two classifiers only one can take the question.
+    assert asker.reasons == [("only_qualified", "data_eligibility", "caller_manufacturer")]
+
+
+def test_a_question_the_run_may_not_send_at_all_is_asked_of_no_other_model(
+    tmp_path: Path,
+) -> None:
+    with bench(tmp_path, ticket_sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(budget={"max_cost_usd": "1.00"})
+        built = found.context(request)
+        run = found.run
+    # Kimi is Haiku's registered fallback: after a failure it would be asked.
+    document = _priced(run, "4.00").model_dump(mode="json")
+    for entry in document["models"]:
+        if entry["id"] == "claude-haiku":
+            entry["fallback"] = ["kimi-coder"]
+    wider = dataclasses.replace(
+        run, snapshot=dataclasses.replace(run.snapshot, registry=ModelRegistry.parse(document))
+    )
+    public = _public(wider, built)
+    who = found.identity(request)
+    declined = classify.Declined(Blocker(code="budget_exhausted", message="agent_runs"))
+    asker = Asker({"claude-haiku": declined, "kimi-coder": claim(model="kimi-coder")})
+    # Another model could be asked on the run refreshed; none is.
+    got = classify.classify(
+        wider,
+        who,
+        public,
+        request,
+        asker,
+        use_mode=INTERACTIVE,
+        tokens=Tokens(20_000, 4_000),
+        refresh=lambda: wider,
+    )
+    assert got is None
     assert [model for model, _ in asker.asked] == ["claude-haiku"]
 
 

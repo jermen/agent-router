@@ -112,7 +112,8 @@ def request(
     """The request a command becomes. Raises ``Refused`` when it cannot be one.
 
     ``cwd`` is where the person asked, as the client names it. ``client`` and
-    the versions are labels for telemetry; a hook is not told its client's
+    the versions are labels for telemetry, and the client also says whose
+    models the run prefers (``route.caller``); a hook is not told its client's
     version, and what it does not know it does not say.
     """
     if "\x00" in (found.text or ""):
@@ -159,7 +160,14 @@ def replay(asked: TaskRequest, installation: str | os.PathLike[str], router: str
     was sent to. A supervisor with another store at that place is then not
     asked: it would not know the key, and would start the task anew.
     """
-    return replay_of(typed(asked), asked.idempotency_key, asked.workspace.cwd, installation, router)
+    return replay_of(
+        typed(asked),
+        asked.idempotency_key,
+        asked.workspace.cwd,
+        installation,
+        router,
+        asked.client.name,
+    )
 
 
 #: Why a run of the hook that looked for its note and found nothing to go on sent nothing.

@@ -3,7 +3,8 @@
 Which models may be asked follows from the context's eligibility, decided by
 policy before any model saw the task (``TaskContext.eligibility``), and from
 the registry's qualifications for the role ``classifier``. Among those the
-cheapest known is asked first. A model is asked again whether it may have the
+caller's manufacturer's go first, then the cheapest known (``candidates``,
+ADR 0021). A model is asked again whether it may have the
 data right before it is asked (``RunConfiguration.exclusion``): what was
 eligible when the context was put together may have been withdrawn since.
 
@@ -41,26 +42,53 @@ holds it to both.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Protocol
 
 from ..config.resolve import RunConfiguration
 from ..contracts.base import Role, UseMode, sensitivity_rank
+from ..contracts.dispatch import DispatchTerms
 from ..contracts.evaluation import EvalContext, EvalInput, EvalRequest
 from ..contracts.identity import RunIdentity
 from ..contracts.redaction import tokens
+from ..contracts.result import Blocker
 from ..contracts.risk import ModelRiskClaim
 from ..contracts.task import ContextItem, TaskContext, TaskRequest
+from ..contracts.telemetry import RoutingReason
 from ..evaluation import prompts
 from ..evaluation.subject import read_answer
-from ..routing.route import Tokens, limits, sized
+from ..routing.route import Signals, Tokens, caller, expected, limits, sized
 from .context import bound, named_issues, subject_of, withheld
 
-#: Asks one model one question and gives back what the model answered, or ``None``.
-#: The third argument names the model whose attempt this one takes over from, if any.
-Ask = Callable[[str, EvalRequest, str | None], object]
+
+class Ask(Protocol):
+    """Asks one model one question and gives back what the model answered, or ``None``.
+
+    The third argument names the model whose attempt this one takes over from,
+    if any; ``reasons`` why this model was chosen, in the router's codes. The
+    cause of a fallback is the dispatcher's to add: it saw the attempt end.
+    """
+
+    def __call__(
+        self,
+        model: str,
+        question: EvalRequest,
+        replaces: str | None,
+        /,
+        *,
+        reasons: tuple[RoutingReason, ...] = (),
+    ) -> object: ...
+
+
+#: What the run observed of its models under some terms (``route.Signals``): those
+#: its dispatches saw run out of quota or be rate-limited, and those it cannot launch here.
+Seen = Callable[[DispatchTerms], Signals]
+#: What the run may still spend under a run's terms, and of that what its known mandatory
+#: work needs at least (``Executor._purse``); ``None`` when that is not known. The router's
+#: own questions prefer the caller's manufacturer only with what the work does not need.
+Purse = Callable[[RunConfiguration], tuple[Decimal, Decimal] | None]
 
 
 class Unfit:
@@ -74,6 +102,31 @@ class Unfit:
 
 
 UNFIT = Unfit()
+
+
+@dataclass(frozen=True)
+class Unsent:
+    """What an ``Ask`` gives for a model it did not send the question to after all: it cannot
+    be launched here (not bound, or paid by use through a client that cannot be held to the
+    dispatch's limits), or the budget has no money for it (``blocker``, the budget's). It is
+    no try, and nothing falls back from it: the next model is chosen as if it had not been a
+    candidate."""
+
+    blocker: Blocker | None = None
+
+
+UNSENT = Unsent()
+
+
+@dataclass(frozen=True)
+class Declined:
+    """What an ``Ask`` gives when the run may send no question now, whichever model it would
+    go to: a limit of the whole run (the number of its dispatches, or of those at once).
+    Nothing more is asked; ``blocker`` says why."""
+
+    blocker: Blocker
+
+
 #: The run as it is at this moment (``Configuration.refresh``), or ``None``: it cannot go on.
 Refresh = Callable[[], RunConfiguration | None]
 
@@ -105,24 +158,59 @@ def _price(run: RunConfiguration, model: str) -> Decimal | None:
     return None
 
 
-def candidates(run: RunConfiguration, context: TaskContext) -> tuple[str, ...]:
+def candidates(
+    run: RunConfiguration,
+    context: TaskContext,
+    prefer: str | None = None,
+    tokens: Tokens | None = None,
+    skip: frozenset[str] = frozenset(),
+) -> tuple[str, ...]:
     """The models that may be asked, the cheapest known first, in the registry's order otherwise.
 
     Eligible for the context's data, and qualified as a classifier at some
-    level: how risky the task is, is what is asked.
+    level: how risky the task is, is what is asked. The models of ``prefer``,
+    the manufacturer of the client the task came from (``route.caller``), go
+    before every other. With ``tokens``, the most a question's dispatch may
+    read and write, a model's price is the upper estimate of that dispatch
+    sized to it, at the worse word of the pinned registry and the operator's
+    of the moment (``route.expected``), as a routed dispatch is priced;
+    without, what it costs at the margin by the pinned registry. ``skip``
+    are models not to be asked: those the run saw run out, or cannot launch.
     """
-    order = {entry.id: place for place, entry in enumerate(run.snapshot.registry.models)}
     found = [
         model
         for model in context.eligibility.eligible_models
-        if run.qualified(model, Role.CLASSIFIER)
+        if model not in skip and run.qualified(model, Role.CLASSIFIER)
     ]
 
-    def cheapest(model: str) -> tuple[int, Decimal, int]:
-        price = _price(run, model)
-        return (price is None, price or Decimal(0), order.get(model, len(order)))
+    return _ranked(run, found, prefer, tokens)
 
-    return tuple(sorted(found, key=cheapest))
+
+def _cost(run: RunConfiguration, model: str, tokens: Tokens | None) -> Decimal | None:
+    """What asking ``model`` may cost (``candidates``)."""
+    if tokens is None:
+        return _price(run, model)
+    room = sized(limits(run.terms, model), tokens.input, tokens.output)
+    return None if room is None else expected(run.terms, model, room.input, room.output)
+
+
+def _ranked(
+    run: RunConfiguration, models: Sequence[str], prefer: str | None, tokens: Tokens | None
+) -> tuple[str, ...]:
+    registry = run.snapshot.registry
+    order = {entry.id: place for place, entry in enumerate(registry.models)}
+    makers = {entry.id: entry.manufacturer for entry in registry.models}
+
+    def cheapest(model: str) -> tuple[bool, bool, Decimal, int]:
+        price = _cost(run, model, tokens)
+        return (
+            prefer is not None and makers.get(model) != prefer,
+            price is None,
+            price or Decimal(0),
+            order.get(model, len(order)),
+        )
+
+    return tuple(sorted(models, key=cheapest))
 
 
 def _pieces(item_id: str, text: str) -> list[tuple[str, str]]:
@@ -299,6 +387,8 @@ def classify(
     refresh: Refresh | None = None,
     tries: int = TRIES,
     tokens: Tokens | None = None,
+    seen: Seen | None = None,
+    purse: Purse | None = None,
 ) -> ModelRiskClaim | None:
     """A claim about the request of the first model that gave one; ``None``: none did.
 
@@ -314,8 +404,18 @@ def classify(
     write, a model the question as handed is larger than for, once the limits
     are sized to it (``route.sized``), is passed over: it was not asked, so it
     is no try and nothing falls back from it.
+    So is one the asker did not send the question to (``UNSENT``); the next is
+    chosen on the run refreshed, when ``refresh`` is given. When the asker says
+    the run may send no question at all (``Declined``), none is asked. A model
+    the run saw run out of quota, or cannot launch here (``seen``), is not
+    asked. Before each model the candidates are ranked again, on the run as it
+    is then, among those the question as handed fits. A model of the caller's
+    manufacturer whose question would cost more than the run's known mandatory
+    work leaves (``purse``) is not preferred: they are ranked by cost alone.
     """
-    return _asked(run, identity, context, request, ask, use_mode, None, refresh, tries, tokens)
+    return _asked(
+        run, identity, context, request, ask, use_mode, None, refresh, tries, tokens, seen, purse
+    )
 
 
 def judge(
@@ -330,6 +430,8 @@ def judge(
     refresh: Refresh | None = None,
     tries: int = TRIES,
     tokens: Tokens | None = None,
+    seen: Seen | None = None,
+    purse: Purse | None = None,
 ) -> Judged:
     """A classifier's word on a plan or a diff admitted for this run (``context.admit``).
 
@@ -338,7 +440,9 @@ def judge(
     """
     if subject_of(context, subject) is None:
         raise ValueError("a subject is judged as an item admitted for this run")
-    claim = _asked(run, identity, context, request, ask, use_mode, subject, refresh, tries, tokens)
+    claim = _asked(
+        run, identity, context, request, ask, use_mode, subject, refresh, tries, tokens, seen, purse
+    )
     return Judged(identity.run_id, subject, claim)
 
 
@@ -353,17 +457,20 @@ def _asked(
     refresh: Refresh | None,
     tries: int,
     tokens: Tokens | None,
+    seen: Seen | None,
+    purse: Purse | None = None,
 ) -> ModelRiskClaim | None:
     bound(run, identity, request, context)
     if not 1 <= tries <= TRIES:
         raise ValueError(f"a classification asks one model, or two: {tries}")
     consent = request.budget is not None and request.budget.max_cost_usd > 0
+    prefer = caller(request)
     asked = 0
     failed: str | None = None
     stale = False
-    for model in candidates(run, context):
-        if asked >= tries:
-            break
+    #: Models chosen once: asked, passed over or not sent. None is chosen again.
+    chosen: set[str] = set()
+    while asked < tries:
         if asked or stale:
             # The first may have taken a while, or have been passed over under terms newer
             # than the run's: the next is decided on the run as it is now.
@@ -372,30 +479,44 @@ def _asked(
                 break
             bound(now, identity, request, context)
             run, stale = now, False
-        refused = run.dispatch_refusal(
-            model,
-            Role.CLASSIFIER,
-            sensitivity=context.eligibility.max_sensitivity,
-            use_mode=use_mode,
-            replaces=failed,
-            consent=consent,
-        )
-        if refused is not None:
-            continue
+        observed = seen(run.terms) if seen is not None else Signals()
+        skip = frozenset(chosen) | observed.exhausted | observed.unlaunchable
+        # A model the dispatch rule refuses now is not asked and does not count.
+        pool = [
+            model
+            for model in candidates(run, context, prefer, tokens, skip)
+            if run.dispatch_refusal(
+                model,
+                Role.CLASSIFIER,
+                sensitivity=context.eligibility.max_sensitivity,
+                use_mode=use_mode,
+                replaces=failed,
+                consent=consent,
+            )
+            is None
+        ]
         if subject is not None and withheld(run, context):
             # A plan or a diff may repeat what it was made from; once part of that is
             # no longer granted, what the subject shows is not known to be granted.
             return None
-        question = shown(run, context, request, model, subject=subject)
+        questions = {model: shown(run, context, request, model, subject=subject) for model in pool}
+        if tokens is not None:
+            # Every byte may be a token: a model its dispatch may read less on is passed over.
+            pool = [model for model in pool if _takes(run, tokens, questions[model], model)]
+        if not pool:
+            break
+        mine = prefer
+        if prefer is not None and purse is not None and _dear(run, purse, pool[0], prefer, tokens):
+            # The caller's model would take money the run's mandatory work needs: by cost alone.
+            mine = None
+            pool = list(_ranked(run, pool, None, tokens))
+        model = pool[0]
+        chosen.add(model)
+        question = questions[model]
         if not fits(question, context):
             return None
-        if tokens is not None:
-            room = sized(limits(run.terms, model), tokens.input, tokens.output)
-            if room is None or handed(question) > room.input:
-                # Every byte may be a token: more than its dispatch may read on this model.
-                continue
         try:
-            answer = ask(model, question, failed)
+            answer = ask(model, question, failed, reasons=_reasons(run, context, pool, mine))
         except Exception:
             # A model that could not be asked gave no claim. Which way it failed is the
             # dispatch's to record; here it is one answer fewer.
@@ -404,9 +525,61 @@ def _asked(
             # Too large for it under terms that changed since the run was refreshed.
             stale = True
             continue
+        if isinstance(answer, Declined):
+            return None
+        if isinstance(answer, Unsent):
+            # Nothing ran. The next is chosen on the run as it is now, when it can be asked.
+            if refresh is not None:
+                now = refresh()
+                if now is None:
+                    break
+                bound(now, identity, request, context)
+                run = now
+            continue
         asked += 1
         claim = read(answer, model)
         if claim is not None:
             return claim
         failed = model
     return None
+
+
+def _dear(
+    run: RunConfiguration, purse: Purse, model: str, prefer: str, tokens: Tokens | None
+) -> bool:
+    """Whether ``model``, of the caller's manufacturer, would take money the run's known
+    mandatory work needs (``purse``). A question that costs nothing never does."""
+    entry = run.snapshot.registry.get(model)
+    held = purse(run)
+    if entry is None or entry.manufacturer != prefer or held is None:
+        return False
+    left, mandatory = held
+    return (_cost(run, model, tokens) or Decimal(0)) > max(left - mandatory, Decimal(0))
+
+
+def _takes(run: RunConfiguration, tokens: Tokens, question: EvalRequest, model: str) -> bool:
+    """Whether the question as handed fits what a model's dispatch may read, every byte a token."""
+    room = sized(limits(run.terms, model), tokens.input, tokens.output)
+    return room is not None and handed(question) <= room.input
+
+
+def _reasons(
+    run: RunConfiguration, context: TaskContext, pool: Sequence[str], prefer: str | None
+) -> tuple[RoutingReason, ...]:
+    """Why the first of ``pool``, the models that may be asked now in order, is asked.
+
+    Counted among the caller's manufacturer's models when it is one of them, as
+    a route counts (``route.route``).
+    """
+    makers = {entry.id: entry.manufacturer for entry in run.snapshot.registry.models}
+    model = pool[0]
+    mine = [one for one in pool if prefer is not None and makers.get(one) == prefer]
+    among = mine if model in mine else pool
+    reasons: list[RoutingReason] = ["only_qualified" if len(among) == 1 else "cheapest_qualified"]
+    if context.eligibility.excluded:
+        reasons.append("data_eligibility")
+    if prefer is not None:
+        reasons.append(
+            "caller_manufacturer" if model in mine else "caller_manufacturer_unavailable"
+        )
+    return tuple(reasons)

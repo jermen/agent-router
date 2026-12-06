@@ -88,6 +88,8 @@ RoutingReason = Literal[
     "fallback_quota_exhausted",
     "operator_preference",
     "data_eligibility",
+    "caller_manufacturer",
+    "caller_manufacturer_unavailable",
 ]
 #: The clients a request can come from (``ClientInfo.name``).
 ClientName = Literal["claude-code", "codex", "cli", "other"]

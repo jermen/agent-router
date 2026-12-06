@@ -2,7 +2,8 @@
 
 The router takes an explicitly routed task from a normal Claude Code or Codex
 session, decides how risky and how complex it is, delegates whole tasks to the
-cheapest qualified agent runtime, has the result checked and independently reviewed,
+cheapest qualified agent runtime of the session's own manufacturer (ADR 0021), has the
+result checked and independently reviewed,
 and hands a patch and its evidence back to the same session. It never deploys.
 
 Decisions are recorded in [`adr/`](adr/README.md); the threat model is in

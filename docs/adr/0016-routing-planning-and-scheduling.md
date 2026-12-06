@@ -78,7 +78,9 @@ stricter word of the pinned entry and the operator's entry of the moment
 
 Of the rest the least expected cost wins; a tie goes to the higher qualified
 tier (the lower of the pinned and the current entry's), then to the registry's
-order. The expected cost is the upper estimate
+order. Amended by ADR 0021: every role but a reviewer chooses among the
+models of the caller's manufacturer first, and among the rest only when none
+of those is left. The expected cost is the upper estimate
 of one attempt under the dispatch's token limits on that model
 (`budget.account.estimate`),
 priced by the worse word of the pinned registry and the operator's registry
@@ -99,10 +101,13 @@ one maker's model and an integrator on another's, and no third maker reviews.
 `route.side` keeps one manufacturer free: it routes the writers still to come
 away from it and the reviews of them to it, for each manufacturer not already
 used by a write, and takes the cheapest (a tie goes to the writers on the
-models the registry names first, then to the registry's order). Planning and
+models the registry names first, then to the registry's order); since ADR
+0021, of the sides that leave the most writers to the caller's manufacturer. Planning and
 the schedule both route writers away from the side kept, so a reviewer
 independent of every writer is always left; what the side's reviews cost is
-an upper bound of what the review will cost on those terms.
+an upper bound of what the review will cost on those terms. Amended by ADR
+0021: each review is kept a manufacturer of its own, and a writer is routed
+away only from those of the reviews that may read its work.
 
 ### A plan is the router's, or a qualified planner's claim held to the policy
 
@@ -152,9 +157,10 @@ their dependencies (a tie goes to the order they are listed in), writers away
 from the side kept for the review, and the plan is priced by those routes; a
 node no model can take has no price, and the plan's cost is then not known.
 One that no model can take blocks an execute run before anything starts
-(`no_eligible_model`), saying why; when no one manufacturer can do every
-review with what each needs, independent of every writer, its reviews say so
-(`missing_independent_review`), as the schedule would.
+(`no_eligible_model`), saying why; when the reviews cannot each be kept a
+manufacturer that does it with what it needs, independent of every writer it
+may read, its reviews say so (`missing_independent_review`), as the schedule
+would.
 
 The plan is then assessed as a plan (`assess.reassess` on `plan_content`:
 its nodes as a planner would propose them), and at a higher risk it is made

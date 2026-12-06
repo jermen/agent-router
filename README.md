@@ -3,8 +3,9 @@
 Risk-aware multi-provider agent router for interactive Claude Code and Codex sessions.
 
 From a normal session, `autoroute <task>` hands a whole task to the cheapest qualified
-agent runtime, has the result checked and independently reviewed by a model of another
-manufacturer, and returns a patch or merge request with its evidence.
+agent runtime of the session's own manufacturer (another's only when it has none left),
+has the result checked and independently reviewed by a model of another manufacturer,
+and returns a patch or merge request with its evidence.
 `autoroute plan <task>` returns classification, a proposed plan and a cost estimate
 without changing anything. Ordinary prompts are not routed. The router never deploys.
 

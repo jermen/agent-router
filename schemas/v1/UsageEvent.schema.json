@@ -748,7 +748,9 @@
               "fallback_after_rate_limit",
               "fallback_quota_exhausted",
               "operator_preference",
-              "data_eligibility"
+              "data_eligibility",
+              "caller_manufacturer",
+              "caller_manufacturer_unavailable"
             ],
             "type": "string"
           },

@@ -44,7 +44,12 @@ class TaskSpec(Contract):
 
 
 class ClientInfo(Contract):
-    """Self-declared labels for telemetry. They never select or grant access."""
+    """Self-declared labels. They never grant access nor pass a rule.
+
+    ``name`` orders what the rules leave: every step but a review prefers the
+    models of the client's manufacturer, Anthropic's for ``claude-code`` and
+    OpenAI's for ``codex`` (ADR 0021). ``cli`` and ``other`` prefer none.
+    """
 
     name: Literal["claude-code", "codex", "cli", "other"]
     version: Version

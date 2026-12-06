@@ -161,7 +161,11 @@ stated as consent. The first may take a while: before the second, the run is
 refreshed again (`refresh`, `Configuration.refresh`), and the rule and the
 question are made under the run as it is then; without a refresh no second
 model is asked. `Ask` is told the model it takes over from, so the dispatch
-holds it to the same rule (TCD-69).
+holds it to the same rule (TCD-69). Amended by ADR 0021: the caller's
+manufacturer's models go first, each priced at the upper estimate of its
+question's dispatch under both registries, ranked again before every model; a
+model the run saw run out or cannot launch is not asked, and one the
+question was not sent to after all (`classify.UNSENT`) is no try.
 
 A model is shown what the evaluation of ADR 0013 measured: the same
 instructions and answer schema (`evaluation.prompts`), the person's words as

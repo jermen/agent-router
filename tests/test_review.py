@@ -1665,3 +1665,19 @@ def test_a_check_whose_evidence_could_not_be_kept_is_kept_when_it_runs_again(
     assert (evidence.check, evidence.status) == ("lint", "passed")
     said = [event.message for event in here.served.status(result.run_id).progress]
     assert sum(message.startswith("check 'lint' passed") for message in said) == 1, said
+
+
+def test_a_revision_s_model_out_of_quota_is_seen_by_the_run_as_any_other() -> None:
+    node = routing_tests.node
+    dispatch, opinion = _rounds(change=[None, "quota_exhausted"], audit=[_asks("audit")])
+    done, _, made = routing_tests.run(
+        routing_tests.plan(node("change", "implementer"), node("audit", "reviewer", "change")),
+        dispatch,
+        risk=RiskLevel.MEDIUM,
+        opinion=opinion,
+        request=routing_tests.from_client("codex"),
+    )
+    # The revision stays on its model and is for a person; the run still saw the model out.
+    assert done.state == "blocked"
+    assert _attempts(done)[-1] == ("change", 2, "revision")
+    assert made.exhausted == {"gpt-codex"}
