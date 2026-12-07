@@ -230,7 +230,20 @@ message. `env:` and `file:` are built in. A credential file is its owner's alone
 a regular file of the router's user or root, without access for group or others.
 Its path may lead through symbolic links, as mounted secrets do; the file it
 ends at is opened once, and that is what is judged and read.
-`vault:` and `keyring:` need a store the installation provides. `native:` cannot
+A `vault:path#field` reference is read by the program the local bindings name
+(`vault`, ADR 0027), at each use: by its whole path, walked as the operator's own
+(no link on the way, nobody else may write it or a directory on the way), given
+the path and the field as two arguments, without a shell and with none of the
+caller's environment (its home and user are the account database's). It runs
+under the runtimes' supervisor, so whatever it starts ends with it. What it
+prints on one line is the value; a program that fails, takes longer than its
+`timeout_seconds` (10 when not said), leaves something running, prints nothing,
+too much or more than one line is a credential that is not read, and the refusal
+says which, never what it printed. A `vault:` value goes only into the router's
+own `Authorization` header for an endpoint reached through the router over HTTP:
+a model's key, an identity's credential, and the credential of an endpoint
+started on standard input or handed to a client whole, cannot be a `vault:`
+reference. The program has one name: one with a hard link is not run. `keyring:` has no store. `native:` cannot
 be resolved by design. `agent-router config check --readiness` reports what the
 machine lacks: a reference that does not resolve, a login's home that is missing
 or somebody else's. Whether the vendor's client is signed in there is the
@@ -363,6 +376,7 @@ above.
 | `accounts` | Native runtime logins (`native:<name>`), their home, and the account the home is signed in to (`identity`: an address, optionally an organization or workspace) | The login stays inside the runtime. A subscription model of the registry is eligible only where its account is bound here for the same runtime and tenant; a binding without `identity` is used by no dispatch, since the client is asked whom it is signed in as before each one ([runtime.md](runtime.md)) |
 | `runtimes` | The program of each runtime adapter's client, by its whole path | One per adapter, never looked up on a `PATH`; an adapter without one runs nothing here ([runtime.md](runtime.md)) |
 | `state_dir` | Ledger database and artifacts | Private to the principal |
+| `vault` | The program that reads a `vault:path#field` reference (`program`, by its whole path), and how long it has (`timeout_seconds`, 1 to 60, 10 when not said) | Run at each use and never looked up on a `PATH`; it and every directory on the way are the operator's alone; no workspace holds it; only an endpoint reached through the router over HTTP may have a `vault:` credential ([ADR 0027](adr/0027-a-vault-reference-is-read-by-the-operator-s-program.md)) |
 | `private_groups` | The operator's word that `/etc/passwd` and `/etc/group` list every account that can write to a directory on the way to a workspace or an operator's directory, and that no other view of one (another root, another mount, one that maps IDs) lets another account write | Off unless `true`. On, a group of the router's user's own with nobody else in it counts as that user on the way ([ADR 0024](adr/0024-a-run-without-project-documents.md)); leave it off where the router runs under another root (`RootDirectory=`, a chroot) or the person's directories are shared through other mounts |
 
 Secrets never appear in any of these documents. A credential is a reference:

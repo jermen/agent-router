@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
+import logging
 import os
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -28,11 +30,11 @@ import anyio
 import httpx2
 from mcp import Client, types
 from mcp.client.sse import sse_client
-from mcp.client.stdio import StdioServerParameters
+from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 
-from ..config.credentials import Secret
+from ..config.credentials import UNSENDABLE, Secret, unsendable
 from ..contracts.project import EndpointBinding
 
 Failure = Literal["unauthenticated", "timeout", "unavailable"]
@@ -50,6 +52,104 @@ class EndpointError(Exception):
     def __init__(self, outcome: Failure, message: str) -> None:
         self.outcome: Failure = outcome
         super().__init__(message)
+
+
+class _Unsaid:
+    """No log record of this process is written with a credential of a connection that is open.
+
+    The MCP SDK and the HTTP libraries log what a server sends, at debug and
+    info level (a message, a session's ID, the headers of a response), before
+    the router reads it and can withhold it (ADR 0027). Every handler of
+    Python's logging writes through ``logging.Handler.handle``, whoever made it
+    and whenever: there, a record is held to the values of the connections
+    open at that moment, as the handler would write it (its formatter, and
+    with it a field a caller added) and as it is (its message, its arguments
+    and every attribute, in any of the ways ``Secret.within`` finds a value).
+    One that holds a value is written as a record that says only that it was
+    withheld, and where from, so the event is not lost; when even that would
+    hold it, nothing is written. A handler that is not one of logging's (a
+    ``print``, a warning, a library's own writes to standard error) is no
+    record and is not held to this.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        #: The value of each connection that is open, by a mark of the connection: one that
+        #: ends takes away its own and nobody else's, however its start ended.
+        self._open: dict[object, str] = {}
+
+    @contextlib.contextmanager
+    def held(self, secret: Secret | None) -> Iterator[None]:
+        """While a connection with this credential is open."""
+        if secret is None:
+            yield
+            return
+        mark = object()
+        try:
+            with self._lock:
+                self._open[mark] = secret.reveal()
+            yield
+        finally:
+            with self._lock:
+                self._open.pop(mark, None)
+
+    def values(self) -> list[Secret]:
+        """The credentials of the connections open now."""
+        with self._lock:
+            return [Secret(value) for value in set(self._open.values())]
+
+    def handle(self, handler: logging.Handler, record: logging.LogRecord) -> bool:
+        """What ``logging.Handler.handle`` does, for a record that holds no value held."""
+        held = self.values() if self._open else []
+        if not held or not _holds(handler, record, held):
+            return _HANDLE(handler, record)
+        said = logging.LogRecord(
+            record.name,
+            record.levelno,
+            record.pathname,
+            record.lineno,
+            "a log record was withheld: it held the credential of a connection that is open",
+            None,
+            None,
+            record.funcName,
+        )
+        said.created, said.msecs = record.created, record.msecs
+        said.relativeCreated = record.relativeCreated
+        for name in vars(record).keys() - _OF_EVERY_RECORD:
+            # A field a caller added, which the handler's format may need: there, and empty.
+            setattr(said, name, "(withheld)")
+        if _holds(handler, said, held):
+            return False
+        return _HANDLE(handler, said)
+
+
+#: What every record has, and what a formatter adds to it.
+_OF_EVERY_RECORD = frozenset(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {
+    "message",
+    "asctime",
+}
+
+
+def _holds(handler: logging.Handler, record: logging.LogRecord, held: list[Secret]) -> bool:
+    """Whether a record holds one of the values, as the handler would write it or as it is."""
+    try:
+        text = "\n".join((handler.format(record), record.getMessage(), repr(vars(record))))
+    except Exception:
+        # What cannot be written out cannot be told free of a value.
+        return True
+    return any(secret.within(text) for secret in held)
+
+
+_UNSAID = _Unsaid()
+_HANDLE = logging.Handler.handle
+
+
+def _handled(handler: logging.Handler, record: logging.LogRecord) -> bool:
+    return _UNSAID.handle(handler, record)
+
+
+# Every handler, one there now or made later, by anyone (``_Unsaid``).
+logging.Handler.handle = _handled  # type: ignore[method-assign,assignment]
 
 
 class Unlisted(Exception):
@@ -211,7 +311,14 @@ def _headers(binding: EndpointBinding, secret: Secret | None) -> dict[str, str]:
             f"endpoint '{binding.name}' has a credential and a plain HTTP URL of another host: "
             "the credential is not sent unencrypted",
         )
-    return {"Authorization": f"Bearer {secret.reveal()}"}
+    value = secret.reveal()
+    if unsendable(value):
+        # Checked here, before a client of HTTP is made: the one that refuses a header says
+        # the whole value in its error, and its log at debug level writes that down.
+        raise EndpointError(
+            "unavailable", f"endpoint '{binding.name}' has a credential that {UNSENDABLE}"
+        )
+    return {"Authorization": f"Bearer {value}"}
 
 
 def stdio_environment() -> dict[str, str]:
@@ -271,7 +378,7 @@ async def use[T](
 
     passes = (anyio.get_cancelled_exc_class(), KeyboardInterrupt, SystemExit, EndpointError)
     try:
-        with anyio.fail_after(timeout):
+        with _UNSAID.held(secret), anyio.fail_after(timeout):
             async with contextlib.AsyncExitStack() as held:
                 server: Any
                 if binding.transport == "stdio":
@@ -286,6 +393,12 @@ async def use[T](
                         # Where a client starts it too (``projection``): one program, one place.
                         cwd=binding.directory,
                     )
+                    if secret is not None:
+                        # What it writes to its standard error is read by nobody: it would go
+                        # to the router's own (the supervisor's log), with whatever it says of
+                        # its credential (ADR 0027).
+                        dropped = held.enter_context(open(os.devnull, "w"))  # noqa: SIM115
+                        server = stdio_client(server, errlog=dropped)
                 elif binding.transport == "sse":
                     assert binding.url is not None
                     # The SDK makes this client itself and closes it.

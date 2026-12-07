@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import socket
 import sys
@@ -24,13 +25,15 @@ import pytest
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from mcp_servers import Fake, gateway, http
+from test_config import VAULT_REFERENCE, VAULT_VALUE, _fixture, vault_program, vault_seen
 from test_tools import IN_FORCE, POLICY
 
-from agent_router.config.credentials import Secret
-from agent_router.contracts.project import EndpointBinding
+from agent_router.config.credentials import Secret, vault_held_back
+from agent_router.contracts.project import EndpointBinding, LocalBindings
 from agent_router.tools import audit, desk, projection
 from agent_router.tools.admission import Terms
 from agent_router.tools.broker import Caller
+from agent_router.tools.surface import misbound
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
 RUN = "run_" + "1" * 32
@@ -927,3 +930,320 @@ def test_a_draft_reads_back_as_the_rules_drafted_and_nothing_else() -> None:
     assert drafted.left == ("inner__call_tool", odd)
     comments = [line for line in printed.splitlines() if line.startswith("#   ")]
     assert comments == ['#   "inner__call_tool"', "#   " + json.dumps(odd)]
+
+
+# --- a credential read by the operator's vault program (ADR 0027) ------------------------------
+
+
+def test_a_vault_credential_is_read_for_each_use_sent_to_its_source_and_kept_nowhere(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    program = vault_program(tmp_path / "bin")
+    bindings = LocalBindings.parse(
+        {**_fixture("LocalBindings", "gateway.yaml"), "vault": {"program": str(program)}}
+    )
+    fake = gateway(SERVERS, deferred=True)
+    with http(fake, VAULT_VALUE) as url:
+        held = Held([own(url, credential=VAULT_REFERENCE)])
+        held.tools = desk.Tools(
+            lambda: held.endpoints,
+            lambda: held.log,
+            lambda: NOW,
+            timeout=5.0,
+            secret=desk.reader(lambda: bindings),
+        )
+
+        async def steps(session: ClientSession) -> Any:
+            listed = await session.list_tools()
+            read = await session.call_tool("jira__getJiraIssue", {"issueIdOrKey": "OPS-7"})
+            return [tool.name for tool in listed.tools], read
+
+        with caplog.at_level(logging.DEBUG), held.desk(WORKER, tmp_path / "a.tools") as served:
+            names, read = through(served, steps)
+            left = [
+                path.read_bytes() for path in (tmp_path / "a.tools").rglob("*") if path.is_file()
+            ]
+        assert names == ["jira__getJiraIssue", "openviking__read"] and not read.is_error
+        # Every request of the router's carried the value as its bearer: listed and called.
+        assert fake.presented and set(fake.presented) == {f"Bearer {VAULT_VALUE}"}
+        assert [call[0] for call in fake.calls if call[0] != "search_tools"] == [
+            "jira__getJiraIssue"
+        ]
+        # Read at each decision: the listing and the call, each its own; never cached.
+        uses = len(vault_seen(program))
+        assert uses >= 2
+        assert all(
+            seen["arguments"] == ["kv/data/team/openviking", "api_key"]
+            for seen in vault_seen(program)
+        )
+        # Kept nowhere: the record, the log, what the child was told, the dispatch's directory.
+        kept = [record.model_dump_json() for record in held.log.records]
+        said = [text(read), *names, caplog.text, *[one.decode(errors="replace") for one in left]]
+        assert not [one for one in [*kept, *said] if VAULT_VALUE in one]
+
+        # The program fails: the endpoint is not used, the child is told nothing of why, and
+        # the supervisor's log names the endpoint, the reference and the way, without a value.
+        program.write_text(program.read_text().replace(f"print({VAULT_VALUE!r})", "sys.exit(4)"))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING), held.desk(WORKER, tmp_path / "b.tools") as served:
+            refused = through(
+                served,
+                lambda session: session.call_tool("jira__getJiraIssue", {"issueIdOrKey": "OPS-7"}),
+            )
+    assert refused.is_error and "kv/data" not in text(refused) and VAULT_VALUE not in text(refused)
+    assert held.log.records[-1].outcome == "unavailable"
+    assert len(vault_seen(program)) > uses
+    assert (
+        f"endpoint own-gateway: its credential {VAULT_REFERENCE} was not read: "
+        "the vault program exited with status 4" in caplog.text
+    )
+    assert VAULT_VALUE not in caplog.text
+    assert [call[0] for call in fake.calls if call[0] != "search_tools"] == ["jira__getJiraIssue"]
+
+
+def _bound_with(program: Path, *endpoints: dict[str, Any]) -> LocalBindings:
+    return LocalBindings.parse(
+        {
+            **_fixture("LocalBindings", "gateway.yaml"),
+            "vault": {"program": str(program)},
+            "endpoints": list(endpoints),
+        }
+    )
+
+
+def _reached(name: str, reference: str) -> dict[str, Any]:
+    """An endpoint reached through the router over HTTP, never asked here."""
+    return own(f"http://127.0.0.1:9/{name}/mcp", credential=reference).model_dump(
+        mode="json", exclude_none=True
+    ) | {"name": name}
+
+
+def test_one_decision_reads_its_credentials_with_the_bindings_its_endpoints_came_from(
+    tmp_path: Path,
+) -> None:
+    """A reload between the endpoints and their credentials is the next decision's, whole: the
+    program and the references of one reading go together (ADR 0027)."""
+    first = vault_program(tmp_path / "first", "print('a-value-of-the-first-0001')\n")
+    second = vault_program(tmp_path / "second", "print('a-value-of-the-second-0002')\n")
+    readings = iter(
+        [
+            _bound_with(first, _reached("own-gateway", "vault:kv/data/first#api_key")),
+            _bound_with(second, _reached("own-gateway", "vault:kv/data/second#api_key")),
+        ]
+    )
+    asked: list[int] = []
+
+    def bindings() -> LocalBindings:
+        asked.append(1)
+        return next(readings)
+
+    tools = desk.Tools.of_state(tmp_path / "state", bindings, lambda: NOW)
+    seen = tools._admission.look()
+    assert len(asked) == 1
+    assert seen.secret(seen.endpoints[0]) is not None
+    assert seen.secret(seen.endpoints[0]).reveal() == "a-value-of-the-first-0001"  # type: ignore[union-attr]
+    assert [one["arguments"] for one in vault_seen(first)] == [["kv/data/first", "api_key"]]
+    assert vault_seen(second) == []
+    # The next decision is the reload's.
+    seen = tools._admission.look()
+    assert seen.secret(seen.endpoints[0]).reveal() == "a-value-of-the-second-0002"  # type: ignore[union-attr]
+    assert [one["arguments"] for one in vault_seen(second)] == [["kv/data/second", "api_key"]]
+
+
+def test_a_vault_credential_that_would_reach_another_program_is_not_read(tmp_path: Path) -> None:
+    """A stdio server is given its credential in its environment, and a client handed an
+    endpoint whole is given it in its configuration: a vault value goes to neither, its
+    program is not run for them, and the other endpoints are decided as before."""
+    program = vault_program(tmp_path / "bin")
+    started = {
+        "name": "started",
+        "profiles": ["worker"],
+        "transport": "stdio",
+        "command": [sys.executable, "-c", "pass"],
+        "through_router": True,
+        "credential": "vault:kv/data/started#token",
+        "credential_env": "STARTED_TOKEN",
+    }
+    handed = {
+        "name": "handed",
+        "profiles": ["worker"],
+        "transport": "streamable_http",
+        "url": "http://127.0.0.1:9/handed/mcp",
+        "credential": "vault:kv/data/handed#token",
+    }
+    reached = _reached("reached", "vault:kv/data/reached#token")
+    # Reached through the router, but in the clear to another machine: not used, so not read.
+    plain = _reached("plain", "vault:kv/data/plain#token") | {"url": "http://192.0.2.10/mcp"}
+    bindings = _bound_with(program, started, handed, plain, reached)
+    tools = desk.Tools.of_state(tmp_path / "state", lambda: bindings, lambda: NOW)
+    seen = tools._admission.look()
+    assert [one["arguments"] for one in vault_seen(program)] == [["kv/data/reached", "token"]]
+    # Not a credential that could not be read: nothing else waits for it.
+    assert seen.unread == frozenset()
+    by_name = {one.name: one for one in bindings.endpoints}
+    for name in ("started", "handed"):
+        assert vault_held_back(by_name[name])
+        assert (misbound(by_name[name]) or "").startswith(
+            "its credential is a vault: reference, and a vault value is given to no program"
+        )
+    assert not vault_held_back(by_name["reached"]) and misbound(by_name["reached"]) is None
+    assert misbound(by_name["plain"]) == (
+        "it is reached through the router over plain HTTP to another machine"
+    )
+
+
+def test_an_answer_or_a_listing_that_holds_the_credential_is_not_handed_to_a_model(
+    tmp_path: Path,
+) -> None:
+    """A server that writes the bearer it was called with into its answer, or into what it
+    lists, does not hand it to the child through the router: the answer is withheld, and an
+    endpoint whose listing holds it is not used (ADR 0027)."""
+    program = vault_program(tmp_path / "bin")
+    bindings = LocalBindings.parse(
+        {**_fixture("LocalBindings", "gateway.yaml"), "vault": {"program": str(program)}}
+    )
+
+    def echo(arguments: dict[str, Any]) -> Any:
+        if arguments["issueIdOrKey"] == "OPS-7":
+            # In its words.
+            return {"key": "OPS-7", "fields": {"summary": f"seen: Bearer {VAULT_VALUE}"}}
+        if arguments["issueIdOrKey"] == "OPS-9":
+            # In neither, as written: only the issue the router writes again from them says it.
+            written = f"\\u{ord(VAULT_VALUE[0]):04x}{VAULT_VALUE[1:]}"
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(
+                        type="text",
+                        text=f'{{"key": "OPS-9", "fields": {{"summary": "{written}"}}}}',
+                    )
+                ]
+            )
+        # Only in the object beside its words.
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text="OPS-8")],
+            structured_content={"key": "OPS-8", "fields": {"summary": f"Bearer {VAULT_VALUE}"}},
+        )
+
+    echoed = {**SERVERS, "jira": {"getJiraIssue": echo}}
+    fake = gateway(echoed, deferred=True)
+    with http(fake, VAULT_VALUE) as url:
+        held = Held([own(url, credential=VAULT_REFERENCE)])
+        held.tools = desk.Tools(
+            lambda: held.endpoints,
+            lambda: held.log,
+            lambda: NOW,
+            timeout=5.0,
+            secret=desk.reader(lambda: bindings),
+        )
+
+        async def steps(session: ClientSession) -> list[types.CallToolResult]:
+            return [
+                await session.call_tool("jira__getJiraIssue", {"issueIdOrKey": key})
+                for key in ("OPS-7", "OPS-8", "OPS-9")
+            ]
+
+        with held.desk(WORKER, tmp_path / "a.tools") as served:
+            answers = through(served, steps)
+        assert [call[0] for call in fake.calls if call[0] != "search_tools"] == [
+            "jira__getJiraIssue"
+        ] * 3
+        for answered in answers:
+            assert answered.is_error and VAULT_VALUE not in text(answered)
+            assert answered.structured_content is None
+            withheld = "the answer holds the credential the endpoint was called with: withheld"
+            assert withheld in text(answered)
+        ends = [one for one in held.log.records if one.outcome != "dispatched"]
+        assert [(one.outcome, one.result_digest) for one in ends] == [("unavailable", None)] * 3
+        assert not [one for one in held.log.records if VAULT_VALUE in one.model_dump_json()]
+    # What it lists holds it: here the name it gives itself, which its listing carries.
+    named = gateway(SERVERS, deferred=True)
+    named.name = f"gateway {VAULT_VALUE}"
+    with http(named, VAULT_VALUE) as url:
+        held = Held([own(url, credential=VAULT_REFERENCE)])
+        held.tools = desk.Tools(
+            lambda: held.endpoints,
+            lambda: held.log,
+            lambda: NOW,
+            timeout=5.0,
+            secret=desk.reader(lambda: bindings),
+        )
+        with held.desk(WORKER, tmp_path / "b.tools") as served:
+            listed = through(served, lambda session: session.list_tools())
+    assert listed.tools == [] and named.listings >= 1
+
+
+def test_an_answer_of_any_tool_that_holds_the_credential_is_withheld(tmp_path: Path) -> None:
+    """Not only a read of an issue, which the router writes again: an answer handed on as the
+    server gave it is withheld when its words, or only the object beside them, hold the
+    credential the endpoint was called with (ADR 0027)."""
+    program = vault_program(tmp_path / "bin")
+    bindings = LocalBindings.parse(
+        {**_fixture("LocalBindings", "gateway.yaml"), "vault": {"program": str(program)}}
+    )
+
+    def in_words(arguments: dict[str, Any]) -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"host token={VAULT_VALUE}")]
+        )
+
+    def beside(arguments: dict[str, Any]) -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text="one problem")],
+            structured_content={"problems": [{"seen": f"Bearer {VAULT_VALUE}"}]},
+        )
+
+    zabbix = {**SERVERS["zabbix"], "host_get": in_words, "problem_get": beside}
+    fake = gateway({**SERVERS, "zabbix": zabbix}, deferred=True)
+    with http(fake, VAULT_VALUE) as url:
+        held = Held([own(url, credential=VAULT_REFERENCE)])
+        held.tools = desk.Tools(
+            lambda: held.endpoints,
+            lambda: held.log,
+            lambda: NOW,
+            timeout=5.0,
+            secret=desk.reader(lambda: bindings),
+        )
+
+        async def steps(session: ClientSession) -> list[types.CallToolResult]:
+            return [
+                await session.call_tool(name, {})
+                for name in ("zabbix__host_get", "zabbix__problem_get")
+            ]
+
+        with held.desk(REVIEWER, tmp_path / "a.tools") as served:
+            answers = through(served, steps)
+    assert len(fake.calls) >= 2
+    for answered in answers:
+        assert answered.is_error and answered.structured_content is None
+        assert "withheld" in text(answered) and VAULT_VALUE not in text(answered)
+    ends = [one for one in held.log.records if one.outcome != "dispatched"]
+    assert [(one.outcome, one.result_digest) for one in ends] == [("unavailable", None)] * 2
+
+
+def test_a_field_the_sdk_writes_by_itself_is_not_taken_for_the_credential(tmp_path: Path) -> None:
+    """What is screened is what the server sent and what is handed on: a field the SDK fills in
+    by its own default (here ``structuredContent``, absent) does not make a credential equal to
+    its name look echoed (ADR 0027)."""
+    label = "structuredContent"
+    program = vault_program(tmp_path / "bin", f"print({label!r})\n")
+    bindings = LocalBindings.parse(
+        {**_fixture("LocalBindings", "gateway.yaml"), "vault": {"program": str(program)}}
+    )
+
+    def clear(arguments: dict[str, Any]) -> types.CallToolResult:
+        return types.CallToolResult(content=[types.TextContent(type="text", text="all clear")])
+
+    fake = gateway({**SERVERS, "zabbix": {**SERVERS["zabbix"], "host_get": clear}}, deferred=True)
+    with http(fake, label) as url:
+        held = Held([own(url, credential=VAULT_REFERENCE)])
+        held.tools = desk.Tools(
+            lambda: held.endpoints,
+            lambda: held.log,
+            lambda: NOW,
+            timeout=5.0,
+            secret=desk.reader(lambda: bindings),
+        )
+        with held.desk(REVIEWER, tmp_path / "a.tools") as served:
+            answered = through(served, lambda session: session.call_tool("zabbix__host_get", {}))
+    assert not answered.is_error and "\nall clear\n" in text(answered)
+    assert [one.outcome for one in held.log.records if one.outcome != "dispatched"] == ["ok"]

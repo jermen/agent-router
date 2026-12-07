@@ -147,6 +147,17 @@ def sweep(
         time.sleep(_PAUSE)
 
 
+def _readable(handle: int, seconds: float) -> bool:
+    """Whether a descriptor can be read (its end counts) within some seconds.
+
+    ``poll`` and not ``select``: ``select`` takes no descriptor above 1023, and
+    the router's own process may well have that many open.
+    """
+    waiting = select.poll()
+    waiting.register(handle, select.POLLIN | select.POLLHUP | select.POLLERR)
+    return bool(waiting.poll(int(seconds * 1000)))
+
+
 def _say(status: int, line: dict[str, object]) -> None:
     # Nobody may read any more. What had to end has ended all the same.
     with contextlib.suppress(OSError):
@@ -165,6 +176,10 @@ def main(arguments: list[str]) -> int:
         return REFUSED
     for kept in (status, control):
         os.set_inheritable(kept, False)
+    # "Ignore" is inherited across exec, and with it the kernel reaps every child by itself:
+    # the client's status would be lost (``subprocess`` reads it as 0), and its own children
+    # would inherit it too.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     refused = adopt_orphans()
     if refused is not None:
         # Without it a helper in a session of its own is nobody's to find. Nothing is started.
@@ -175,8 +190,7 @@ def main(arguments: list[str]) -> int:
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda *_: asked.append("signal"))
     try:
-        readable, _, _ = select.select([control], [], [], 0)
-        if readable and not os.read(control, 1):
+        if _readable(control, 0) and not os.read(control, 1):
             asked.append("cancelled")
     except OSError:
         asked.append("cancelled")
@@ -195,7 +209,7 @@ def main(arguments: list[str]) -> int:
             asked.append("deadline")
             break
         try:
-            readable, _, _ = select.select([control], [], [], 0.05)
+            readable = _readable(control, 0.05)
         except InterruptedError:
             continue
         if readable and not os.read(control, 1):

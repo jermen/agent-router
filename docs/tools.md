@@ -470,9 +470,19 @@ endpoints:
   server: openviking
   transport: streamable_http
   url: https://openviking.example/mcp
-  credential: env:OPENVIKING_API_KEY
+  credential: vault:kv/data/alice/openviking#api_key
   through_router: true
+vault:
+  program: /home/alice/bin/vault-field
 ```
+
+OpenViking's key stays in Vault: the router runs the program `vault` names at
+each use, with the path and the field, and sends what it prints as the bearer
+(ADR 0027). An `env:` reference would be read from the environment of
+whichever front end started the supervisor. Only an endpoint reached through
+the router over HTTP may have a `vault:` credential: one started on standard
+input, or handed to a client whole, would give the value to another program,
+and is not used.
 
 * **No child is handed them.** A dispatch gets one MCP server, `tools`: a
   small relay the client starts, which talks to the run's broker over a

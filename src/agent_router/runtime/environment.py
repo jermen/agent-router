@@ -19,12 +19,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..basics import PATH as PATH
 from ..client.hook import CHILD_ENV
 from ..config.credentials import Secret
-
-#: Where a child finds programs. Not the person's ``PATH``: a directory of theirs before
-#: ``/usr/bin`` would decide what a child's ``git`` is.
-PATH = "/usr/local/bin:/usr/bin:/bin"
 
 #: The only variables taken over from the router's own environment: how this machine
 #: reaches the network, and which certificate authorities it trusts. Neither says where a

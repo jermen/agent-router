@@ -418,6 +418,12 @@ def _bound(
     common = None if found is None else git_directory(found)
     if common is None or not _outside(common.path, state):
         return None
+    # Nor does either hold the program that reads the router's ``vault:`` credentials
+    # (ADR 0027), whatever binds it: a run that changed it would decide what the router
+    # runs to read them, with the router's login to its store.
+    program = _program_places(snapshot)
+    if program is None or not (_apart(root, program) and _apart(common.path, program)):
+        return None
     workspaces = [
         workspace
         for binding in snapshot.bindings.projects
@@ -642,11 +648,29 @@ def _private_groups(snapshot: Snapshot) -> bool:
     return snapshot.bindings.private_groups is True
 
 
+def _vault_program(snapshot: Snapshot) -> list[str]:
+    """The program that reads the router's ``vault:`` credentials, as written (ADR 0027)."""
+    vault = snapshot.bindings.vault
+    return [] if vault is None else [vault.program]
+
+
+def _program_places(snapshot: Snapshot) -> list[str] | None:
+    """The vault program with its links resolved, and every link on the way to it, where
+    the link lies. ``None`` when that cannot be told."""
+    found: list[str] = []
+    for place in _vault_program(snapshot):
+        resolved, links = _resolved(place), _links_on(place)
+        if resolved is None or links is None:
+            return None
+        found += [resolved, *links]
+    return found
+
+
 def _guarded(snapshot: Snapshot) -> frozenset[tuple[int, int]]:
-    """The credential files that are there, by device and inode: a snapshot never holds
-    one, by any name (a hard link has no path to compare)."""
+    """The credential files that are there, and the vault program, by device and inode: a
+    snapshot never holds one, by any name (a hard link has no path to compare)."""
     found = set()
-    for path in _credential_files(snapshot):
+    for path in _credential_files(snapshot) + _vault_program(snapshot):
         try:
             status = os.stat(path)
         except (OSError, ValueError):
@@ -662,6 +686,9 @@ def _places(snapshot: Snapshot, config_dir: str) -> list[str]:
     places = [config_dir, bindings.state_dir, os.path.join(home_of(os.environ), RUN_DIRECTORY)]
     places += [account.home for account in bindings.accounts if account.home is not None]
     places += [endpoint.cwd for endpoint in bindings.endpoints if endpoint.cwd is not None]
+    # The program that reads its ``vault:`` credentials (ADR 0027): a run that could change it
+    # would decide what the router runs to read them.
+    places += _vault_program(snapshot)
     return places + _credential_files(snapshot)
 
 
@@ -1206,8 +1233,8 @@ class Configuration:
                 # to the files that were there before, not to the one there now.
                 raise Refused(
                     ErrorCode.WORKSPACE_NOT_AUTHORIZED,
-                    "a file the router reads a credential from changed while the directory "
-                    "was read; ask again",
+                    "a file the router reads a credential from or with changed while the "
+                    "directory was read; ask again",
                 )
             common = store
         if revision is None or common is None:

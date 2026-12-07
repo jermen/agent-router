@@ -4,7 +4,9 @@ Copied to a file of its own and made executable by a test (``clients.fake``),
 with what it is to do in a file beside it (``<program>.json``): a list of
 rules, of which the first whose ``when`` words are all among the arguments is
 followed. A rule says what to print, line by line, where to print it, what to
-start and leave behind, how long to stay and how to end. A rule with
+start and leave behind, how long to stay and how to end, and which tools to
+call through the MCP server it was given (``calls``: what came back is
+appended to ``<program>.called``). A rule with
 ``answers`` is a JSON-RPC server instead, as the Codex app server is: it reads
 its input line by line until it ends, and answers each question of an ``id``
 it has an answer for, once or ``repeat`` times. A question before
@@ -51,6 +53,51 @@ def files(arguments: list[str]) -> dict[str, dict[str, object]]:
                 "mode": stat.S_IMODE(path.stat().st_mode),
             }
     return found
+
+
+def called(given: dict[str, dict[str, object]], calls: list[dict[str, object]]) -> list[object]:
+    """Call tools through the one MCP server a file of the arguments gives, as a client's model
+    would: initialized, the server's list, then each call. What came back, each in order;
+    nothing when no server was given."""
+    servers: dict[str, dict[str, object]] = {}
+    for one in given.values():
+        try:
+            found = json.loads(str(one["text"]))
+        except ValueError:
+            continue
+        if isinstance(found, dict) and isinstance(found.get("mcpServers"), dict):
+            servers.update(found["mcpServers"])
+    if len(servers) != 1:
+        return []
+    [server] = servers.values()
+    command = [str(server["command"]), *[str(one) for one in server.get("args", [])]]
+    environment = {**os.environ, **dict(server.get("env") or {})}
+    process = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=environment
+    )
+    assert process.stdin is not None and process.stdout is not None
+
+    def send(message: dict[str, object]) -> None:
+        process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        process.stdin.flush()
+
+    def ask(number: int, method: str, params: dict[str, object]) -> object:
+        send({"id": number, "method": method, "params": params})
+        for line in process.stdout:
+            message = json.loads(line)
+            if message.get("id") == number:
+                return message
+        return None
+
+    hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake"}}
+    answers = [ask(0, "initialize", {**hello, "clientInfo": {"name": "fake", "version": "0"}})]
+    send({"method": "notifications/initialized"})
+    answers.append(ask(1, "tools/list", {}))
+    for number, call in enumerate(calls, start=2):
+        answers.append(ask(number, "tools/call", call))
+    process.stdin.close()
+    process.wait(timeout=30)
+    return answers
 
 
 def main() -> int:
@@ -117,6 +164,10 @@ def main() -> int:
         if rule.get("signal"):
             os.kill(os.getpid(), getattr(signal, rule["signal"]))
         return int(rule.get("exit", 0))
+    if rule.get("calls"):
+        answers = called(seen["files"], rule["calls"])
+        with me.with_name(me.name + ".called").open("a", encoding="utf-8") as out:
+            out.write(json.dumps(answers) + "\n")
     out = rule.get("out", ())
     for choice in rule.get("out_if", ()):
         # What it says when its task says something: one reader of several.

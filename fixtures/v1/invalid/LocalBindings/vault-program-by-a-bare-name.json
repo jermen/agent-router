@@ -1,0 +1,12 @@
+{
+  "why": "A program found on a PATH is whichever comes first there, not the one the operator named.",
+  "base": "laptop-own-sources.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/vault/program",
+      "value": "vault-field"
+    }
+  ],
+  "error": "the vault program is named by its whole path"
+}

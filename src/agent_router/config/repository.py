@@ -572,6 +572,103 @@ def _is_link(directory: int, name: str) -> bool:
         return False
 
 
+#: A file opened only to be judged, never read.
+_JUDGED = getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _program_written_by_others(
+    handle: int, status: os.stat_result, accounts: Accounts | None
+) -> str | None:
+    """Why another account than the owner may write to a program, if one may: the rule of a
+    directory on the way (``_written_by_others``), where being sticky protects nothing."""
+    if status.st_mode & stat.S_IWOTH:
+        return "it is writable by others"
+    if not status.st_mode & stat.S_IWGRP:
+        return None
+    if status.st_uid == 0:
+        return "it is root's and writable by its group"
+    if accounts is None:
+        return "it is writable by its group"
+    why = accounts.others_in(status.st_gid)
+    if why is None:
+        why = _mode_decides(handle)
+    if why is None:
+        return None
+    return f"it is writable by its group, and {why}"
+
+
+def walk_program(path: str, *, private_groups: bool = False) -> str | None:
+    """Why a program the operator names by its whole path is not theirs alone, or ``None``.
+
+    The walk of the operator's places (``_walked``), from the root one name at
+    a time and never through a link, without asking whether a directory is in
+    a repository: every directory on the way belongs to the router's user or
+    root and no other account may write to it (``_written_by_others``), and
+    the program is a regular file that belongs to them and no other account
+    may write to. ``private_groups`` is the operator's word that a group of
+    the router's user's alone is that user. What it says names no part of the
+    path.
+    """
+    if not os.path.isabs(path) or os.path.normpath(path) != path or path == "/":
+        return "it is not named by a canonical whole path"
+    owner = os.geteuid()
+    accounts = Accounts(owner) if private_groups else None
+    *directories, last = path.strip("/").split("/")
+    try:
+        handle = os.open("/", _WALK)
+    except OSError:
+        return "the root directory cannot be opened"
+    try:
+        for name in ["", *directories]:
+            if name:
+                try:
+                    inner = os.open(name, _WALK, dir_fd=handle)
+                except OSError as error:
+                    if error.errno == errno.ELOOP or _is_link(handle, name):
+                        return "a name on the way to it is a link"
+                    if error.errno == errno.ENOENT:
+                        return "it is not there"
+                    if error.errno == errno.ENOTDIR:
+                        return "a name on the way to it is not a directory"
+                    return "a directory on the way to it cannot be passed"
+                close(handle)
+                handle = inner
+            status = os.fstat(handle)
+            if status.st_uid not in (0, owner):
+                return "a directory on the way is another user's"
+            why = _written_by_others(handle, status, accounts)
+            if why is not None:
+                return why
+        try:
+            program = os.open(last, _JUDGED, dir_fd=handle)
+        except OSError as error:
+            if error.errno == errno.ELOOP or _is_link(handle, last):
+                return "it is a link"
+            if error.errno == errno.ENOENT:
+                return "it is not there"
+            return "it cannot be reached"
+        try:
+            status = os.fstat(program)
+            if stat.S_ISLNK(status.st_mode):
+                # Opened as a path, a link is the link itself.
+                return "it is a link"
+            if not stat.S_ISREG(status.st_mode):
+                return "it is not a regular file"
+            if status.st_uid not in (0, owner):
+                return "it is another user's"
+            if status.st_nlink != 1:
+                # Another name of it is in a place nobody checks by path: a workspace could
+                # hold it there. One name, the one walked, is the only one it has.
+                return "it has another name (a hard link)"
+            return _program_written_by_others(program, status, accounts)
+        finally:
+            close(program)
+    except OSError:
+        return "it cannot be reached"
+    finally:
+        close(handle)
+
+
 def read_operator_definition(
     under: str, revision: str, *, private_groups: bool = False
 ) -> ProjectDefinition:

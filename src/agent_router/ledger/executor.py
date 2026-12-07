@@ -3050,7 +3050,8 @@ def _failed(ended: AgentRun, code: str, message: str, *, retryable: bool = False
 def _key_of(entry: ModelEntry) -> Secret | None:
     if entry.auth.mode != "api_key":
         return None
-    return resolve_credential(entry.auth.credential)
+    # Given to the model's client: a ``vault:`` key is refused unread (ADR 0027).
+    return resolve_credential(entry.auth.credential, to_a_program=True)
 
 
 __all__ = ["Executor", "TOKENS", "answer_document", "use_mode_of"]

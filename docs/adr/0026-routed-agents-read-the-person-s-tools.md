@@ -3,7 +3,8 @@
 Status: accepted (TCD-97). Amends ADR 0012 (a source of the person's is bound
 through the router and judged tool by tool; a child is given scoped reads
 through the broker) and ADR 0014 (each client is given the relay; a Claude
-Code run with it starts without safe mode).
+Code run with it starts without safe mode). Amended by ADR 0027 (TCD-103):
+OpenViking's key is bound by a `vault:` reference.
 
 ## Context
 
@@ -84,7 +85,18 @@ person's gateway and OpenViking are reached by the router alone.
 `EndpointBinding.through_router: true` binds one of the person's own
 sources: their gateway without a credential, or OpenViking's endpoint behind
 its key, by reference as every credential is
-(`valid/LocalBindings/laptop-own-sources.yaml`). Such an endpoint:
+(`valid/LocalBindings/laptop-own-sources.yaml`).
+
+*Amended by ADR 0027 (TCD-103), 2026-12-07.* The example bound OpenViking's
+key as `env:OPENVIKING_API_KEY`. The supervisor that reads it is started by
+whichever front end calls first, so such a variable is that front end's, and
+is not the operator's. The example now binds it as
+`vault:kv/data/alice/openviking#api_key`, read at each use by the program
+`LocalBindings.vault` names. Only an endpoint reached through the router over
+HTTP may have a `vault:` credential: its value goes into the router's own
+header and to no other program.
+
+Such an endpoint:
 
 * **is never handed to a client.** `projection.for_run` leaves it out and
   names it (`projection.THROUGH_ROUTER`). Only the broker calls it.

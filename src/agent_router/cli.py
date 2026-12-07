@@ -34,6 +34,7 @@ from .config import (
     readiness_problems,
     resolve_credential,
 )
+from .config.credentials import GIVEN_AWAY, UNUSED, vault_held_back
 from .contracts import CONTRACTS, Mode, Principal, Sensitivity, UseMode, harness
 from .contracts.api import ErrorCode
 from .contracts.base import Contract
@@ -202,7 +203,8 @@ def _runtime_check(args: argparse.Namespace) -> int:
             # Resolved as a run would resolve it, and not given to the client: the
             # questions of a check ask no model.
             try:
-                key = resolve_credential(entry.auth.credential)
+                # A run gives it to the client: a ``vault:`` key is refused unread (ADR 0027).
+                key = resolve_credential(entry.auth.credential, to_a_program=True)
             except CredentialError as refused:
                 print(f"{where} not ready")
                 print(f"FAIL {entry.id}: {refused}", file=sys.stderr)
@@ -314,6 +316,7 @@ def _tools_checked(args: argparse.Namespace) -> tuple[Report, bool] | int:
 
     from .tools import conformance
     from .tools import rules as tool_rules
+    from .tools.surface import misbound
 
     run = _inspected(args)
     if isinstance(run, int):
@@ -321,9 +324,14 @@ def _tools_checked(args: argparse.Namespace) -> tuple[Report, bool] | int:
     held: dict[str, Secret] = {}
     absent: set[str] = set()
     for binding in run.snapshot.bindings.endpoints:
-        if binding.credential is not None:
+        # The credential of an endpoint that is not used is not read (a vault value that would
+        # be given to another program, a plain connection to another machine): the report
+        # says it is not used (``misbound``), as a run finds it.
+        if binding.credential is not None and misbound(binding) is None:
             try:
-                held[binding.name] = resolve_credential(binding.credential)
+                held[binding.name] = resolve_credential(
+                    binding.credential, bindings=run.snapshot.bindings
+                )
             except CredentialError as error:
                 # Its reference is the operator's own word. Its value is never shown.
                 absent.add(binding.name)
@@ -389,6 +397,7 @@ def _tools_draft(args: argparse.Namespace) -> int:
     from .tools import draft as drafting
     from .tools import inventory
     from .tools.endpoint import EndpointError
+    from .tools.surface import misbound
 
     store = _open(args)
     if store is None:
@@ -398,8 +407,19 @@ def _tools_draft(args: argparse.Namespace) -> int:
         print(f"FAIL no endpoint '{args.endpoint}' is bound", file=sys.stderr)
         return 1
     binding = found[0]
+    if vault_held_back(binding):
+        print(f"FAIL endpoint {binding.name}: {GIVEN_AWAY}", file=sys.stderr)
+        return 1
+    wrong = None if binding.credential is None else misbound(binding)
+    if wrong is not None:
+        print(f"FAIL endpoint {binding.name}: {UNUSED}: {wrong}", file=sys.stderr)
+        return 1
     try:
-        secret = None if binding.credential is None else resolve_credential(binding.credential)
+        secret = (
+            None
+            if binding.credential is None
+            else resolve_credential(binding.credential, bindings=store.current.bindings)
+        )
     except CredentialError as error:
         print(
             f"FAIL endpoint {binding.name}: its credential is not there ({error})", file=sys.stderr

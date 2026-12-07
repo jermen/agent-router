@@ -323,6 +323,36 @@
       "title": "RuntimeBinding",
       "type": "object"
     },
+    "VaultBinding": {
+      "additionalProperties": false,
+      "description": "How this machine reads a ``vault:`` reference: a program of the operator's (ADR 0027).\n\nThe program is named by its whole path and never looked up on a ``PATH``.\nIt is given the reference's path and field as two arguments, and what it\nprints is the value. It finds its own login to the store; the router holds\nnone of it.",
+      "properties": {
+        "program": {
+          "pattern": "[^/]",
+          "title": "Program",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "anyOf": [
+            {
+              "maximum": 60,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Seconds"
+        }
+      },
+      "required": [
+        "program"
+      ],
+      "title": "VaultBinding",
+      "type": "object"
+    },
     "WorkspaceBinding": {
       "additionalProperties": false,
       "description": "Where a project's repository is here: one checkout, or every one below a directory.\n\n``path`` is the top level of one repository, which commits the project's\ndocuments itself. ``under`` is a directory of the operator's: every\nrepository whose top level lies below it is a workspace of the project, and\nthe project's documents are the operator's files in ``<under>/.agent-router/``,\nread like the router's own configuration and never from a commit (ADR 0019).",
@@ -475,6 +505,17 @@
     "state_dir": {
       "title": "State Dir",
       "type": "string"
+    },
+    "vault": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VaultBinding"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

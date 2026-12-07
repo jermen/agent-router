@@ -56,6 +56,20 @@ def test_smuggled_field_fails_the_json_schema_too(fixture: harness.Fixture) -> N
     assert not validator.is_valid(_wire(fixture.document))
 
 
+@pytest.mark.parametrize("program", ["/", "//"])
+def test_the_root_is_no_vault_program_under_the_json_schema_either(program: str) -> None:
+    """A consumer that only uses the exported schema refuses the root as the vault program, as
+    the model does (ADR 0027)."""
+    [root] = [f for f in FIXTURES if f.id.endswith("/vault-program-that-is-the-root.json")]
+    document = _wire(root.document)
+    assert isinstance(document, dict) and document["vault"]["program"] == "/"
+    exported = json.loads((ROOT / "schemas/v1/LocalBindings.schema.json").read_text())
+    validator = Draft202012Validator(exported)
+    assert not validator.is_valid({**document, "vault": {**document["vault"], "program": program}})
+    named = {**document, "vault": {**document["vault"], "program": "/usr/local/bin/vault-field"}}
+    assert validator.is_valid(named)
+
+
 def test_schemas_are_closed() -> None:
     """No object in any schema accepts unknown properties."""
 

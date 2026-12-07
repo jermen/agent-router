@@ -309,9 +309,7 @@ class Supervisor:
             sandbox=sandbox,
             # The person's own sources, through each run's broker (ADR 0026): what is bound
             # as it is now, and one log of every call beside the runs.
-            tools=Tools.of_state(
-                state, lambda: configuration.snapshot.bindings.endpoints, self._clock
-            ),
+            tools=Tools.of_state(state, lambda: configuration.snapshot.bindings, self._clock),
         )
         # What an earlier supervisor left under way: a run whose hand-over was recorded ends with
         # it, every other is recovered (interrupted, nothing dispatched again). What ended
