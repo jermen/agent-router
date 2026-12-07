@@ -60,6 +60,22 @@ ROUTER_NODES: dict[str, Role] = {
     "reassess": Role.CLASSIFIER,
     "plan": Role.PLANNER,
 }
+#: The planner asked again after a plan of readers, shown what they reported (ADR 0025): its
+#: attempts are its own, never a retry or fallback of ``plan``'s. It is the router's node only as
+#: a planner's dispatch. A plan made before ADR 0025 may have a node of that name, which stays the
+#: plan's; planning renames a node a planner proposes under it (``planning._apart``).
+REPLAN = "replan"
+#: How many planners one planning stage asks at most (``routing.planning.TRIES``): the first,
+#: and a registered fallback of it.
+PLANNER_TRIES = 2
+
+
+def router_role(node: str, role: Role) -> Role | None:
+    """The role ``node`` has as one of the router's own nodes, for a dispatch in ``role``;
+    ``None`` when it is a node of a plan."""
+    if node == REPLAN:
+        return Role.PLANNER if role is Role.PLANNER else None
+    return ROUTER_NODES.get(node)
 
 
 class ModelBinding(Contract):
@@ -140,7 +156,7 @@ class AgentRun(VersionedContract):
             raise ValueError("an agent run is always a child in its run's lineage")
         if self.fallback_of == self.agent_run_id:
             raise ValueError("an agent run cannot be a fallback of itself")
-        reserved = ROUTER_NODES.get(self.node)
+        reserved = router_role(self.node, self.role)
         own_step = self.role in (Role.CLASSIFIER, Role.PLANNER)
         if reserved is not self.role if reserved else own_step:
             raise ValueError(

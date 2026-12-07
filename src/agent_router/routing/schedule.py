@@ -1250,13 +1250,19 @@ class Schedule:
         )
 
     def short(self, attempt: Attempt) -> None:
-        """No place would be left in the budget for the steps and reviews the run owes."""
-        node = self._unsend(attempt, "no place would be left for a required review")
+        """No place would be left in the budget for the steps and reviews the run owes, or for
+        the planner after a plan of readers (ADR 0025)."""
+        writes = any(Role(one.role) in WRITING_ROLES for one in self.plan.nodes)
+        owes = (
+            "the steps and the reviews the run owes"
+            if writes or not self.closing
+            else "the steps the run owes and the planner after its readers"
+        )
+        node = self._unsend(attempt, f"no place would be left for {owes}")
         self._block_node(
             node,
             "budget_exhausted",
-            f"node '{attempt.node}': the run would have no dispatch left for the steps "
-            "and the reviews the run owes",
+            f"node '{attempt.node}': the run would have no dispatch left for {owes}",
         )
 
     def abandon(self, attempt: Attempt, why: str) -> None:

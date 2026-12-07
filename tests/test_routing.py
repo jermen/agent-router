@@ -2488,6 +2488,12 @@ def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
         )
         floored = replace(two, policy=two.policy.model_copy(update={"risk_floors": (floor,)}))
         moved, unasked = made({"claude-sonnet": "no", "gpt-codex": proposed()}, floored)
+        # A policy without retries: one planner is asked.
+        limits = two.policy.limits.model_copy(update={"max_retries": 0})
+        strict = replace(two, policy=two.policy.model_copy(update={"limits": limits}))
+        capped, capper = made(
+            {"claude-sonnet": "no", "gpt-codex": proposed()}, strict, refresh=lambda: strict
+        )
         later, asked_once = made(
             {"claude-sonnet": "no", "gpt-codex": proposed()}, two, refresh=lambda: floored
         )
@@ -2535,6 +2541,8 @@ def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
     assert ("claude-sonnet", "the question is more than it can be held to read") in over.rejected
     assert second.plan is not None and second.plan.origin.model == "gpt-codex"
     assert once.plan is None and [m for m, _ in one.asked] == ["claude-sonnet"]
+    assert capped.plan is None and [m for m, _ in capper.asked] == ["claude-sonnet"]
+    assert ("router", "the policy allows no other planner to be asked") in capped.rejected
     assert skipped.plan is not None and skipped.plan.origin.model == "gpt-codex"
     assert [m for m, _ in skipper.asked] == ["claude-sonnet", "gpt-codex"]
     assert skipper.replaced == [None, None]
@@ -2604,7 +2612,8 @@ def test_a_plan_of_more_nodes_than_the_run_has_dispatches_left_is_turned_down(
     assert any(
         "final diff one assessment; the run has 2 of the" in why for _, why in short.rejected
     )
-    # Readers alone make no diff, and need no place to assess one: two nodes, two places.
+    # Readers alone make no diff, but a planner is asked again after them (ADR 0025): two
+    # nodes need three places. Their second plan is followed by no planner: two fit two.
     read = proposed({}, {"role": "investigator", "write_scope": [], "capabilities": ["read-repo"]})
     with bench(tmp_path / "read", Sources(), policy="infra-inherit.yaml") as found:
         request = found.request(
@@ -2614,9 +2623,128 @@ def test_a_plan_of_more_nodes_than_the_run_has_dispatches_left_is_turned_down(
         run, who = found.run, found.identity(request)
         got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
         readers = make(
+            run, who, built, request, got, Asker({"claude-sonnet": read}), places=lambda _: 3
+        )
+        crowded = make(
             run, who, built, request, got, Asker({"claude-sonnet": read}), places=lambda _: 2
         )
-    assert readers.plan is not None and len(readers.plan.nodes) == 2, readers.rejected
+        assert readers.plan is not None and len(readers.plan.nodes) == 2, readers.rejected
+        # Made after them, a plan with a writer needs its places and the assessment of its
+        # final diff, and no planner after it: two nodes fit three.
+        again = make(
+            run,
+            who,
+            built,
+            request,
+            got,
+            Asker({"claude-sonnet": proposed()}),
+            places=lambda _: 3,
+            investigation=readers.plan,
+            reached=readers.assessment,
+        )
+        # One that changes nothing is not carried out: it needs no place at all.
+        unchanged = make(
+            run,
+            who,
+            built,
+            request,
+            got,
+            Asker({"claude-sonnet": read}),
+            places=lambda _: 0,
+            investigation=readers.plan,
+            reached=readers.assessment,
+        )
+    assert crowded.plan is None
+    assert [blocker.code for blocker in crowded.blockers] == ["budget_exhausted"]
+    assert any("the planner after its readers one dispatch" in why for _, why in crowded.rejected)
+    assert again.plan is not None, again.rejected
+    assert unchanged.unchanged and unchanged.plan is None and unchanged.blockers == ()
+    # A node named as one the investigation ran is renamed, and what depends on it follows.
+    first = [node.id for node in readers.plan.nodes]
+    renamed = {node.id: node.depends_on for node in again.plan.nodes}
+    assert set(renamed) == {f"{one}-2" for one in first}
+    assert renamed["change-2"] == ("look-2",)
+
+
+def test_a_node_a_planner_names_as_the_planner_asked_again_is_renamed(tmp_path: Path) -> None:
+    """``replan`` names the planner asked again (ADR 0025): a planner's node of that name is
+    renamed, its dependents following it. A plan recorded before keeps its own."""
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        named = proposed({"id": "replan"}, {"depends_on": ["replan"]})
+        made = make(run, who, built, request, got, Asker({"claude-sonnet": named}))
+    assert made.plan is not None, made.rejected
+    assert {node.id: node.depends_on for node in made.plan.nodes} == {
+        "replan-2": (),
+        "change": ("replan-2",),
+    }
+
+
+def test_no_review_the_router_adds_is_named_as_a_node_of_the_investigation() -> None:
+    """The reviews a split plan owes are named apart from the investigation's nodes, the
+    review of all the work and each part's (ADR 0025): a dispatch is named by its node."""
+    split_ = PlanProposal.parse(
+        {
+            "contract_version": "1",
+            "rationale": "Two parts.",
+            "nodes": [
+                {**PROPOSAL["nodes"][1], "id": "a", "depends_on": []},
+                {**PROPOSAL["nodes"][1], "id": "b", "depends_on": ["a"]},
+            ],
+        }
+    )
+    plain = planning._with_review(split_, True)
+    assert {"review", "review-a"} <= {node.id for node in plain.nodes}
+    looked = frozenset({"review", "review-a", "review-2"})
+    apart = planning._with_review(split_, True, looked)
+    reviews = [node for node in apart.nodes if node.role == "reviewer"]
+    assert len(reviews) == len([node for node in plain.nodes if node.role == "reviewer"])
+    assert not {node.id for node in apart.nodes} & looked
+    ids = {node.id for node in apart.nodes}
+    assert all(set(node.depends_on) <= ids for node in apart.nodes)
+
+
+def test_a_plan_made_after_an_investigation_is_never_below_the_risk_reached(
+    tmp_path: Path,
+) -> None:
+    """The second plan is made from the request's assessment and the risk the run reached with
+    its readers (ADR 0025): never lower, and never the direct path."""
+    named = "Tidy the deploy notes in docs/deploy.md."
+    with bench(
+        tmp_path, Sources(), policy="infra-inherit.yaml", files={"docs/deploy.md": "# Deploy\n"}
+    ) as found:
+        request = found.request("execute-text.json", client=CLI, task={"text": named})
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(run, who, built, request, claim(), clock=lambda: INTAKE_NOW)
+        higher = assess.assess(
+            run, who, built, request, claim(risk="medium"), clock=lambda: INTAKE_NOW
+        )
+        first = make(run, who, built, request, got, Asker({"claude-sonnet": proposed()}))
+        assert first.plan is not None and first.plan.origin.source == "direct"
+        asked = Asker({"claude-sonnet": proposed()})
+        again = make(run, who, built, request, got, asked, investigation=first.plan)
+        raised = make(
+            run,
+            who,
+            built,
+            request,
+            got,
+            Asker({"claude-sonnet": proposed()}),
+            investigation=first.plan,
+            reached=higher,
+        )
+    # The same low request goes to a planner the second time.
+    assert again.plan is not None and again.assessment is not None, again.rejected
+    assert again.plan.origin.source == "model" and asked.asked
+    assert again.assessment.effective.risk == "low"
+    assert raised.plan is not None and raised.assessment is not None, raised.rejected
+    assert raised.assessment.effective.risk == "medium"
 
 
 def test_a_planner_s_review_of_one_step_is_taken_out_while_the_policy_demands_none(

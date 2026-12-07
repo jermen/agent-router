@@ -48,7 +48,7 @@ from .evidence import ArtifactRef, GateEvidence, RevisionSubject
 from .plan import ExecutionPlan, covered, owed, part_reviews, parts, split, unowed
 from .review import ReviewResult, left_open
 from .risk import RiskAssessment
-from .run import AgentRun, NormalizedError
+from .run import PLANNER_TRIES, REPLAN, ROUTER_NODES, AgentRun, NormalizedError
 
 BlockerCode = Literal[
     "missing_independent_review",
@@ -450,11 +450,17 @@ class _RunRecords(VersionedContract):
     mode: Mode
     risk: RiskAssessment | None = None
     plan: ExecutionPlan | None = None
+    #: The plan of readers the run carried out before ``plan`` was made, whose reports its
+    #: planner was shown (ADR 0025). Only when ``plan`` was made after it and ran.
+    investigation: ExecutionPlan | None = None
     patch: CandidatePatch | None = None
     agent_runs: tuple[AgentRun, ...] = ()
     reviews: tuple[ReviewResult, ...] = ()
     evidence: tuple[GateEvidence, ...] = ()
     contributors: tuple[Contributor, ...] = ()
+
+    # Unset, it is left out of the digest: a record made before ADR 0025 keeps its digest.
+    added_fields: ClassVar[frozenset[str]] = frozenset({"investigation"})
 
     # --- derived facts shared with the gate ---------------------------------------------------
 
@@ -614,20 +620,170 @@ class _RunRecords(VersionedContract):
             )
         return found
 
+    def roles(self) -> dict[str, Role]:
+        """The role of every node a dispatch of the run may be an attempt of: the plan's, the
+        investigation's (ADR 0025) and the router's own."""
+        planned = [
+            node for doc in (self.plan, self.investigation) if doc is not None for node in doc.nodes
+        ]
+        roles = {node.id: Role(node.role) for node in planned} | ROUTER_NODES
+        # A plan made before ADR 0025 may have a node named as the planner asked again.
+        roles.setdefault(REPLAN, Role.PLANNER)
+        return roles
+
     # --- validation -----------------------------------------------------------------------------
+
+    def _investigated(self, investigation: ExecutionPlan) -> None:
+        """A plan made after an investigation of readers (ADR 0025): of an execute run, the
+        investigation without a writer and the plan with one, no node of one named as a node of
+        the other."""
+        if self.mode is not Mode.EXECUTE or investigation.mode is not Mode.EXECUTE:
+            raise ValueError("only an execute run carries out an investigation before its plan")
+        if self.plan is None:
+            raise ValueError("an investigation is recorded with the plan made after it")
+        if any(Role(node.role) in WRITING_ROLES for node in investigation.nodes):
+            raise ValueError("an investigation is of readers: none of its nodes writes")
+        if not any(Role(node.role) in WRITING_ROLES for node in self.plan.nodes):
+            raise ValueError(
+                "a plan made after an investigation is recorded with it only when it writes"
+            )
+        if {node.id for node in investigation.nodes} & {node.id for node in self.plan.nodes}:
+            raise ValueError("a node of the investigation and a node of the plan share an id")
+
+    def _asked(self, node: str) -> list[AgentRun]:
+        """The planner dispatches of the router's node ``node``, in the order of their attempts."""
+        return sorted(
+            (run for run in self.agent_runs if run.node == node and run.role is Role.PLANNER),
+            key=lambda run: run.attempt,
+        )
+
+    def _planners(self) -> None:
+        """Each planning stage of the run, ``plan`` and (ADR 0025) ``replan``: at most
+        ``PLANNER_TRIES`` dispatches, each after the first a fallback of the one before on
+        another model, every one that ran ended before any dispatch of the work it planned began,
+        and the stage's plan comes from its last dispatch, which succeeded and says when."""
+        again = bool(self._asked(REPLAN))
+        stages: list[tuple[str, ExecutionPlan | None, set[str]]]
+        if self.investigation is not None:
+            assert self.plan is not None
+            stages = [
+                ("plan", self.investigation, {n.id for n in self.investigation.nodes} | {REPLAN}),
+                (REPLAN, self.plan, {n.id for n in self.plan.nodes} | {"reassess"}),
+            ]
+        else:
+            planned = {n.id for n in self.plan.nodes} if self.plan is not None else set()
+            stages = [("plan", self.plan, planned | {REPLAN, "reassess"})]
+            if again:
+                stages.append((REPLAN, None, {"reassess"}))
+        for node, made, work in stages:
+            asked = self._asked(node)
+            if len(asked) > PLANNER_TRIES:
+                raise ValueError(f"a planning stage asks at most {PLANNER_TRIES} planners")
+            for before, after in zip(asked, asked[1:], strict=False):
+                if (
+                    after.fallback_of != before.agent_run_id
+                    or after.model.registry_id == before.model.registry_id
+                ):
+                    raise ValueError(
+                        f"each later dispatch of '{node}' is a fallback of the one before it, "
+                        "on another model"
+                    )
+            for one in asked:
+                if one.state == "succeeded" and (one.started_at is None or one.finished_at is None):
+                    raise ValueError(f"a dispatch of '{node}' that succeeded says when it ran")
+                if one.started_at is None and one.state == "cancelled":
+                    continue  # never launched: nothing of it was used
+                ended = one.finished_at or one.started_at
+                if ended is None:
+                    continue
+                for run in self.agent_runs:
+                    began = run.started_at or run.finished_at
+                    if (
+                        run.node in work
+                        and run.node != node
+                        and began is not None
+                        and began < ended
+                    ):
+                        raise ValueError(
+                            f"a dispatch of '{node}' ends before the work of the plan it made "
+                            "begins"
+                        )
+            if made is None or not (asked or again):
+                # The direct path's plan, or one recorded before the router's own steps were:
+                # no planner made it.
+                continue
+            last = asked[-1] if asked else None
+            if (
+                last is None
+                or made.origin.source != "model"
+                or last.state != "succeeded"
+                or last.model.registry_id != made.origin.model
+            ):
+                raise ValueError(
+                    f"a plan comes from the last dispatch of '{node}', which succeeded"
+                )
+
+    def _replanned(self) -> None:
+        """The planner asked again (ADR 0025): only in an execute run, after a plan of readers
+        whose nodes each ended with a dispatch that succeeded, all their dispatches ended. Its
+        order with the work of the plan it made, and which plan is whose, is ``_planners``'."""
+        asked = self._asked(REPLAN)
+        if not asked:
+            if self.investigation is not None:
+                raise ValueError("an investigation is recorded only when a planner was asked again")
+            return
+        if self.mode is not Mode.EXECUTE:
+            raise ValueError("only an execute run asks a planner again")
+        if self.plan is None:
+            return
+        readers = self.investigation or self.plan
+        named = {node.id for doc in (self.plan, self.investigation) if doc for node in doc.nodes}
+        if REPLAN in named:
+            raise ValueError(f"a run that asked a planner again has no plan node '{REPLAN}'")
+        if any(Role(node.role) in WRITING_ROLES for node in readers.nodes):
+            raise ValueError("a planner is asked again only after a plan of readers")
+        # The plan of readers was carried out: each node's last dispatch succeeded in its role.
+        for reader in readers.nodes:
+            tried = sorted(
+                (run for run in self.agent_runs if run.node == reader.id),
+                key=lambda run: run.attempt,
+            )
+            last = tried[-1] if tried else None
+            if last is None or last.state != "succeeded" or last.role is not Role(reader.role):
+                raise ValueError(
+                    "a node of the plan of readers has no last dispatch that succeeded in its role"
+                )
+        read = {node.id for node in readers.nodes}
+        for again in asked:
+            began = again.started_at or again.finished_at
+            if began is None:
+                continue
+            for run in self.agent_runs:
+                if (
+                    run.node in read
+                    and run.started_at is not None
+                    and (run.finished_at is None or run.finished_at > began)
+                ):
+                    raise ValueError("a planner is asked again only once the plan of readers ended")
 
     @model_validator(mode="after")
     def _same_run(self) -> Self:
         nested: list[RunId] = [run.run_id for run in self.agent_runs]
         nested += [review.run_id for review in self.reviews]
         nested += [evidence.run_id for evidence in self.evidence]
-        nested += [doc.run_id for doc in (self.risk, self.plan) if doc is not None]
+        nested += [
+            doc.run_id for doc in (self.risk, self.plan, self.investigation) if doc is not None
+        ]
         if self.patch is not None:
             nested.append(self.patch.diff.run_id)
         if any(run_id != self.run_id for run_id in nested):
             raise ValueError("a result cannot include another run's records")
         if self.plan is not None and self.plan.mode is not self.mode:
             raise ValueError("the plan was made for a different mode than the run")
+        if self.investigation is not None:
+            self._investigated(self.investigation)
+        self._replanned()
+        self._planners()
         identifiers = (
             tuple(run.agent_run_id for run in self.agent_runs),
             tuple(evidence.evidence_id for evidence in self.evidence),
@@ -685,7 +841,7 @@ class TaskResult(_RunRecords):
     blockers: tuple[Blocker, ...] = ()
     error: NormalizedError | None = None
 
-    added_fields: ClassVar[frozenset[str]] = frozenset({"delivery", "answer"})
+    added_fields: ClassVar[frozenset[str]] = frozenset({"delivery", "answer", "investigation"})
     external_actions: tuple[ExternalAction, ...] = ()
     cost: CostSummary
     deployed: Literal[False]

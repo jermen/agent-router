@@ -2456,6 +2456,7 @@ def test_a_field_added_to_a_result_leaves_the_digest_of_one_that_does_not_use_it
     assert record.delivery is None and record.answer is None
     assert '"answer"' not in record.canonical_json()
     assert '"delivery"' not in record.canonical_json()
+    assert '"investigation"' not in record.canonical_json()  # ADR 0025
     assert '"answer":null' in json.dumps(record.model_dump(mode="json"), separators=(",", ":"))
     found = Answer(text="found", digest=text_digest("found"), nodes=("fix-typo",))
     answered = record.model_copy(update={"answer": found})

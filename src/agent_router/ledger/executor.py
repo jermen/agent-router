@@ -115,6 +115,7 @@ from ..contracts.review import ReviewOpinion, ReviewResult
 from ..contracts.risk import RiskAssessment
 from ..contracts.run import (
     PROFILE_FOR_ROLE,
+    REPLAN,
     ROUTER_NODES,
     AgentRun,
     AgentWorkspace,
@@ -240,6 +241,13 @@ HANDOVER_DELIVERED = "handover/delivered"
 #: The evidence of the run's checks, one note each (``evidence/<evidence_id>``): a run that
 #: is salvaged ends with it.
 EVIDENCE_NOTE = "evidence/"
+
+
+class _Ended:
+    """A stage of a run that ended the run itself."""
+
+
+_ENDED = _Ended()
 #: What a partial result says when its work could not be assessed on its own bytes.
 _UNASSESSED = Blocker(
     code="router_error",
@@ -259,6 +267,11 @@ class _Run:
     directory: Path
     cancel: threading.Event
     context: TaskContext | None = None
+    #: The assessment of the request, which every plan of the run is made from.
+    assessed: RiskAssessment | None = None
+    #: The plan of readers the run carried out before it planned again, once the plan made
+    #: after it runs (ADR 0025).
+    investigation: ExecutionPlan | None = None
     #: The identities of each of the router's own nodes' dispatches, one for every reservation
     #: asked for, refused or held: what a refusal is recorded under is never a dispatch's.
     numbers: dict[str, itertools.count[int]] = field(default_factory=dict)
@@ -498,6 +511,9 @@ class Executor:
             recorded=gate is not None,
             status="blocked",
             plan=ExecutionPlan.parse(kept["plan"]),
+            investigation=ExecutionPlan.parse(kept["investigation"])
+            if kept.get("investigation")
+            else None,
             risk=risk,
             blockers=tuple(blockers),
             patch=patch,
@@ -707,6 +723,7 @@ class Executor:
         assessment = assess.assess(
             refreshed, identity, run.context, request, claim, clock=self._clock
         )
+        run.assessed = assessment
         if cancel.is_set():
             self._end(run, "failed", error=_error("cancelled", "the run was cancelled"))
             return
@@ -917,7 +934,105 @@ class Executor:
                 evidence=runner.evidence(),
             )
             return
+        if run.investigation is None and not any(
+            Role(node.role) in WRITING_ROLES for node in planned.plan.nodes
+        ):
+            # Readers alone: a second planner is shown what they reported (ADR 0025).
+            second = self._plan_again(run, planned, reached[0], runner)
+            if second is _ENDED:
+                return
+            if isinstance(second, planning.Planned):
+                run.investigation = planned.plan
+                assert second.assessment is not None
+                self._work(run, second, second.assessment)
+                return
         self._hand_over(run, planned, reached[0], spaces, runner)
+
+    def _plan_again(
+        self, run: _Run, planned: planning.Planned, risk: RiskAssessment, runner: _Runner
+    ) -> planning.Planned | _Ended | None:
+        """The plan made after a plan of readers that completed with an answer, shown what
+        they reported (ADR 0025); ``None`` when the run ends with their answer as before;
+        ``_ENDED`` when it was ended here.
+
+        Asked once, of a planner (node ``replan``), from the request's assessment and never
+        below the risk the run reached. A plan without an answer (its last steps said
+        nothing, ADR 0023) ends as before, ``no_change``. Every report of the readers joins
+        the run's context for every later step (``context.reported``), whole or not at all:
+        when they do not fit, the run ends blocked with the answer (``context_unavailable``).
+        A second proposal that has no writer leaves the answer as it was. When there is no
+        second plan, or it cannot be carried out, the run ends blocked with the plan of
+        readers, its answer and why.
+        """
+        plan = planned.plan
+        assert plan is not None and run.context is not None and run.assessed is not None
+        answer = runner.answer(plan)
+        if answer is None:
+            return None
+        reports = runner.reports(plan)
+
+        def held(*blockers: Blocker) -> _Ended:
+            self._end(
+                run,
+                "blocked",
+                plan=plan,
+                risk=risk,
+                blockers=blockers,
+                answer=answer,
+                reviews=runner.reviews(),
+                evidence=runner.evidence(),
+            )
+            return _ENDED
+
+        refreshed = self._refresh(run.pinned)
+        if refreshed is None:
+            self._fail(
+                run.run_id, "policy_denied", "the run's configuration no longer lets it go on"
+            )
+            return _ENDED
+        try:
+            context = contexts.reported(
+                refreshed,
+                run.context,
+                reports,
+                revision=run.identity.workspace.base_revision,
+                clock=self._clock,
+            )
+        except contexts.NotAdmitted as unshown:
+            return held(
+                Blocker(
+                    code="context_unavailable",
+                    message=f"no planner is asked again: {unshown}; they are not shown in part",
+                )
+            )
+        self._say(run, "planning", "planning again with what the investigation found")
+        second = planning.make_plan(
+            refreshed,
+            run.identity,
+            context,
+            run.request,
+            run.assessed,
+            self._asker(run, REPLAN),
+            use_mode=run.use_mode,
+            tokens=self._tokens,
+            clock=self._clock,
+            refresh=lambda: self._refresh(run.pinned),
+            seen=self._seen(run),
+            purse=self._purse(run, work=True),
+            places=self._places(run),
+            investigation=plan,
+            reached=risk,
+        )
+        if second.unchanged:
+            # The reports answer the request: nothing is to be changed.
+            self._say(run, "planning", "the second plan changes nothing: the reports answer")
+            return None
+        if second.plan is None or second.blockers:
+            return held(
+                *(second.blockers or (Blocker(code="router_error", message="no plan was made"),))
+            )
+        run.context = context
+        return second
 
     def _unjudged(self, run: _Run, risk: RiskAssessment, formed: _Formed) -> RiskAssessment | None:
         """The risk of handed-over work no classifier saw, bound to its diff, or ``None``."""
@@ -1004,6 +1119,9 @@ class Executor:
                     "base": base,
                     "head": head,
                     "plan": plan.model_dump(mode="json"),
+                    "investigation": None
+                    if run.investigation is None
+                    else run.investigation.model_dump(mode="json"),
                     "risk": risk.model_dump(mode="json"),
                     "blockers": [one.model_dump(mode="json") for one in blocked],
                     # What the readers answered, for a restart to end the run with it.
@@ -1188,6 +1306,7 @@ class Executor:
             mode=identity.mode,
             risk=final,
             plan=planned.plan,
+            investigation=run.investigation,
             patch=patch,
             agent_runs=recorded,
             reviews=reviews,
@@ -1356,6 +1475,9 @@ class Executor:
         )
 
     def _end(self, run: _Run, status: str, **parts: Any) -> None:
+        if run.investigation is not None and parts.get("plan") not in (None, run.investigation):
+            # The plan made after the investigation is offered with it (ADR 0025).
+            parts.setdefault("investigation", run.investigation)
         self._offer(run.run_id, run.identity, status=status, **parts)
 
     def _offer(
@@ -1569,6 +1691,32 @@ class Executor:
             entry = terms.registry.get(model)
             if entry is None:
                 return None
+            role = Role.PLANNER if node == REPLAN else ROUTER_NODES[node]
+            planner = role is Role.PLANNER
+            if planner and run.held.get(node, 0) > terms.policy.limits.max_retries:
+                # The policy as it is now bounds a planner's attempts, as planning read it before
+                # choosing this one: one lowered since gives it no place.
+                return classify.Declined(
+                    Blocker(
+                        code="no_eligible_model",
+                        message="planner: the policy allows no other planner to be asked",
+                    )
+                )
+
+            def unknown(why: str) -> object:
+                # A planner is replaced only after an answer that failed or that the router
+                # could not take: one never launched, or whose end is not known, leaves nothing
+                # another may take over from (the gate's fallback rule). Planning ends here.
+                if not planner or run.cancel.is_set():
+                    return None
+                return classify.Declined(
+                    Blocker(
+                        code="router_error",
+                        message=f"the planner's dispatch {agent_run.agent_run_id} {why}: "
+                        "no other planner is asked",
+                    )
+                )
+
             # Sized to the model asked, as a routed dispatch is, and the question as it is
             # handed held to what that lets it read, every byte a token. A model it is too
             # large for is passed over before anything is numbered or held for it.
@@ -1593,7 +1741,6 @@ class Executor:
                 return classify.UNSENT
             number = next(run.numbers.setdefault(node, itertools.count(1)))
             ordinal = run.held.get(node, 0) + 1
-            role = ROUTER_NODES[node]
             agent_run = AgentRun(
                 contract_version="1",
                 agent_run_id=attempt_id(run.run_id, node, number),
@@ -1655,7 +1802,7 @@ class Executor:
                     self._budgets.settle(
                         run.run_id, _unlaunched(agent_run, self._clock()), self._clock()
                     )
-                    return None
+                    return unknown("was not started: the run changed while it was held")
                 assert run.context is not None
                 self._budgets.launch(run.run_id, agent_run.agent_run_id, self._clock())
                 # Whatever comes of it, what takes over from it takes over from a failure,
@@ -1666,7 +1813,7 @@ class Executor:
                     "run %s: question %s not launched", run.run_id, agent_run.agent_run_id
                 )
                 self._close(run.run_id, agent_run)
-                return None
+                return unknown("may not have been launched")
             try:
                 empty = run.directory / "questions" / agent_run.agent_run_id
                 empty.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1692,18 +1839,20 @@ class Executor:
             except Exception:  # noqa: BLE001 - launched: whether it ran is not known
                 log.exception("run %s: question %s failed", run.run_id, agent_run.agent_run_id)
                 self._close(run.run_id, agent_run)
-                return None
+                return unknown("has an end nobody knows")
             try:
                 self._budgets.settle(run.run_id, outcome.run, self._clock())
             except Exception:  # noqa: BLE001 - its end is kept as nobody can know it
                 log.exception("run %s: question %s not settled", run.run_id, agent_run.agent_run_id)
                 self._close(run.run_id, agent_run)
-                return None
+                return unknown("has an end nobody knows")
             if outcome.run.state != "succeeded":
                 code = outcome.run.error.code if outcome.run.error is not None else "failure"
                 run.causes[node] = code
                 if code in _OUT:
                     run.exhausted.add(model)
+                if outcome.run.state != "failed":
+                    return unknown(f"ended {outcome.run.state}")
                 return None
             return answer_document(outcome.answer)
 
@@ -2212,6 +2361,19 @@ class _Runner:
         if len(text) > MAX_ANSWER:
             text = text[: MAX_ANSWER - len(CUT)] + CUT
         return Answer(text=text, digest=text_digest(text), nodes=tuple(node.id for node in said))
+
+    def reports(self, plan: ExecutionPlan) -> list[tuple[str, str, str]]:
+        """What the plan's read-only steps that said something reported, in the plan's order:
+        each step's last dispatch that succeeded, its title and its report as kept
+        (``_keep_found``). What a second planner is shown (ADR 0025)."""
+        found = []
+        for node in plan.nodes:
+            if node.id not in self._said or Role(node.role) in WRITING_ROLES:
+                continue
+            ends = [end for end in self._schedule.nodes[node.id].ends if end.state == "succeeded"]
+            if ends:
+                found.append((ends[-1].agent_run_id, node.title, self._found[node.id]))
+        return found
 
     def _keep_found(self, attempt: Attempt, plan: PlanNode, answer: str | None) -> None:
         """Keep what a reader reported, made safe and bounded, for the nodes that depend on it."""

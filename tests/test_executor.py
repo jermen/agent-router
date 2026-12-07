@@ -37,19 +37,24 @@ from agent_router.config.repository import (
     workspace_root,
 )
 from agent_router.config.snapshot import BINDINGS_FILE, REGISTRY_FILE, TRUSTED_POLICY_FILE
-from agent_router.contracts import Principal
+from agent_router.contracts import Principal, harness
 from agent_router.contracts.api import ErrorCode, RunState
+from agent_router.contracts.base import Role
 from agent_router.contracts.evidence import RevisionSubject
 from agent_router.contracts.identity import ConfigVersions
 from agent_router.contracts.lifecycle import Caller
 from agent_router.contracts.registry import ModelRegistry
-from agent_router.contracts.result import Delivery, TaskResult
-from agent_router.contracts.run import NormalizedError
+from agent_router.contracts.result import CostSummary, Delivery, TaskResult
+from agent_router.contracts.run import AgentRun, NormalizedError
 from agent_router.contracts.task import TaskRequest
+from agent_router.intake import context as contexts
 from agent_router.interface import Refused
+from agent_router.ledger import executor as executing
+from agent_router.ledger import store
 from agent_router.ledger.executor import Executor, answer_document
 from agent_router.ledger.store import REPOSITORY_NOTE, Recorded, SqliteLedger, SqliteStore
 from agent_router.ledger.supervise import Served
+from agent_router.routing import planning
 from agent_router.routing.route import Tokens
 from agent_router.routing.schedule import attempt_id
 from agent_router.runtime.claude_code import WRITES, ClaudeCode
@@ -111,10 +116,13 @@ def _client(
     writes_if: list[dict[str, Any]] | None = None,
     more: dict[str, Any] | None = None,
     says_if: list[dict[str, Any]] | None = None,
+    plans_if: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Claude Code as the executor meets it: a classifier that claims low, a writer that writes.
 
-    With a ``plan``, Sonnet asked read-only is a planner that proposes it.
+    With a ``plan``, Sonnet asked read-only is a planner that proposes it; ``plans_if``: the
+    plan it proposes instead when its question says something, such as what an investigation
+    reported (ADR 0025).
     """
     model = {"model": r"--model (\S+)"}
     said = [
@@ -128,6 +136,17 @@ def _client(
         }
         for choice in says_if or ()
     ]
+    planned = [
+        {
+            "seen": choice["seen"],
+            "out": [
+                clients.claude_init(model="{model}"),
+                clients.claude_assistant(model="{model}"),
+                clients.claude_result(json.dumps(choice["plan"])),
+            ],
+        }
+        for choice in plans_if or ()
+    ]
     # Sonnet read-only is the planner, and also a reviewer: what it is asked says which.
     planner = {
         "reads": True,
@@ -137,7 +156,7 @@ def _client(
             clients.claude_assistant(model="{model}"),
             clients.claude_result(json.dumps(plan)),
         ],
-        "out_if": said,
+        "out_if": [*planned, *said],
     }
     reader = {
         "reads": True,
@@ -247,6 +266,7 @@ def machine(
     checks: dict[str, dict[str, Any]] | None = None,
     codex: dict[str, Any] | None = None,
     max_parallel: int | None = None,
+    plans_if: list[dict[str, Any]] | None = None,
 ) -> Machine:
     """An installation with the person's repository; ``codex``: Codex is bound too, and answers
     as the rule of its runs says (``clients.codex``). ``checks``: the project's checks by id,
@@ -288,6 +308,7 @@ def machine(
         writes_if,
         writer,
         says_if,
+        plans_if,
     )
     state = base / "state"
     state.mkdir(mode=0o700)
@@ -3483,3 +3504,905 @@ def test_a_diff_that_cannot_be_read_leaves_the_commit_in_the_run_s_repository(
     # No file is named for a diff nobody read.
     assert "the patch is" not in blocker.message
     _no_branch(here)
+
+
+# --- planning again after an investigation (ADR 0025) -----------------------------------------
+
+GREET = (
+    'def greet(name):\n    return "Helo, " + name + "!"\n\n\n'
+    'if __name__ == "__main__":\n    print(greet("world"))\n'
+)
+GREETED = (
+    'import argparse\n\n\ndef greet(name):\n    return "Helo, " + name + "!"\n\n\n'
+    'if __name__ == "__main__":\n    parser = argparse.ArgumentParser()\n'
+    '    parser.add_argument("--name", default="world")\n'
+    "    print(greet(parser.parse_args().name))\n"
+)
+#: What the investigator reports. Only a question that was shown its report holds it.
+FOUND_GREET = "FOUND-GREET: greet.py is at the repository's root and parses no arguments."
+#: The pilot's first plan: the planner cannot see the repository, so it looks first.
+LOCATE = _plan(_reader("locate-greet", "LOCATE: find greet.py. Do not modify anything."))
+#: What a planner shown the report plans.
+NAME = _plan(
+    {
+        **_writer("add-name", "NAME: add a --name option to greet.py, default world."),
+        "write_scope": ["greet.py"],
+    }
+)
+ASKED = "add a --name option to greet.py"
+
+
+def _pilot(
+    base: Path,
+    *,
+    again: dict[str, Any] = NAME,
+    places: int | None = None,
+    first: dict[str, Any] = LOCATE,
+    codex_says: tuple[dict[str, Any], ...] = (),
+    **more: Any,
+) -> Machine:
+    """The pilot of TCD-95 with stand-ins, in a git checkout: the first planner plans one
+    investigator, which finds the file; a planner shown its report plans ``again``. Review
+    starts at low, so no request goes the direct path, and Codex reviews Claude's work.
+    ``codex_says``: what else Codex answers, before all that; ``more`` goes to ``machine``."""
+    here = machine(
+        base,
+        writes={},
+        plan=first,
+        plans_if=[{"seen": "FOUND-GREET", "plan": again}],
+        says_if=[{"seen": "LOCATE:", "says": FOUND_GREET}],
+        writes_if=[{"seen": "NAME:", "writes": {"greet.py": GREETED}}],
+        # Codex reviews, and reports what it found when it takes the investigation.
+        codex={
+            "out_if": [
+                *codex_says,
+                *REVIEWS["out_if"],
+                {
+                    "seen": "LOCATE:",
+                    "out": [
+                        clients.CODEX_STARTED,
+                        clients.CODEX_TURN,
+                        clients.codex_item("agent_message", text=FOUND_GREET),
+                        clients.codex_done(),
+                    ],
+                },
+            ]
+        },
+        review_from="low",
+        **more,
+    )
+    (here.repository / "greet.py").write_text(GREET)
+    _git(here.repository, "add", "greet.py")
+    if places is not None:
+        policy = yaml.safe_load((here.repository / POLICY_FILE).read_text(encoding="utf-8"))
+        policy["budget"]["max_agent_runs"] = places
+        _yaml(here.repository / POLICY_FILE, policy)
+        _git(here.repository, "add", "-A")
+    _git(here.repository, "commit", "-q", "-m", "greet")
+    return here
+
+
+def _planners(here: Machine) -> list[str]:
+    """What each planner was asked, in order."""
+    return [
+        seen["input"]
+        for seen in clients.seen(here.program)
+        if seen["input"] and "PlanProposal" in seen["input"]
+    ]
+
+
+def test_a_change_the_planner_first_has_to_investigate_is_made(tmp_path: Path) -> None:
+    """The pilot replayed (ADR 0025): the investigator finds the file, a second planner shown
+    its report plans the change, a model of another manufacturer reviews it as the policy asks
+    at the risk, and the delivery writes it into the checkout, uncommitted."""
+    here = _pilot(tmp_path)
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.investigation is not None and result.plan is not None
+    assert [node.id for node in result.investigation.nodes] == ["locate-greet"]
+    assert [node.id for node in result.plan.nodes] == ["add-name", "review"]
+    assert _nodes(result) == [
+        "classify",
+        "plan",
+        "locate-greet",
+        "replan",
+        "add-name",
+        "review",
+        "reassess",
+    ]
+    # Reviewed by Codex, of another manufacturer than Claude, which wrote it.
+    (review,) = result.reviews
+    assert review.reviewer.manufacturer == "openai" and review.opinion.verdict == "approve"
+    assert {one.manufacturer for one in result.contributors} == {"anthropic"}
+    # Written into the checkout, and not committed.
+    assert result.delivery is not None and result.delivery.state == "applied"
+    assert (here.repository / "greet.py").read_text() == GREETED
+    assert _git(here.repository, "status", "--porcelain").strip() == "M greet.py"
+    # The second planner was shown the report as material, and not the first plan's words.
+    first, second = _planners(here)
+    assert "FOUND-GREET" not in first
+    assert "FOUND-GREET" in second and "LOCATE:" not in second
+    assert '"tool_output"' in second
+    # The writer was given the report too.
+    (wrote,) = [
+        seen["input"] for seen in clients.seen(here.program) if "NAME:" in (seen["input"] or "")
+    ]
+    assert "FOUND-GREET" in wrote
+    # A restored copy reads the same; one that breaks a rule of the investigation does not.
+    document = result.model_dump(mode="json")
+    TaskResult.parse(document)
+    looked, made = document["investigation"], document["plan"]
+    writer = {**made["nodes"][0], "id": "locate-greet"}
+    broken = {
+        "investigation is of readers": {"investigation": {**looked, "nodes": [writer]}},
+        "only when it writes": {"plan": {**made, "nodes": [{**looked["nodes"][0], "id": "x"}]}},
+        "share an id": {
+            "investigation": {**looked, "nodes": [{**looked["nodes"][0], "id": "review"}]}
+        },
+        "another run": {"investigation": {**looked, "run_id": "run_" + "0" * 32}},
+        "only an execute run": {"investigation": {**looked, "mode": "plan"}},
+        # A history the run did not have: a reader never dispatched, a plan no planner made.
+        "no last dispatch that succeeded": {
+            "investigation": {
+                **looked,
+                "nodes": [
+                    *looked["nodes"],
+                    {**looked["nodes"][0], "id": "unread", "depends_on": ["locate-greet"]},
+                ],
+            }
+        },
+        "last dispatch of 'plan'": {"investigation": {**looked, "origin": {"source": "direct"}}},
+        "last dispatch of 'replan'": {
+            "plan": {**made, "origin": {"source": "model", "model": "gpt-codex"}}
+        },
+    }
+    for why, change in broken.items():
+        with pytest.raises(ValidationError, match=why):
+            TaskResult.parse({**document, **change})
+    # The planner asked again is a dispatch of its own, never a retry or fallback of the first:
+    # what the run did is counted as it was.
+    ended = here.budgets.account(result.run_id).ended
+    assert ended is not None
+    event = ended.event
+    assert (event.dispatches, event.retries, event.revisions, event.fallbacks) == (7, 0, 0, 0)
+    # The stages are in order: the investigation after the first planner, which the contract
+    # holds a result to before the journey check is shown it.
+    assert harness.schedule_problems(result, 5) == []
+    classified = next(one for one in document["agent_runs"] if one["node"] == "classify")
+    early = [
+        {**one, "started_at": classified["started_at"], "finished_at": classified["finished_at"]}
+        if one["node"] == "locate-greet"
+        else one
+        for one in document["agent_runs"]
+    ]
+    with pytest.raises(ValidationError, match="'plan' ends before the work of the plan it made"):
+        TaskResult.parse({**document, "agent_runs": early})
+
+
+def test_a_second_plan_without_a_writer_answers_with_the_reports(tmp_path: Path) -> None:
+    """A planner shown the report plans nothing to change: the report is the answer, and the
+    second plan is not carried out."""
+    looked = _plan(_reader("look-again", "LOOK-AGAIN: read greet.py once more."))
+    here = _pilot(tmp_path, again=looked)
+    submitted = here.served.submit(here.request("Where is greet.py?"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.investigation is None and result.patch is None and result.delivery is None
+    assert result.plan is not None and [n.id for n in result.plan.nodes] == ["locate-greet"]
+    assert result.answer is not None and result.answer.nodes == ("locate-greet",)
+    assert "FOUND-GREET" in result.answer.text
+    assert _nodes(result) == ["classify", "plan", "locate-greet", "replan"]
+    assert (here.repository / "greet.py").read_text() == GREET
+    ended = here.budgets.account(result.run_id).ended
+    assert ended is not None
+    event = ended.event
+    assert (event.dispatches, event.retries, event.revisions, event.fallbacks) == (4, 0, 0, 0)
+    # The plan of readers is the first planner's, never the one asked again.
+    document = result.model_dump(mode="json")
+    credited = {**document["plan"], "origin": {"source": "model", "model": "gpt-codex"}}
+    with pytest.raises(ValidationError, match="last dispatch of 'plan'"):
+        TaskResult.parse({**document, "plan": credited})
+    # A proposal that changes nothing is not carried out, and needs no place of its own: the
+    # four dispatches the run makes are enough.
+    exact = _pilot(tmp_path / "four", again=looked, places=4)
+    submitted = exact.served.submit(exact.request("Where is greet.py?"))
+    exact.run(submitted.run_id)
+    result = exact.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert _nodes(result) == ["classify", "plan", "locate-greet", "replan"]
+
+
+def test_a_run_that_cannot_afford_to_plan_again_ends_with_the_reports(tmp_path: Path) -> None:
+    """A plan of readers needs a dispatch for the planner after them: with three, the first
+    plan is turned down before anything starts. With four the investigation runs, and the
+    second plan has no dispatches left: the run ends blocked with the report as its answer."""
+    short = _pilot(tmp_path / "three", places=3)
+    submitted = short.served.submit(short.request(ASKED))
+    short.run(submitted.run_id)
+    result = short.served.result(submitted.run_id)
+    assert result.status == "blocked" and _nodes(result) == ["classify", "plan"]
+    assert [blocker.code for blocker in result.blockers] == ["budget_exhausted"]
+    assert "the planner after its readers one dispatch" in result.blockers[0].message
+    four = _pilot(tmp_path / "four", places=4)
+    submitted = four.served.submit(four.request(ASKED))
+    four.run(submitted.run_id)
+    result = four.served.result(submitted.run_id)
+    assert result.status == "blocked"
+    assert _nodes(result) == ["classify", "plan", "locate-greet", "replan"]
+    assert [blocker.code for blocker in result.blockers] == ["budget_exhausted"]
+    assert result.investigation is None and result.patch is None
+    assert result.plan is not None and [n.id for n in result.plan.nodes] == ["locate-greet"]
+    assert result.answer is not None and "FOUND-GREET" in result.answer.text
+    assert (four.repository / "greet.py").read_text() == GREET
+
+
+def test_reports_that_do_not_fit_the_context_are_not_shown_in_part(tmp_path: Path) -> None:
+    """The reports are shown to the second planner whole or not at all: when they do not fit
+    what the context left, no planner is asked again, and the run ends with them."""
+    here = _pilot(tmp_path)
+    submitted = here.served.submit(here.request(ASKED))
+    spent = contexts.reported
+
+    def larger(*arguments: Any, **named: Any) -> Any:
+        raise contexts.NotAdmitted("they do not fit")
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(contexts, "reported", larger)
+        here.run(submitted.run_id)
+    assert contexts.reported is spent
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked"
+    assert [blocker.code for blocker in result.blockers] == ["context_unavailable"]
+    assert _nodes(result) == ["classify", "plan", "locate-greet"]
+    assert result.answer is not None and "FOUND-GREET" in result.answer.text
+
+
+def test_a_restart_between_the_stages_ends_the_run_and_dispatches_nothing_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopped as the second planner is to be asked: the next supervisor ends the run as any
+    run before its hand-over (ADR 0017), every dispatch and report on record."""
+    made = planning.make_plan
+
+    def stopped(*arguments: Any, **named: Any) -> Any:
+        if named.get("investigation") is not None:
+            raise _Stopped
+        return made(*arguments, **named)
+
+    monkeypatch.setattr(planning, "make_plan", stopped)
+    here = _pilot(tmp_path)
+    submitted = here.served.submit(here.request(ASKED))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    monkeypatch.setattr(planning, "make_plan", made)
+    again = here.executor_again()
+    again.salvage()
+    here.ledger.recover(datetime.now(UTC), lambda *_: "unknown")
+    again.reconcile()
+    result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    assert result.error.code == "interrupted" and result.error.retryable
+    assert _nodes(result) == ["classify", "plan", "locate-greet"]
+    (located,) = [one for one in result.agent_runs if one.node == "locate-greet"]
+    found = here.ledger.read_note(submitted.run_id, f"found/{located.agent_run_id}")
+    assert found is not None and "FOUND-GREET" in found
+    assert (here.repository / "greet.py").read_text() == GREET
+
+
+def test_a_run_stopped_after_its_second_plan_s_hand_over_keeps_its_investigation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hand-over note keeps the investigation with the plan: a run ended from it after a
+    restart says both."""
+    undo = _stopped_after_the_patch(monkeypatch)
+    here = _pilot(tmp_path)
+    submitted = here.served.submit(here.request(ASKED))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    undo()
+    again = here.executor_again()
+    again.salvage()
+    here.ledger.recover(datetime.now(UTC), lambda *_: "unknown")
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked" and result.patch is not None
+    assert result.investigation is not None
+    assert [node.id for node in result.investigation.nodes] == ["locate-greet"]
+    assert result.plan is not None and "add-name" in {node.id for node in result.plan.nodes}
+
+
+def test_a_planner_s_reviewer_of_its_readers_reports_to_the_second_planner(
+    tmp_path: Path,
+) -> None:
+    """A reviewer in a plan of readers is no review the gate demands: it reads and reports like
+    them, and the second planner is shown its report too (ADR 0025). The result's reviews are
+    the second plan's."""
+    checked = _plan(
+        _reader("locate-greet", "LOCATE: find greet.py. Do not modify anything."),
+        {
+            "id": "check-locate",
+            "role": "reviewer",
+            "title": "Check the search",
+            "instructions": "Check what was found.",
+            "write_scope": [],
+            "capabilities": ["read-repo"],
+            "depends_on": ["locate-greet"],
+        },
+    )
+    here = _pilot(tmp_path, first=checked)
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert _nodes(result) == [
+        "classify",
+        "plan",
+        "locate-greet",
+        "check-locate",
+        "replan",
+        "add-name",
+        "review",
+        "reassess",
+    ]
+    assert result.investigation is not None
+    assert [node.id for node in result.investigation.nodes] == ["locate-greet", "check-locate"]
+    at = {one.agent_run_id: one.node for one in result.agent_runs}
+    assert [at[one.reviewer.agent_run_id] for one in result.reviews] == ["review"]
+    first, second = _planners(here)
+    assert "## Look at locate-greet" in second and "## Check the search" in second
+
+
+def test_a_review_is_never_named_as_a_node_of_the_investigation(tmp_path: Path) -> None:
+    """A dispatch is named by its node: the review the router adds to the second plan takes no
+    name a node of the investigation has (ADR 0025)."""
+    here = _pilot(tmp_path, first=_plan(_reader("review", "LOCATE: find greet.py.")))
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.plan is not None and result.investigation is not None
+    assert [node.id for node in result.plan.nodes] == ["add-name", "review-2"]
+    assert _nodes(result) == [
+        "classify",
+        "plan",
+        "review",
+        "replan",
+        "add-name",
+        "review-2",
+        "reassess",
+    ]
+    assert result.delivery is not None and result.delivery.state == "applied"
+
+
+def test_a_planner_asked_again_on_another_model_is_no_fallback(tmp_path: Path) -> None:
+    """The investigation raised the risk past the first planner's qualification: Codex plans
+    the change. Its dispatch is the planner asked again (``replan``), not a fallback of the
+    first planner, which succeeded, and the gate accepts the work (ADR 0025)."""
+
+    def registry(document: dict[str, Any]) -> None:
+        models = {model["id"]: model for model in document["models"]}
+        sonnet, codex = models["claude-sonnet"], models["gpt-codex"]
+        planner = next(one for one in sonnet["qualifications"] if one["role"] == "planner")
+        codex["qualifications"].append(dict(planner))
+        planner["max_risk"] = "low"
+
+    here = _pilot(
+        tmp_path,
+        first=_plan(_reader("lookup", "LOCATE: find greet.py. FLOORWORD")),
+        registry=registry,
+        risk_floors=[
+            {
+                "id": "floor-word",
+                "keywords": ["FLOORWORD"],
+                "min_risk": "medium",
+                "reason": "The investigation is judged at medium.",
+            }
+        ],
+        codex_says=(
+            {
+                "seen": "PlanProposal",
+                "out": [
+                    clients.CODEX_STARTED,
+                    clients.CODEX_TURN,
+                    clients.codex_item("agent_message", text=json.dumps(NAME)),
+                    clients.codex_done(),
+                ],
+            },
+        ),
+    )
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    planners = [(one.node, one.model.registry_id, one.fallback_of) for one in result.agent_runs]
+    assert ("plan", "claude-sonnet", None) in planners
+    assert ("replan", "gpt-codex", None) in planners
+    assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+    assert result.gate is not None and result.gate.decision == "accepted"
+    assert result.delivery is not None and result.delivery.state == "applied"
+
+
+def test_a_plan_of_readers_without_an_answer_is_not_planned_again(tmp_path: Path) -> None:
+    """A plan of readers whose last steps said nothing has no answer (ADR 0023): no planner
+    is asked again, whatever an earlier step reported, and the run ends as it did before ADR
+    0025. Only a plan with an answer is planned again, so its answer is never lost."""
+    for case, said in (("one-said", FOUND_GREET), ("none-said", "  ")):
+        first = _plan(
+            _reader("lookup", "LOCATE: find greet.py."),
+            {**_reader("finish", "SILENT: read what was found."), "depends_on": ["lookup"]},
+        )
+        here = machine(
+            tmp_path / case,
+            plan=first,
+            plans_if=[{"seen": "FOUND-GREET", "plan": NAME}],
+            says_if=[{"seen": "SILENT:", "says": "  "}, {"seen": "LOCATE:", "says": said}],
+            review_from="low",
+        )
+        submitted = here.served.submit(here.request(ASKED))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+        assert result.status == "blocked", (case, result.blockers)
+        assert [blocker.code for blocker in result.blockers] == ["no_change"], case
+        assert result.answer is None and result.investigation is None
+        assert _nodes(result) == ["classify", "plan", "lookup", "finish"], case
+
+
+def test_a_retry_that_would_take_the_second_planner_s_place_is_refused_as_such(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The investigator's fallback would take the place kept for the planner after it: it is
+    not dispatched, and the run says what the place is kept for (ADR 0025)."""
+    original = machine
+
+    def spent(*args: Any, **kwargs: Any) -> Machine:
+        kwargs["codex"] = SPENT
+        kwargs["registry"] = _codex_asked_too()
+        return original(*args, **kwargs)
+
+    monkeypatch.setitem(globals(), "machine", spent)
+    drive, unsent = executing.drive, []
+
+    def driven(*args: Any, **kwargs: Any) -> Any:
+        finished = drive(*args, **kwargs)
+        unsent.extend((one.attempt.node, one.why) for one in finished.unsent)
+        return finished
+
+    monkeypatch.setattr(executing, "drive", driven)
+    here = _pilot(tmp_path, places=4)
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "blocked"
+    assert _nodes(result) == ["classify", "plan", "locate-greet"]
+    (blocker,) = result.blockers
+    assert blocker.code == "budget_exhausted"
+    assert "no dispatch left for the steps the run owes and the planner after its readers" in (
+        blocker.message
+    )
+    assert unsent == [
+        (
+            "locate-greet",
+            "no place would be left for the steps the run owes and the planner after its readers",
+        )
+    ]
+
+
+#: The digest master (1587725) gives the result of ``ledger-run-before-adr-0025.json``.
+MASTER_DIGEST = "sha256:579aa1649686160ef33630e088a1af9ba2fdf9277afbd4e83958f066f99d1408"
+
+
+def test_a_run_recorded_before_adr_0025_with_a_node_named_replan_still_reads() -> None:
+    """A plan made before ADR 0025 may have a node named as the planner asked again: the run
+    the release before recorded reads as it was, finished or still running
+    (``tests/data/ledger-run-before-adr-0025.json``, written by master at 1587725)."""
+    body = (ROOT / "tests" / "data" / "ledger-run-before-adr-0025.json").read_text()
+    row = json.loads(body)
+    finished = store._decode(body)
+    assert finished.result is not None and finished.result.status == "completed"
+    assert finished.result.roles()["replan"] is Role.INVESTIGATOR
+    assert [(one.node, one.role) for one in finished.agent_runs.values()] == [
+        ("classify", Role.CLASSIFIER),
+        ("plan", Role.PLANNER),
+        ("replan", Role.INVESTIGATOR),
+    ]
+    # Its digest is the one master gives it.
+    assert finished.result.content_digest() == MASTER_DIGEST
+    running = store._decode(
+        json.dumps({**row, "result": None, "result_expires_at": None, "state": "running"})
+    )
+    assert running.result is None and len(running.agent_runs) == 3
+
+
+def test_a_planner_asked_again_falls_back_from_an_answer_it_could_not_take(
+    tmp_path: Path,
+) -> None:
+    """The planner asked again answers no plan: the next planner is asked, as for the first
+    planner, and its plan is carried out, reviewed, accepted and delivered (ADR 0025)."""
+    here = _pilot(
+        tmp_path,
+        again={"contract_version": "1", "nodes": []},
+        registry=_codex_asked_too("planner"),
+        codex_says=(
+            {
+                "seen": "PlanProposal",
+                "out": [
+                    clients.CODEX_STARTED,
+                    clients.CODEX_TURN,
+                    clients.codex_item("agent_message", text=json.dumps(NAME)),
+                    clients.codex_done(),
+                ],
+            },
+        ),
+    )
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    asked = [one for one in result.agent_runs if one.node == "replan"]
+    assert [(one.model.registry_id, one.state) for one in asked] == [
+        ("claude-sonnet", "succeeded"),
+        ("gpt-codex", "succeeded"),
+    ]
+    assert asked[1].fallback_of == asked[0].agent_run_id
+    assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+    assert result.gate is not None and result.gate.decision == "accepted"
+    assert result.delivery is not None and result.delivery.state == "applied"
+    # The plan is the last planner's: credited to the one before, it is no record of the run.
+    document = result.model_dump(mode="json")
+    sonnet = {**document["plan"], "origin": {"source": "model", "model": "claude-sonnet"}}
+    with pytest.raises(ValidationError, match="last dispatch of 'replan'"):
+        TaskResult.parse({**document, "plan": sonnet})
+    assert harness.schedule_problems(result, 5) == []
+
+
+def test_a_planner_asked_again_is_held_to_the_policy_s_retries(tmp_path: Path) -> None:
+    """With no retries, the planner asked again is asked once: its answer is no plan, and the
+    run ends with the investigation's answer and why (ADR 0025)."""
+    here = _pilot(
+        tmp_path,
+        again={"contract_version": "1", "nodes": []},
+        registry=_codex_asked_too("planner"),
+        codex_says=(
+            {
+                "seen": "PlanProposal",
+                "out": [
+                    clients.CODEX_STARTED,
+                    clients.CODEX_TURN,
+                    clients.codex_item("agent_message", text=json.dumps(NAME)),
+                    clients.codex_done(),
+                ],
+            },
+        ),
+    )
+    trusted = here.directory / TRUSTED_POLICY_FILE
+    document = yaml.safe_load(trusted.read_text(encoding="utf-8"))
+    document["version"] = "99"
+    document["limits"]["max_retries"] = 0
+    _yaml(trusted, document)
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.plan is not None and result.plan.limits.max_retries == 0
+    assert result.status == "blocked"
+    assert _nodes(result) == ["classify", "plan", "locate-greet", "replan"]
+    assert "the policy allows no other planner to be asked" in result.blockers[0].message
+    assert result.answer is not None and "FOUND-GREET" in result.answer.text
+
+
+def test_a_planner_is_asked_again_only_where_the_contract_says(tmp_path: Path) -> None:
+    """A dispatch of the planner asked again is read only in an execute run, after a plan of
+    readers whose dispatches ended and before the work of the plan it made; each plan is the
+    last dispatch's of its planner node (ADR 0025)."""
+    here = _pilot(tmp_path)
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    document = result.model_dump(mode="json")
+    runs = document["agent_runs"]
+    again = next(one for one in runs if one["node"] == "replan")
+    final = next(one for one in runs if one["node"] == "reassess")
+    reader = next(one for one in runs if one["node"] == "locate-greet")
+
+    def costed(agent_runs: list[dict[str, Any]]) -> dict[str, Any]:
+        parsed = [AgentRun.parse(one) for one in agent_runs]
+        return {
+            **document,
+            "agent_runs": agent_runs,
+            "cost": CostSummary.of(parsed).model_dump(mode="json"),
+        }
+
+    # Another planning after the work was assessed, on the model that investigated.
+    later = {
+        **again,
+        "agent_run_id": "arun_" + "d" * 32,
+        "attempt": 2,
+        "model": reader["model"],
+        "fallback_of": again["agent_run_id"],
+        "started_at": final["finished_at"],
+        "finished_at": final["finished_at"],
+    }
+    with pytest.raises(ValidationError, match="before the work of the plan it made"):
+        TaskResult.parse(costed([*runs, later]))
+    # The planner asked again before its readers ended.
+    early = [
+        {**one, "started_at": reader["started_at"]} if one["node"] == "replan" else one
+        for one in runs
+    ]
+    with pytest.raises(ValidationError, match="only once the plan of readers ended"):
+        TaskResult.parse(costed(early))
+    # A failed planner before the one whose plan it is: credited to the failed one, it is not.
+    failed = {
+        **again,
+        "agent_run_id": "arun_" + "e" * 32,
+        "model": reader["model"],
+        "state": "failed",
+        "error": {"code": "quota_exhausted", "message": "quota exhausted", "retryable": False},
+        "started_at": reader["finished_at"],
+        "finished_at": reader["finished_at"],
+    }
+    second = {**again, "attempt": 2, "fallback_of": failed["agent_run_id"]}
+    fell = [failed if one["node"] == "replan" else one for one in runs]
+    fell.insert(fell.index(failed) + 1, second)
+    TaskResult.parse(costed(fell))
+    wrong = {**document["plan"], "origin": {"source": "model", "model": "gpt-codex"}}
+    with pytest.raises(ValidationError, match="last dispatch of 'replan'"):
+        TaskResult.parse({**costed(fell), "plan": wrong})
+    # A node of its plans named as the planner asked again.
+    renamed = [{**one, "node": "replan"} if one["node"] == "locate-greet" else one for one in runs]
+    looked = document["investigation"]
+    with pytest.raises(ValidationError, match="has no plan node 'replan'"):
+        TaskResult.parse(
+            {
+                **costed(renamed),
+                "investigation": {
+                    **looked,
+                    "nodes": [{**looked["nodes"][0], "id": "replan"}],
+                },
+            }
+        )
+    # A run whose one plan writes, and a plan-only run, never ask a planner again.
+    one_stage = [one for one in runs if one["node"] != "locate-greet"]
+    with pytest.raises(ValidationError, match="only after a plan of readers"):
+        TaskResult.parse({**costed(one_stage), "investigation": None})
+    planned = json.loads((VALID / "TaskResult" / "plan-completed.json").read_text())
+    for one in planned["agent_runs"]:
+        if one["node"] == "plan":
+            one["node"] = "replan"
+    with pytest.raises(ValidationError, match="only an execute run asks a planner again"):
+        TaskResult.parse(planned)
+
+
+def _codex_plans(answer: dict[str, Any]) -> dict[str, Any]:
+    """Codex's answer to a planner's question."""
+    return {
+        "seen": "PlanProposal",
+        "out": [
+            clients.CODEX_STARTED,
+            clients.CODEX_TURN,
+            clients.codex_item("agent_message", text=json.dumps(answer)),
+            clients.codex_done(),
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("end", "again"),
+    [("uncertain", NAME), ("uncertain", LOCATE), ("unlaunched", NAME), ("reported", NAME)],
+)
+def test_a_planner_whose_end_is_not_known_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str, again: dict[str, Any]
+) -> None:
+    """The planner asked again breaks after its launch, is held and never launched, or its
+    client reports an end nobody knows: no other planner is asked, whatever it would plan, and
+    the run ends blocked with the readers' answer (ADR 0025). The gate would turn down a
+    fallback from such an end."""
+    adapters = {"claude-code": lambda: _Raising("replan")} if end == "uncertain" else {}
+    here = _pilot(
+        tmp_path,
+        registry=_codex_asked_too("planner"),
+        codex_says=(_codex_plans(again),),
+        adapters=adapters,
+    )
+    if end == "unlaunched":
+        launch = here.budgets.launch
+
+        def refused(run_id: str, agent_run_id: str, now: Any) -> Any:
+            if agent_run_id == attempt_id(run_id, "replan", 1):
+                raise OSError("the ledger could not mark it launched")
+            return launch(run_id, agent_run_id, now)
+
+        monkeypatch.setattr(here.budgets, "launch", refused)
+    if end == "reported":
+        dispatch = here.executor._dispatch
+
+        def unknown(run: Any, refreshed: Any, entry: Any, task: Any, asked: Any) -> Any:
+            outcome = dispatch(run, refreshed, entry, task, asked)
+            if task.run.node != "replan":
+                return outcome
+            return replace(outcome, run=executing._uncertain(outcome.run))
+
+        monkeypatch.setattr(here.executor, "_dispatch", unknown)
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    asked = [one for one in result.agent_runs if one.node == "replan"]
+    assert [one.state for one in asked] == ["cancelled" if end == "unlaunched" else "uncertain"]
+    assert result.status == "blocked"
+    assert _nodes(result) == ["classify", "plan", "locate-greet", "replan"]
+    assert result.blockers[0].code == "router_error"
+    assert "no other planner is asked" in result.blockers[0].message
+    assert result.answer is not None and "FOUND-GREET" in result.answer.text
+    assert TaskResult.recorded(result.model_dump(mode="json")) == result
+
+
+def test_a_planner_is_held_to_the_policy_as_it_is_when_it_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The policy's retries are lowered to none after planning chose the next planner and
+    before it is held: it is not asked (ADR 0025)."""
+    here = _pilot(
+        tmp_path,
+        again={"contract_version": "1", "nodes": []},
+        registry=_codex_asked_too("planner"),
+        codex_says=(_codex_plans(LOCATE),),
+    )
+    asker = here.executor._asker
+
+    def lowered(run: Any, node: str) -> Any:
+        ask = asker(run, node)
+
+        def asked(model: str, question: Any, replaces: str | None, /, **options: Any) -> Any:
+            if node == "replan" and replaces is not None:
+                trusted = here.directory / TRUSTED_POLICY_FILE
+                document = yaml.safe_load(trusted.read_text(encoding="utf-8"))
+                document["version"] = "99"
+                document["limits"]["max_retries"] = 0
+                _yaml(trusted, document)
+            return ask(model, question, replaces, **options)
+
+        return asked
+
+    monkeypatch.setattr(here.executor, "_asker", lowered)
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert [one.model.registry_id for one in result.agent_runs if one.node == "replan"] == [
+        "claude-sonnet"
+    ]
+    assert result.status == "blocked"
+    assert "the policy allows no other planner to be asked" in result.blockers[0].message
+
+
+def test_each_planning_stage_is_held_to_its_dispatches(tmp_path: Path) -> None:
+    """A planning stage, ``plan`` as ``replan``: at most two planners, the second a fallback
+    of the first on another model, each ended before the work of the plan it made began, the
+    plan the last one's, which says when it ran; and a planner is asked again only after every
+    node of the plan of readers ended with a dispatch that succeeded (ADR 0025)."""
+
+    def costed(document: dict[str, Any], agent_runs: list[dict[str, Any]]) -> dict[str, Any]:
+        parsed = [AgentRun.parse(one) for one in agent_runs]
+        return {
+            **document,
+            "agent_runs": agent_runs,
+            "cost": CostSummary.of(parsed).model_dump(mode="json"),
+        }
+
+    def finished(base: Path, **more: Any) -> dict[str, Any]:
+        here = _pilot(base, **more)
+        submitted = here.served.submit(here.request(ASKED))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+        assert result.status == "completed", (result.blockers, result.error)
+        return result.model_dump(mode="json")
+
+    def one(runs: list[dict[str, Any]], node: str) -> dict[str, Any]:
+        return next(run for run in runs if run["node"] == node)
+
+    # One stage: a fallback of the planner after the work it planned was assessed.
+    document = finished(tmp_path / "one", first=NAME)
+    runs = document["agent_runs"]
+    codex = next(run for run in runs if run["model"]["registry_id"] == "gpt-codex")
+    planned, final = one(runs, "plan"), one(runs, "reassess")
+    late = {
+        **planned,
+        "agent_run_id": "arun_" + "a" * 32,
+        "attempt": 2,
+        "model": codex["model"],
+        "fallback_of": planned["agent_run_id"],
+        "started_at": final["finished_at"],
+        "finished_at": final["finished_at"],
+    }
+    with pytest.raises(ValidationError, match="'plan' ends before the work of the plan it made"):
+        TaskResult.parse(costed(document, [*runs, late]))
+
+    # Two stages.
+    document = finished(tmp_path / "two")
+    runs = document["agent_runs"]
+    planned, again, final = one(runs, "plan"), one(runs, "replan"), one(runs, "reassess")
+    codex = next(run for run in runs if run["model"]["registry_id"] == "gpt-codex")
+    # The investigation credited to a planner asked after the work.
+    looked = {**document["investigation"], "origin": {"source": "model", "model": "gpt-codex"}}
+    late = {
+        **planned,
+        "agent_run_id": "arun_" + "a" * 32,
+        "attempt": 2,
+        "model": codex["model"],
+        "fallback_of": planned["agent_run_id"],
+        "started_at": final["finished_at"],
+        "finished_at": final["finished_at"],
+    }
+    with pytest.raises(ValidationError, match="'plan' ends before the work of the plan it made"):
+        TaskResult.parse({**costed(document, [*runs, late]), "investigation": looked})
+    # The plan credited to a fallback that ran after the work, with or without its start.
+    later = {
+        **again,
+        "agent_run_id": "arun_" + "c" * 32,
+        "attempt": 2,
+        "model": codex["model"],
+        "fallback_of": again["agent_run_id"],
+        "started_at": final["finished_at"],
+        "finished_at": final["finished_at"],
+    }
+    credited = {**document["plan"], "origin": {"source": "model", "model": "gpt-codex"}}
+    with pytest.raises(ValidationError, match="'replan' ends before the work of the plan it made"):
+        TaskResult.parse({**costed(document, [*runs, later]), "plan": credited})
+    # A finish stands in for a missing start; a planner that succeeded says both.
+    failed = {
+        **later,
+        "started_at": None,
+        "state": "failed",
+        "error": {"code": "internal", "message": "the planner failed", "retryable": False},
+    }
+    with pytest.raises(ValidationError, match="'replan' ends before the work of the plan it made"):
+        TaskResult.parse(costed(document, [*runs, failed]))
+    unsaid = [{**run, "started_at": None} if run is again else run for run in runs]
+    with pytest.raises(ValidationError, match="'replan' that succeeded says when it ran"):
+        TaskResult.parse(costed(document, unsaid))
+    # Three planners in one stage, or a second on the same model that replaces none.
+    more = [
+        {
+            **again,
+            "agent_run_id": "arun_" + str(number) * 32,
+            "attempt": number,
+            "started_at": again["finished_at"],
+            "finished_at": again["finished_at"],
+        }
+        for number in (2, 3)
+    ]
+    with pytest.raises(ValidationError, match="at most 2 planners"):
+        TaskResult.parse(costed(document, [*runs, *more]))
+    named = {**more[0], "fallback_of": again["agent_run_id"]}
+    for second in (more[0], named, {**more[0], "model": codex["model"]}):
+        with pytest.raises(
+            ValidationError, match="fallback of the one before it, on another model"
+        ):
+            TaskResult.parse(costed(document, [*runs, second]))
+    # A reader whose last dispatch failed before the planner was asked again.
+    reader = one(runs, "locate-greet")
+    failed = {
+        **reader,
+        "agent_run_id": "arun_" + "d" * 32,
+        "attempt": 2,
+        "started_at": reader["finished_at"],
+        "state": "failed",
+        "error": {"code": "internal", "message": "the reader failed", "retryable": False},
+    }
+    with pytest.raises(ValidationError, match="no last dispatch that succeeded"):
+        TaskResult.parse(costed(document, [*runs, failed]))
+
+    # Readers only, the planner asked again adding none: a node of theirs that never ran.
+    document = finished(tmp_path / "answer", again=LOCATE)
+    nodes = document["plan"]["nodes"]
+    unrun = {**nodes[0], "id": "precheck"}
+    plan = {**document["plan"], "nodes": [unrun, {**nodes[0], "depends_on": ["precheck"]}]}
+    blocked = {
+        **document,
+        "status": "blocked",
+        "plan": plan,
+        "blockers": [{"code": "no_eligible_model", "message": "no second plan"}],
+    }
+    with pytest.raises(ValidationError, match="no last dispatch that succeeded"):
+        TaskResult.parse(blocked)

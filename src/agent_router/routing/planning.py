@@ -88,6 +88,7 @@ from ..contracts.project import EffectivePolicy
 from ..contracts.redaction import redact
 from ..contracts.result import Blocker, BlockerCode
 from ..contracts.risk import RiskAssessment, RiskSubject
+from ..contracts.run import PLANNER_TRIES, REPLAN
 from ..contracts.task import TaskContext, TaskRequest
 from ..evaluation import prompts
 from ..evaluation.subject import read_answer
@@ -116,7 +117,7 @@ REVIEW_TITLE = "Independent review of every change"
 #: The title of the review of one part's work the router adds to a split plan.
 PART_TITLE = "Independent review of one part of the work"
 #: How many planners are asked at most.
-TRIES = 2
+TRIES = PLANNER_TRIES
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,9 @@ class Planned:
     #: The terms the plan was made and checked under, which may be newer than the ones it
     #: was asked under: it is offered only while they are the ones in force.
     terms: DispatchTerms | None = None
+    #: A planner asked again after an investigation proposed nothing to change: no plan is
+    #: made of it, and the investigation's reports are the answer (ADR 0025).
+    unchanged: bool = False
 
 
 def plan_content(plan: ExecutionPlan) -> bytes:
@@ -415,7 +419,9 @@ def _named(writer: str, taken: set[str]) -> str:
     return wanted if _SLUG.match(wanted) and wanted not in taken else _free(taken | {REVIEW_NODE})
 
 
-def _with_review(proposal: PlanProposal, demanded: bool) -> PlanProposal:
+def _with_review(
+    proposal: PlanProposal, demanded: bool, investigated: frozenset[str] = frozenset()
+) -> PlanProposal:
     """The proposal with its reviews asked in full, and every review it owes (ADR 0022).
 
     Every review of a writer's work is given the router's instructions, the
@@ -431,6 +437,8 @@ def _with_review(proposal: PlanProposal, demanded: bool) -> PlanProposal:
     ``review`` when the plan has no node of that name. One step the policy does
     not have reviewed gets no review: a review the planner put after its work is
     taken out, and a step after that review follows what the review followed.
+    No review is named as a node of the investigation the plan is made after
+    (``investigated``, ADR 0025): a dispatch is named by its node.
     """
     writers = {node.id for node in proposal.nodes if Role(node.role) in WRITING_ROLES}
     if not writers:
@@ -442,7 +450,7 @@ def _with_review(proposal: PlanProposal, demanded: bool) -> PlanProposal:
         )
     nodes = list(_instructed(node) if of.get(node.id) else node for node in proposal.nodes)
     have = {work: node_id for node_id, work in of.items() if work}
-    taken = {node.id for node in proposal.nodes}
+    taken = {node.id for node in proposal.nodes} | investigated
     whole = frozenset(writers)
     work_of = parts(proposal.nodes)
     owing = owed(proposal.nodes, demanded)
@@ -770,15 +778,19 @@ def _routing(routed: Routed, terms: DispatchTerms, added: str | None) -> NodeRou
     )
 
 
-#: The dispatches an executed plan's run makes after its nodes when it has a writer: its final
-#: diff is assessed by a classifier (``reassess``), and the gate decides at that risk (ADR
-#: 0022). A plan of readers alone makes no diff, and returns its answer without one.
+#: The dispatches an executed plan's run makes after its nodes. With a writer, its final diff
+#: is assessed by a classifier (``reassess``), and the gate decides at that risk (ADR 0022). A
+#: plan of readers alone makes no diff: a second planner is shown what they reported, and plans
+#: the change or leaves their reports as the answer (ADR 0025).
 CLOSING = 1
 
 
 def closing(nodes: Sequence[PlanNode] | Sequence[ProposedNode]) -> int:
-    """The dispatches a run of these nodes makes after them (``CLOSING``)."""
-    return CLOSING if any(Role(node.role) in WRITING_ROLES for node in nodes) else 0
+    """The dispatches a run of these nodes makes after them (``CLOSING``): the assessment of
+    their final diff when one of them writes (ADR 0022), the planner asked again after them when
+    none does (ADR 0025). A plan made after an investigation always writes: a proposal that does
+    not is never carried out (``Planned.unchanged``), so no third planner is ever counted."""
+    return CLOSING
 
 
 class _Short(str):
@@ -839,15 +851,18 @@ def _validated(
     signals: Signals | None = None,
     left: Decimal | None = None,
     places: int | None = None,
+    investigated: frozenset[str] = frozenset(),
 ) -> tuple[ExecutionPlan | None, dict[str, Routed], str | None]:
     """The plan a proposal becomes, its routes, or why it is turned down.
 
     ``left`` is what the run may still spend, when the router's own questions
     already spent some of the ceiling; ``places`` the dispatches it may still
     make, when they already took some: an executed plan needs one for each node,
-    and one for the assessment of its final diff when it has a writer
-    (``closing``). A plan that is only returned is not held to them: a run that
-    executes it has its own."""
+    and one for the assessment of its final diff when it has a writer, or for the
+    planner after its readers when it has none (``closing``). ``investigated``
+    are the IDs of the nodes of the investigation the plan is made after, which
+    no review the router adds takes. A plan that is only returned is not held to
+    them: a run that executes it has its own."""
     terms = run.terms
     for node in proposal.nodes:
         beyond = sorted(set(node.capabilities) - allowed(run.policy, Role(node.role)))
@@ -862,7 +877,7 @@ def _validated(
         if why is not None:
             return None, {}, why
     demanded = run.policy.controls(risk)[0]
-    full = _with_review(proposal, demanded)
+    full = _with_review(proposal, demanded, investigated)
     allows = run.policy.budget.max_agent_runs
     if len(full.nodes) > allows:
         # More than the whole budget, as much as more than what is left, is the budget's.
@@ -873,7 +888,14 @@ def _validated(
         )
     after = closing(full.nodes)
     if places is not None and identity.mode == "execute" and len(full.nodes) + after > places:
-        diff = ", and its final diff one assessment" if after else ""
+        writes = any(Role(node.role) in WRITING_ROLES for node in full.nodes)
+        diff = (
+            ""
+            if not after
+            else ", and its final diff one assessment"
+            if writes
+            else ", and the planner after its readers one dispatch"
+        )
         return (
             None,
             {},
@@ -987,6 +1009,7 @@ def _settled(
     signals: Signals | None = None,
     left: Decimal | None = None,
     places: int | None = None,
+    investigated: frozenset[str] = frozenset(),
 ) -> _Settled:
     """The plan a proposal becomes at the risk it has as a plan, with that assessment.
 
@@ -1011,6 +1034,7 @@ def _settled(
             signals=signals,
             left=left,
             places=places,
+            investigated=investigated,
         )
         if plan is None:
             return _Settled(None, routes, why)
@@ -1028,6 +1052,39 @@ def _settled(
             # A direct plan is one node at the risk it was asked at, or it is not direct.
             return _Settled(plan, routes, None, judged)
     return _Settled(None, {}, "the plan's risk did not settle")
+
+
+def _apart(proposal: PlanProposal, taken: frozenset[str]) -> PlanProposal:
+    """The proposal with each node named in ``taken`` (a node that already ran, or the planner
+    asked again, ``REPLAN``) renamed to the first free ``<id>-N``, the nodes that depend on it
+    following it (ADR 0025): a dispatch is named by its node. The planner's words are
+    unchanged."""
+    if not taken or not {node.id for node in proposal.nodes} & taken:
+        return proposal
+    used = set(taken) | {node.id for node in proposal.nodes}
+    renamed: dict[str, str] = {}
+    for node in proposal.nodes:
+        if node.id not in taken:
+            continue
+        number = 2
+        while True:
+            suffix = f"-{number}"
+            name = f"{node.id[: 64 - len(suffix)]}{suffix}"
+            if name not in used:
+                break
+            number += 1
+        used.add(name)
+        renamed[node.id] = name
+    nodes = tuple(
+        node.model_copy(
+            update={
+                "id": renamed.get(node.id, node.id),
+                "depends_on": tuple(renamed.get(one, one) for one in node.depends_on),
+            }
+        )
+        for node in proposal.nodes
+    )
+    return proposal.model_copy(update={"nodes": nodes})
 
 
 def _stale() -> Blocker:
@@ -1054,6 +1111,8 @@ def make_plan(
     seen: Seen | None = None,
     purse: Purse | None = None,
     places: Callable[[RunConfiguration], int | None] | None = None,
+    investigation: ExecutionPlan | None = None,
+    reached: RiskAssessment | None = None,
 ) -> Planned:
     """The plan of a run. ``run`` is refreshed for it; ``ask`` asks a planner (never in direct).
 
@@ -1081,27 +1140,44 @@ def make_plan(
     diff, is turned down before any of them starts; when no other plan is
     left, the blocker is the budget's (``budget_exhausted``).
 
+    ``investigation`` is the plan of readers the run carried out before it plans
+    again (ADR 0025), whose reports ``context`` holds: a planner is asked, never
+    the direct path; a node it proposes with the ID of one of the investigation's
+    is renamed (``_apart``), and no review the router adds takes one. A proposal
+    without a writer is no plan to carry out: ``unchanged``, nothing of it routed
+    or priced, so no third planner is ever counted (``closing``). ``reached``
+    is the risk the run reached before: the plan is made and assessed from it,
+    never lower.
+
     Raises ``ValueError`` when the pin, identity, request and context are not of
     one run, or the assessment is of another run or subject.
     """
     bound(run, identity, request, context)
     if assessment.run_id != identity.run_id:
         raise ValueError("the assessment is of another run")
+    if reached is not None and reached.run_id != identity.run_id:
+        raise ValueError("the risk reached is of another run")
+    if investigation is not None and investigation.run_id != identity.run_id:
+        raise ValueError("the investigation is of another run")
+    again = investigation is not None
+    investigated = (
+        frozenset(node.id for node in investigation.nodes) if investigation else frozenset()
+    )
+    # Neither a node that already ran nor the planner asked again names a node of the plan.
+    taken = investigated | {REPLAN}
+    floor = reached or assessment
     if assessment.subject != RiskSubject(kind="request", digest=context.request_fingerprint):
         raise ValueError("the assessment is not of this request")
     if not 1 <= tries <= TRIES:
         raise ValueError(f"a plan asks one planner, or two: {tries}")
     if not current(run, context, assessment):
         return Planned(None, {}, (_stale(),))
-    risk = RiskLevel(assessment.effective.risk)
+    risk = RiskLevel(floor.effective.risk)
     rejected: list[tuple[str, str]] = []
     short = False
-    scope = (
-        _grounded(run, context, request)
-        if direct_path(assessment, run.policy.controls(risk)[0])
-        else None
-    )
-    if direct_path(assessment, run.policy.controls(risk)[0]) and scope is None:
+    direct = not again and direct_path(assessment, run.policy.controls(risk)[0])
+    scope = _grounded(run, context, request) if direct else None
+    if direct and scope is None:
         rejected.append(("router", "the requirements do not name the one file they change"))
     if scope is not None:
         node = ProposedNode(
@@ -1164,6 +1240,10 @@ def make_plan(
             run = now
             if not current(run, context, assessment):
                 return Planned(None, {}, (_stale(),), tuple(rejected))
+        if tried > run.policy.limits.max_retries:
+            # The policy's retries bound a planner's attempts as any node's: none past them.
+            rejected.append(("router", "the policy allows no other planner to be asked"))
+            break
         fresh = False
         while True:
             need = _need(
@@ -1231,13 +1311,17 @@ def make_plan(
             rejected.append((model, "no plan in the contract"))
             failed = model
             continue
+        if again and not any(Role(node.role) in WRITING_ROLES for node in offered.nodes):
+            # Shown the reports, it changes nothing: they answer, and its readers never run,
+            # so nothing of theirs is routed, priced or held to the run's places.
+            return Planned(None, {}, (), tuple(rejected), unchanged=True)
         found = _settled(
-            offered,
+            _apart(offered, taken),
             run=run,
             identity=identity,
             context=context,
             request=request,
-            earlier=assessment,
+            earlier=floor,
             use_mode=use_mode,
             tokens=tokens,
             origin=("model", model),
@@ -1245,6 +1329,7 @@ def make_plan(
             signals=seen(run.terms) if seen is not None else None,
             left=_left(run, purse),
             places=places(run) if places is not None else None,
+            investigated=investigated,
         )
         if found.plan is not None:
             return Planned(

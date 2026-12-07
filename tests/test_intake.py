@@ -1308,6 +1308,42 @@ def test_readers_not_held_to_the_grant_by_their_rules_are_refused_before_a_call(
         assert found.asked == []
 
 
+def test_what_an_investigation_reported_joins_the_context_as_material(tmp_path: Path) -> None:
+    """Reports join the context as observations of the run's repository, made safe, labelled
+    with the ceiling and counted, whole or not at all; a question shows them as material a
+    model wrote, never as the request (ADR 0025)."""
+    with bench(tmp_path, ticket_sources()) as found:
+        request = found.request()
+        built = found.context(request)
+        run = found.run
+    said = [("arun_1", "Look", "It is in app.py. API_KEY = 'abcdef'"), ("arun_2", "Again", "Ok.")]
+    more = context.reported(run, built, said, revision="a" * 40, clock=lambda: NOW)
+    added = more.items[len(built.items) :]
+    assert [item.id for item in added] == ["found-1", "found-2"]
+    assert all(item.purpose == "observation" for item in added)
+    assert [item.source.uri for item in added] == [
+        f"found:{built.run_id}:arun_1",
+        f"found:{built.run_id}:arun_2",
+    ]
+    assert added[0].source.kind == "repository" and added[0].source.revision == "a" * 40
+    assert added[0].text.startswith("## Look\n\nIt is in app.py.") and "abcdef" not in added[0].text
+    assert added[0].sensitivity == run.policy.max_sensitivity and added[0].redactions == 1
+    assert more.tokens_used == built.tokens_used + sum(item.tokens for item in added)
+    # What the task asks is unchanged: a report is never a requirement.
+    assert more.requirements(request) == built.requirements(request)
+    pieces = classify.shown(run, more, request, "m").input.context
+    assert {piece.kind for piece in pieces if piece.id.startswith("found-")} == {"tool_output"}
+    left = built.token_budget - built.tokens_used
+    with pytest.raises(context.NotAdmitted):
+        context.reported(
+            run,
+            built,
+            [*said, ("arun_3", "Big", "x" * (left * 4))],
+            revision="a" * 40,
+            clock=lambda: NOW,
+        )
+
+
 def test_a_subject_is_admitted_before_a_classifier_sees_it(tmp_path: Path) -> None:
     with bench(tmp_path, ticket_sources()) as found:
         request = found.request()
