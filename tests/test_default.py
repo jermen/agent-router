@@ -705,13 +705,14 @@ def test_the_router_s_files_in_the_system_are_hidden_from_every_child(
     """Every sandbox shows its child the machine's system: what of the router's own lies
     there, the configuration says, and the supervisor's sandboxes hide it."""
     from agent_router.ledger.supervise import adapters
+    from agent_router.runtime import sandbox as boxes
     from agent_router.runtime.sandbox import Sandbox
 
     installation = _defaulted(tmp_path)
     system = tmp_path / "etc"
     system.mkdir()
     (system / "router.token").write_text("inert\n")
-    monkeypatch.setattr(resolve, "exposed", lambda: (system,))
+    monkeypatch.setattr(boxes, "exposed", lambda: (system,))
     installation.rewrite(
         BINDINGS_FILE,
         lambda bindings: bindings["endpoints"][0].update(
@@ -719,9 +720,36 @@ def test_the_router_s_files_in_the_system_are_hidden_from_every_child(
         ),
     )
     hidden = installation.configuration().hidden()
-    assert hidden == (system / "router.token",)
+    assert system / "router.token" in hidden
     sandbox = Sandbox(hidden=installation.configuration().hidden)
     assert adapters(sandbox)["claude-code"]()._sandbox is sandbox  # type: ignore[attr-defined]
+    after = sandbox.masks()[1]
+    assert after[after.index(str(system / "router.token")) - 2 :][:2] == ["--ro-bind", "/dev/null"]
+
+
+def test_the_router_s_files_in_a_place_a_child_is_shown_are_hidden_wherever_it_lies(
+    tmp_path: Path,
+) -> None:
+    """A place a child is shown outside the system (a Python installation the relay needs,
+    ADR 0026) is no way to a file of the router's that lies in it: it is masked there too."""
+    from agent_router.runtime.sandbox import Place, Sandbox
+
+    installation = _defaulted(tmp_path)
+    python = (tmp_path / "python").resolve()
+    (python / "lib").mkdir(parents=True)
+    (python / "router.token").write_text("inert\n")
+    installation.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings["endpoints"][0].update(
+            credential=f"file:{python / 'router.token'}"
+        ),
+    )
+    hidden = installation.configuration().hidden()
+    assert python / "router.token" in hidden
+    given = Sandbox(hidden=installation.configuration().hidden).arguments([Place(python)], tmp_path)
+    bound = given.index(str(python))
+    masked = given.index(str(python / "router.token"))
+    assert bound < masked and given[masked - 2 : masked] == ["--ro-bind", "/dev/null"]
 
 
 def test_the_default_names_no_other_repository(tmp_path: Path) -> None:
@@ -1896,3 +1924,69 @@ def test_a_plan_that_splits_the_edits_of_a_directory_is_turned_down(tmp_path: Pa
     again = here.served.submit(_asked(there, "Tidy the notes.", key="key-dir-0002"))
     here.run(again.run_id)
     assert "one" in {one.node for one in here.served.result(again.run_id).agent_runs}
+
+
+def test_a_place_shown_besides_a_child_s_own_is_never_one_of_the_router_s(
+    tmp_path: Path,
+) -> None:
+    """The Python the relay needs, a server's program, a certificate (ADR 0026): shown to a
+    child read-only besides its places, none of them is one of the router's own, nor lies in
+    one. The directory a dispatch's desk made among them is the dispatch's own."""
+    from agent_router.runtime.sandbox import Place, Sandbox, SandboxError
+
+    python = (tmp_path / "python").resolve()
+    (python / "lib").mkdir(parents=True)
+    boxes = Sandbox(program=Path("/bin/true"), hidden=lambda: [python])
+    refused = "besides its own is, or lies in, one of the router's"
+    with pytest.raises(SandboxError, match=refused):
+        boxes.arguments([Place(python, auxiliary=True)], tmp_path)
+    with pytest.raises(SandboxError, match=refused):
+        boxes.wrap(
+            ["/bin/true"],
+            workdir=tmp_path,
+            writable=False,
+            private=tmp_path,
+            home=None,
+            also=[python],
+        )
+    # What lies in it is masked, as before.
+    inside = Sandbox(hidden=lambda: [python / "lib"])
+    given = inside.arguments([Place(python, auxiliary=True)], tmp_path)
+    assert str(python / "lib") in given[given.index(str(python)) + 1 :]
+    # Nor one that lies in a directory of the router's: a mask hides only what is known.
+    state = (tmp_path / "state").resolve()
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+    (state / "venv" / "bin").mkdir(parents=True)
+    (state / "run-1.tools").mkdir()
+    (state / "run-1").mkdir()
+    tree = Sandbox(program=Path("/bin/true"), hidden=lambda: [state])
+    with pytest.raises(SandboxError, match=refused):
+        tree.arguments([Place(state / "venv" / "bin", auxiliary=True)], tmp_path)
+    with pytest.raises(SandboxError, match=refused):
+        tree.wrap(
+            ["/bin/true"],
+            workdir=work,
+            writable=False,
+            private=state / "run-1",
+            home=None,
+            also=[state / "venv"],
+        )
+    # The dispatch's own relay directory is shown there, read-only, as its other places are.
+    started = tree.wrap(
+        ["/bin/true"],
+        workdir=work,
+        writable=False,
+        private=state / "run-1",
+        home=None,
+        relay=state / "run-1.tools",
+    )
+    at = started.index(str(state / "run-1.tools"))
+    assert started[at - 1] == "--ro-bind" and started[at + 1] == str(state / "run-1.tools")
+    # In the child's own home, what it is shown besides is its own (its client's program).
+    login = (tmp_path / "login").resolve()
+    (login / "bin").mkdir(parents=True)
+    homes = Sandbox(program=Path("/bin/true"), hidden=lambda: [login])
+    homes.arguments([Place(login / "bin", auxiliary=True)], tmp_path, own=login)
+    with pytest.raises(SandboxError, match=refused):
+        homes.arguments([Place(login / "bin", auxiliary=True)], tmp_path)

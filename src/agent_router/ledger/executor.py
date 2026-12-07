@@ -69,11 +69,11 @@ import shutil
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from .. import review as reviewing
 from ..budget.account import BudgetError, BudgetRefused, NoAccount
@@ -83,7 +83,16 @@ from ..config import directory as directories
 from ..config.repository import GitDirectory
 from ..config.resolve import Configuration, Refused, RunConfiguration
 from ..contracts.api import RunState
-from ..contracts.base import WRITING_ROLES, CheckKind, Cost, RiskLevel, Role, UseMode, text_digest
+from ..contracts.base import (
+    WRITING_ROLES,
+    CheckKind,
+    Cost,
+    RiskLevel,
+    Role,
+    UseMode,
+    sensitivity_rank,
+    text_digest,
+)
 from ..contracts.dispatch import DispatchTerms
 from ..contracts.evaluation import EvalRequest
 from ..contracts.evidence import ArtifactRef, GateEvidence, RevisionSubject
@@ -91,7 +100,7 @@ from ..contracts.gate import decide, pin_blockers, redefined_checks, review_evid
 from ..contracts.identity import Lineage, RunIdentity
 from ..contracts.lifecycle import LedgerError, ProbeResult
 from ..contracts.plan import ExecutionPlan, PlanNode
-from ..contracts.project import CheckDef
+from ..contracts.project import CHILD_PROFILES, CheckDef, ChildProfile
 from ..contracts.redaction import redact, tokens
 from ..contracts.registry import ModelEntry, ModelRegistry
 from ..contracts.result import (
@@ -133,6 +142,11 @@ from ..routing.schedule import Attempt, Schedule, attempt_id, drive
 from ..runtime import dispatch as dispatching
 from ..runtime.base import Adapter, Task
 from ..runtime.sandbox import Sandbox
+from ..tools import rules as tool_rules
+from ..tools.admission import Terms as ToolTerms
+from ..tools.broker import Caller
+from ..tools.desk import Desk, Tools
+from ..tools.projection import TABLES, NativeClient, desk_place
 from ..validation import terraform
 from ..validation.runner import Runner as CheckRunner
 from ..validation.runner import evidence_id
@@ -309,9 +323,11 @@ class Executor:
         keys: Callable[[ModelEntry], Secret | None] | None = None,
         reload: Callable[[], object] | None = None,
         sandbox: Sandbox | None = None,
+        tools: Tools | None = None,
     ) -> None:
         """``sandbox`` is the boundary the trusted runner starts checks in; ``None`` only as a
-        test's stand-in, as for the Claude Code adapter."""
+        test's stand-in, as for the Claude Code adapter. ``tools``: the person's sources a
+        dispatch may read through the run's broker (ADR 0026); ``None``: none."""
         self._ledger = ledger
         self._budgets = budgets
         self._configuration = configuration
@@ -323,6 +339,7 @@ class Executor:
         self._question_seconds = question_seconds
         self._keys = keys or _key_of
         self._reload = reload
+        self._tools = tools
         #: The registry each run of this process pinned, for its account's end.
         self._registries: dict[str, ModelRegistry] = {}
         self._artifacts = Artifacts(state_dir)
@@ -1917,9 +1934,77 @@ class Executor:
             found: Any = f"the model's key cannot be read: {refused}"
         else:
             found = dispatching.seat(entry, refreshed.snapshot.bindings, key)
-        return dispatching.dispatch(
-            refreshed.terms, found, task, asked, adapters=self._adapters, cancel=run.cancel
-        )
+        desk: Desk | None = None
+        try:
+            # Its log, its directory, its socket and what the client is given: a desk that
+            # cannot be made is a dispatch without tools, not a failed one.
+            made = self._desk(run, refreshed, entry, task)
+            if made is not None:
+                # Entered, it is this dispatch's to end; one that could not be entered left
+                # nothing of its own behind, and takes nothing of anybody else's.
+                desk = made.__enter__()
+                client = cast(NativeClient, entry.runtime_adapter)
+                profile = cast(ChildProfile, task.run.mcp_profile)
+                task = replace(task, tools=desk.projection(client, profile))
+        except (OSError, ValueError) as unmade:
+            log.warning(
+                "run %s: %s is given no tools: %s",
+                run.run_id,
+                task.run.agent_run_id,
+                getattr(unmade, "strerror", None) or unmade,
+            )
+            if desk is not None:
+                desk.__exit__(None, None, None)
+            desk = None
+        try:
+            return dispatching.dispatch(
+                refreshed.terms, found, task, asked, adapters=self._adapters, cancel=run.cancel
+            )
+        finally:
+            if desk is not None:
+                desk.__exit__(None, None, None)
+
+    def _desk(
+        self, run: _Run, refreshed: RunConfiguration, entry: ModelEntry, task: Task
+    ) -> Desk | None:
+        """The run's tools for one dispatch (ADR 0026), or ``None`` when it is given none.
+
+        A native client's dispatch of a profile that a source of the person's is bound
+        for, and that the project lets read something, is given them. What the sources
+        hold is data of their sensitivity (``source_sensitivity``). A project whose
+        ceiling is lower reads nothing of them. At or below it they are no more than the
+        run's own data, which is held at the ceiling (``intake.context``): the dispatch is
+        made only to a model that may be given that (``dispatch``).
+        """
+        tools = self._tools
+        profile = task.run.mcp_profile
+        # A child of a run: never the classifier, which answers from what it is told alone.
+        if tools is None or profile not in CHILD_PROFILES or entry.runtime_adapter not in TABLES:
+            return None
+        policy = refreshed.policy
+        today = refreshed.today.trusted if refreshed.today is not None else None
+        rules = tool_rules.in_force(refreshed.snapshot.trusted, today)
+        if not tools.reached(profile) or not tool_rules.granted(
+            rules, policy, profile, through=True
+        ):
+            return None
+        if sensitivity_rank(policy.source_sensitivity) > sensitivity_rank(policy.max_sensitivity):
+            return None
+
+        def terms() -> ToolTerms:
+            # The terms of this moment: the policy as last restricted, the classification the
+            # operator still stands by, and nothing at all for a run that ended or is refused.
+            again = None if run.cancel.is_set() else self._refresh(run.pinned)
+            if again is None or sensitivity_rank(again.policy.source_sensitivity) > (
+                sensitivity_rank(again.policy.max_sensitivity)
+            ):
+                # Ended, refused, or the sources now hold more than the project may read.
+                return ToolTerms(policy, {}, admitted=False)
+            now = again.today.trusted if again.today is not None else None
+            return ToolTerms(again.policy, tool_rules.in_force(again.snapshot.trusted, now))
+
+        place = desk_place(task.scratch)
+        return tools.desk(Caller(run.run_id, profile, task.run.agent_run_id), terms, place)
 
 
 class _Runner:

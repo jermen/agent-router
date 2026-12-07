@@ -670,6 +670,13 @@ def test_an_endpoint_that_is_not_all_the_profiles_is_left_out_with_its_credentia
         bare = for_run(
             Stack([bound("readers", url, ["reviewer"], credential=None)]), "reviewer", "codex"
         )
+    # A gateway's own operation, and a read its server says changes something: each alone is
+    # reason enough, and the endpoint is admitted for nobody it would be handed to whole.
+    with http(gateway({"zabbix": ZABBIX, "inner": {"call_tool": said}})) as url:
+        dispatching = for_run(Stack([bound("readers", url, ["reviewer"])]), "reviewer", "codex")
+    says = {"zabbix__host_get": {"readOnlyHint": False}}
+    with http(gateway({"zabbix": ZABBIX}, hints=says)) as url:
+        contradicted = for_run(Stack([bound("readers", url, ["reviewer"])]), "reviewer", "codex")
     for made, why in (
         (reviewer, "it serves 1 tool(s) a reviewer may not have: "),
         (worker, "it serves the router's own tools: a runtime could"),
@@ -677,6 +684,8 @@ def test_an_endpoint_that_is_not_all_the_profiles_is_left_out_with_its_credentia
         (writing, "a worker is given no tool that is 'write_workspace'"),
         (open_, "it does not refuse a caller that presents no credential"),
         (bare, "has no credential"),
+        (dispatching, "it serves a gateway's own operations: a runtime could reach any tool"),
+        (contradicted, "classified as reads that their server says change something"),
     ):
         assert made.endpoints == () and made.variables() == () and made.release({}) == {}
         assert list(made.document.values()) == [{}] and made.basis == ()

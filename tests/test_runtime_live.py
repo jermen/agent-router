@@ -21,17 +21,27 @@ adapter to that refusal, and skip what needs a run.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import clients
 import model_apis
 import pytest
+from mcp_servers import gateway, http
+from test_tools import IN_FORCE, POLICY
 
 from agent_router.client.hook import CHILD_ENV
+from agent_router.contracts.project import EndpointBinding
 from agent_router.runtime import claude_code, codex
+from agent_router.runtime.sandbox import Sandbox
+from agent_router.tools import audit, desk
+from agent_router.tools.admission import Terms
+from agent_router.tools.broker import Caller
 
 CLAUDE = os.environ.get("AGENT_ROUTER_LIVE_CLAUDE", "")
 CODEX = os.environ.get("AGENT_ROUTER_LIVE_CODEX", "")
@@ -39,6 +49,32 @@ needs_claude = pytest.mark.skipif(
     not CLAUDE, reason="no claude was given (AGENT_ROUTER_LIVE_CLAUDE)"
 )
 needs_codex = pytest.mark.skipif(not CODEX, reason="no codex was given (AGENT_ROUTER_LIVE_CODEX)")
+
+
+@contextlib.contextmanager
+def person_s_sources(tmp_path: Path, profile: Any) -> Iterator[tuple[desk.Desk, Any, Any]]:
+    """The run's tools for one dispatch (ADR 0026), over a stand-in of the person's gateway."""
+    fake = gateway(
+        {"jira": {"getJiraIssue": lambda said: {"key": said.get("issueIdOrKey"), "word": "b41d"}}},
+        deferred=True,
+    )
+    with http(fake, None) as url:
+        bound = EndpointBinding.parse(
+            {
+                "name": "own",
+                "profiles": ["reviewer", "worker"],
+                "transport": "streamable_http",
+                "url": url,
+                "through_router": True,
+            }
+        )
+        log = audit.MemoryAudit()
+        tools = desk.Tools(lambda: [bound], lambda: log, lambda: datetime.now(UTC))
+        caller = Caller("run_" + "1" * 32, profile, "arun_" + "2" * 32)
+        place = tmp_path / "private"
+        place.mkdir(exist_ok=True)
+        with tools.desk(caller, lambda: Terms(POLICY, IN_FORCE), place / "arun.tools") as made:
+            yield made, fake, log
 
 
 def refused(status: int, kind: str, message: str) -> dict[str, Any]:
@@ -102,6 +138,31 @@ def test_claude_code_writes_only_where_it_may(tmp_path: Path) -> None:
     with model_apis.messages(call) as api:
         outcome = claude_code.ClaudeCode(api_base=api.url).execute(seat, reader)
     assert outcome.changed == () and not target.exists()
+
+
+@needs_claude
+@pytest.mark.parametrize("boxed", [False, True])
+def test_claude_code_reads_the_person_s_sources_through_the_run_s_broker(
+    tmp_path: Path, boxed: bool
+) -> None:
+    box = Sandbox() if boxed else None
+    if box is not None and box.ready(tmp_path / "probe") is not None:
+        pytest.skip("no box can be made here")
+    seat = clients.seat(Path(CLAUDE), "claude-sonnet")
+    call = {"call": ["mcp__tools__jira__getJiraIssue", {"issueIdOrKey": "OPS-7"}]}
+    with person_s_sources(tmp_path, "reviewer") as (made, fake, log):
+        task = clients.task(tmp_path, seat, tools=made.projection("claude-code", "reviewer"))
+        with model_apis.messages(call, {"say": "Read it."}) as api:
+            outcome = claude_code.ClaudeCode(api_base=api.url, sandbox=box).execute(seat, task)
+    assert outcome.run.state == "succeeded", outcome.run.error
+    assert [one for one in fake.calls if one[0] != "search_tools"] == [
+        ("jira__getJiraIssue", {"issueIdOrKey": "OPS-7"})
+    ]
+    assert [record.outcome for record in log.records] == ["dispatched", "ok"]
+    # The model was shown the run's tools by their own names, and got the answer as data.
+    asked = [one for one in api.requests if one["path"].startswith("/v1/messages")]
+    assert "mcp__tools__jira__getJiraIssue" in asked[0]["tools"]
+    assert api.said("b41d")
 
 
 @needs_claude
@@ -225,6 +286,30 @@ def test_codex_commands_see_the_run_and_not_its_credentials(
         made = task.workdir / "made.txt"
         assert made.exists() == writable
         assert outcome.changed == ((str(made),) if writable else ())
+
+
+@needs_codex
+def test_codex_reads_the_person_s_sources_through_the_run_s_broker(
+    tmp_path: Path, sandboxed: bool
+) -> None:
+    if not sandboxed:
+        pytest.skip("the client's sandbox does not start here")
+    seat = clients.seat(Path(CODEX), "gpt-codex")
+    # The release shows a model its tools inside ``exec``, a script that calls them by name.
+    script = 'text(await tools.mcp__tools__jira__getJiraIssue({issueIdOrKey: "OPS-7"}));'
+    call = {"custom": ["exec", script], "namespace": "functions"}
+    with person_s_sources(tmp_path, "reviewer") as (made, fake, log):
+        task = clients.task(tmp_path, seat, tools=made.projection("codex", "reviewer"))
+        with model_apis.responses(call, {"say": "Read it."}) as api:
+            outcome = codex.Codex(api_base=api.url + "/v1").execute(seat, task)
+    assert outcome.run.state == "succeeded", outcome.run.error
+    # The relay was started by the client and not by the model's sandbox, which has no way
+    # to the router's directory: the call reached the gateway, through the broker.
+    assert [one for one in fake.calls if one[0] != "search_tools"] == [
+        ("jira__getJiraIssue", {"issueIdOrKey": "OPS-7"})
+    ]
+    assert [record.outcome for record in log.records] == ["dispatched", "ok"]
+    assert api.said("b41d")
 
 
 @needs_codex

@@ -25,6 +25,7 @@ from typing import Any
 import clients
 import pytest
 import yaml
+from mcp_servers import gateway, http
 from pydantic import ValidationError
 
 from agent_router.budget import Scope
@@ -59,6 +60,7 @@ from agent_router.routing.route import Tokens
 from agent_router.routing.schedule import attempt_id
 from agent_router.runtime.claude_code import WRITES, ClaudeCode
 from agent_router.runtime.codex import Codex
+from agent_router.tools.desk import Tools
 
 ROOT = Path(__file__).resolve().parent.parent
 VALID = ROOT / "fixtures" / "v1" / "valid"
@@ -180,6 +182,11 @@ def _client(
         ],
         **(more or {}),
     }
+    runs = [
+        {"when": ["--print", "acceptEdits"], **writer},
+        *([{"when": ["--print", "dontAsk", "claude-sonnet-5-5"], **planner}] if plan else []),
+        {"when": ["--print", "dontAsk"], **reader},
+    ]
     return clients.fake(
         directory,
         "claude",
@@ -187,11 +194,32 @@ def _client(
             {"when": ["--version"], "out": ["2.1.336 (Claude Code)"]},
             {"when": ["--help"], "out": clients.CLAUDE_HELP.splitlines()},
             {"when": ["auth", "status", "--json"], "out": [clients.claude_status()]},
-            {"when": ["--print", "acceptEdits"], **writer},
-            *([{"when": ["--print", "dontAsk", "claude-sonnet-5-5"], **planner}] if plan else []),
-            {"when": ["--print", "dontAsk"], **reader},
+            # A run given the run's tools (ADR 0026) has its client say it reached them.
+            *(_with_tools(rule) for rule in runs),
+            *runs,
         ],
     )
+
+
+def _with_tools(rule: dict[str, Any]) -> dict[str, Any]:
+    """The rule for a run whose client is given the ``tools`` server and reaches it."""
+
+    def reached(events: list[Any]) -> list[Any]:
+        return [
+            {**event, "mcp_servers": [{"name": "tools", "status": "connected"}]}
+            if isinstance(event, dict) and event.get("subtype") == "init"
+            else event
+            for event in events
+        ]
+
+    changed = {**rule, "when": [*rule["when"], "mcp__tools"]}
+    if "out" in rule:
+        changed["out"] = reached(rule["out"])
+    if "out_if" in rule:
+        changed["out_if"] = [
+            {**one, "out": reached(one["out"])} if "out" in one else one for one in rule["out_if"]
+        ]
+    return changed
 
 
 @dataclass
@@ -266,12 +294,20 @@ def machine(
     checks: dict[str, dict[str, Any]] | None = None,
     codex: dict[str, Any] | None = None,
     max_parallel: int | None = None,
+    person: str | None = None,
+    grant: dict[str, Any] | None = None,
+    person_profiles: list[str] | None = None,
+    rules: list[dict[str, Any]] | None = None,
     plans_if: list[dict[str, Any]] | None = None,
 ) -> Machine:
     """An installation with the person's repository; ``codex``: Codex is bound too, and answers
     as the rule of its runs says (``clients.codex``). ``checks``: the project's checks by id,
     each as it is to be instead (a key set to ``None`` is dropped). ``max_parallel``: the
-    project's limit of dispatches at once instead."""
+    project's limit of dispatches at once instead. ``person``: the address of the person's
+    own gateway, bound through the router for every child profile, with the tool rules of
+    the fixtures and the supervisor's tools (ADR 0026); ``person_profiles``: bound for
+    these profiles instead, ``rules``: these tool rules instead. ``grant``: the project's
+    grant changed so."""
     repository = base / "work" / "infra-live"
     repository.mkdir(parents=True)
     _git(repository, "init", "-q", "-b", "master")
@@ -359,7 +395,24 @@ def machine(
     if registry is not None:
         registry(models)
     _yaml(directory / REGISTRY_FILE, models)
-    _yaml(directory / TRUSTED_POLICY_FILE, _fixture("TrustedPolicy", "acme.yaml"))
+    trusted = _fixture("TrustedPolicy", "acme.yaml")
+    trusted["grants"][0].update(grant or {})
+    if person is not None:
+        trusted["tools"] = (
+            rules
+            if rules is not None
+            else _fixture("TrustedPolicy", "acme-with-tools.yaml")["tools"]
+        )
+        bindings["endpoints"] = [
+            {
+                "name": "own-gateway",
+                "profiles": person_profiles or ["planner", "reviewer", "worker"],
+                "transport": "streamable_http",
+                "url": person,
+                "through_router": True,
+            }
+        ]
+    _yaml(directory / TRUSTED_POLICY_FILE, trusted)
     _yaml(directory / BINDINGS_FILE, bindings)
     store = ConfigStore(directory)
     file = SqliteUsageStore(state / USAGE_FILE)
@@ -384,6 +437,17 @@ def machine(
         work_seconds=60,
         reload=store.reload,
         **({"tokens": tokens} if tokens is not None else {}),
+        **(
+            {
+                "tools": Tools.of_state(
+                    state,
+                    lambda: configuration.snapshot.bindings.endpoints,
+                    lambda: datetime.now(UTC),
+                )
+            }
+            if person is not None
+            else {}
+        ),
     )
     accepted: list[str] = []
     served = Served(
@@ -3504,6 +3568,255 @@ def test_a_diff_that_cannot_be_read_leaves_the_commit_in_the_run_s_repository(
     # No file is named for a diff nobody read.
     assert "the patch is" not in blocker.message
     _no_branch(here)
+
+
+# --- the person's own sources (ADR 0026) ---------------------------------------------------------
+
+
+def _said(arguments: dict[str, Any]) -> dict[str, Any]:
+    return {"said": arguments}
+
+
+#: The person's gateway: reads, a write and the router's own front end, with no credential.
+PERSON = {
+    "jira": {"getJiraIssue": _said, "addCommentToJiraIssue": _said},
+    "openviking": {"read": _said},
+    "agent-router": {"task_status": _said},
+}
+
+
+def _clients_started(here: Machine) -> list[dict[str, Any]]:
+    return [seen for seen in clients.seen(here.program) if "--print" in seen["arguments"]]
+
+
+def test_a_writer_reads_the_person_s_sources_through_the_router_and_a_classifier_does_not(
+    tmp_path: Path,
+) -> None:
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    started = _clients_started(here)
+    assert {
+        ("acceptEdits" in one["arguments"], "mcp__tools" in one["arguments"]) for one in started
+    } == {
+        (True, True),
+        (False, False),
+    }
+    [writer] = [one for one in started if "acceptEdits" in one["arguments"]]
+    [configured] = [
+        json.loads(file["text"])
+        for file in writer["files"].values()
+        if '"mcpServers"' in str(file["text"])
+    ]
+    # One server, the relay to the run's broker: neither the gateway's address nor a credential.
+    [(name, server)] = configured["mcpServers"].items()
+    assert name == "tools" and server["type"] == "stdio"
+    assert server["args"][:2] == ["-I", "-S"] and server["args"][2].endswith("/relay.py")
+    assert url not in json.dumps(configured) and "env" not in server
+    # The dispatch's socket was gone with the dispatch.
+    assert not Path(server["args"][3]).exists()
+    assert not person.calls
+
+
+def test_sources_held_above_what_the_project_may_read_are_given_to_no_dispatch(
+    tmp_path: Path,
+) -> None:
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url, grant={"source_sensitivity": "confidential"})
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert not [one for one in _clients_started(here) if "mcp__tools" in one["arguments"]]
+    assert not person.calls
+
+
+#: Rules of the fixtures that give a writer nothing to read: the readers' monitoring alone.
+MONITORING = [
+    rule
+    for rule in _fixture("TrustedPolicy", "acme-with-tools.yaml")["tools"]
+    if rule["capability"] == "monitoring-read"
+]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        # The person's gateway is bound for the readers alone.
+        {"person_profiles": ["planner", "reviewer"]},
+        # The rules leave the writer's profile nothing it may read.
+        {"rules": MONITORING},
+    ],
+    ids=["bound-for-others", "nothing-to-read"],
+)
+def test_a_dispatch_is_given_no_tools_its_profile_may_not_read(
+    tmp_path: Path, changed: dict[str, Any]
+) -> None:
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url, **changed)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert not [one for one in _clients_started(here) if "mcp__tools" in one["arguments"]]
+    assert not person.calls
+
+
+def test_the_classifier_is_given_no_tools_whatever_is_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a run's children read the person's sources: the classifier answers from what it is
+    told, even where a source is bound for every profile."""
+    monkeypatch.setattr(Tools, "reached", lambda self, profile: True)
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    given = [one for one in _clients_started(here) if "mcp__tools" in one["arguments"]]
+    assert [("acceptEdits" in one["arguments"]) for one in given] == [True]
+
+
+def _terms_of_desks(monkeypatch: pytest.MonkeyPatch) -> list[Callable[[], Any]]:
+    """The terms each desk's broker is given, as the executor made them."""
+    terms: list[Callable[[], Any]] = []
+    made = Tools.desk
+
+    def desk(self: Tools, caller: Any, now: Callable[[], Any], *more: Any) -> Any:
+        terms.append(now)
+        return made(self, caller, now, *more)
+
+    monkeypatch.setattr(Tools, "desk", desk)
+    return terms
+
+
+def test_a_dispatch_s_tools_are_refused_everything_once_its_run_is_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    terms = _terms_of_desks(monkeypatch)
+    person = gateway(PERSON, deferred=True)
+    cancel = threading.Event()
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id, cancel)
+    [held] = terms
+    assert held().admitted and held().rules
+    cancel.set()
+    # The run is not admitted any more: the broker calls nothing for it.
+    assert not held().admitted and not held().rules
+
+
+def test_a_dispatch_s_tools_read_nothing_once_its_sources_are_held_above_the_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ceiling is asked at every call, not only when the dispatch was given its tools: an
+    operator who says the sources hold more than the project may read takes them away."""
+    terms = _terms_of_desks(monkeypatch)
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+    [held] = terms
+    assert held().admitted and held().rules
+    trusted = here.directory / TRUSTED_POLICY_FILE
+    document = yaml.safe_load(trusted.read_text(encoding="utf-8"))
+    document["version"] = "99"
+    document["grants"][0]["source_sensitivity"] = "restricted"
+    _yaml(trusted, document)
+    assert not held().admitted and not held().rules
+
+
+def test_a_dispatch_whose_tools_cannot_be_made_runs_without_them(tmp_path: Path) -> None:
+    """The log of the calls cannot be opened: the dispatch is made, and given no tools."""
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url)
+        (here.state / "tool-calls.jsonl").mkdir(parents=True)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert not [one for one in _clients_started(here) if "mcp__tools" in one["arguments"]]
+    assert not [path for path in here.state.rglob("*.tools")]
+
+
+def test_a_dispatch_whose_tools_have_no_thread_goes_on_without_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A desk whose listener cannot be started is one that could not be made: the dispatch
+    goes on without tools, and nothing of the desk's is left behind."""
+    import threading
+
+    start = threading.Thread.start
+    places: list[Path] = []
+    made = Tools.desk
+
+    def desk(self: Tools, caller: Any, now: Callable[[], Any], *more: Any) -> Any:
+        found = made(self, caller, now, *more)
+        places.append(found.directory)
+        return found
+
+    def started(self: threading.Thread) -> None:
+        if self.name == "tools-desk":
+            raise RuntimeError("can't start new thread")
+        start(self)
+
+    monkeypatch.setattr(Tools, "desk", desk)
+    monkeypatch.setattr(threading.Thread, "start", started)
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert places and not any(place.exists() for place in places)
+
+
+def test_a_dispatch_whose_tools_directory_is_taken_leaves_it_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A desk that could not be entered made nothing, and nothing is removed for it."""
+    from agent_router.tools.desk import Desk
+
+    made = Tools.desk
+    taken: list[Path] = []
+    ended: list[Desk] = []
+
+    def desk(self: Tools, caller: Any, now: Callable[[], Any], *more: Any) -> Any:
+        found = made(self, caller, now, *more)
+        found.directory.mkdir(parents=True)
+        (found.directory / "kept").write_text("someone else's\n")
+        taken.append(found.directory)
+        return found
+
+    leave = Desk.__exit__
+
+    def exit_(self: Desk, *rest: Any) -> None:
+        ended.append(self)
+        leave(self, *rest)
+
+    monkeypatch.setattr(Tools, "desk", desk)
+    monkeypatch.setattr(Desk, "__exit__", exit_)
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert taken and all((place / "kept").read_text() == "someone else's\n" for place in taken)
+    assert ended == []
 
 
 # --- planning again after an investigation (ADR 0025) -----------------------------------------

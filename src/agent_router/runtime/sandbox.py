@@ -31,7 +31,7 @@ import contextlib
 import os
 import stat
 import subprocess
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -74,6 +74,9 @@ class Place:
 
     path: Path
     writable: bool = False
+    #: Shown besides the child's own places (its program, a server's, the Python the relay
+    #: needs): never one of the router's own (``Sandbox.masks``).
+    auxiliary: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,7 +90,10 @@ class Sandbox:
     hidden: Callable[[], Iterable[Path]] = _nothing
 
     def masks(
-        self, given: Sequence[Path] = (), own: Path | None = None
+        self,
+        given: Sequence[Path] = (),
+        own: Path | None = None,
+        auxiliary: Collection[Path] = (),
     ) -> tuple[list[str], list[str]]:
         """What hides the router's own files (``hidden``) wherever the child would see one:
         in the system, or in a place it is given (``given``, real paths). Two lists: what
@@ -96,12 +102,31 @@ class Sandbox:
         them, for everything else, so that no bind uncovers it again. A place given is the
         child's, and so is what lies in its own home (``own``: its login, which only it
         uses). Raises ``SandboxError`` for a hidden directory that a place lies in and that
-        lies in another place: one of the two would uncover what the other hides, and for a
-        file of the router's own that has another name (a hard link), which no mask covers."""
+        lies in another place: one of the two would uncover what the other hides, for a
+        file of the router's own that has another name (a hard link), which no mask covers,
+        and for a place shown besides the child's own (``auxiliary``, among ``given``) that
+        is one of the router's or lies in one, outside the child's home: no place of a
+        child is, and that one is no child's. A mask of what lies in it would hide only
+        what is known; the router's directory holds more."""
         system = [place.resolve() for place in exposed()]
         before: list[str] = []
         after: list[str] = []
         for path in self.hidden():
+            mine = own is not None and path.is_relative_to(own)
+            if path in auxiliary or (
+                not mine and any(place.is_relative_to(path) for place in auxiliary)
+            ):
+                raise SandboxError(
+                    "a place shown to the child besides its own is, or lies in, one of the router's"
+                )
+            seen = any(path.is_relative_to(place) for place in system)
+            inside = any(path.is_relative_to(place) for place in given)
+            if not seen and (
+                not inside or path in given or (own is not None and path.is_relative_to(own))
+            ):
+                # Neither in the system nor in a place given that is not the child's own:
+                # the child does not see it, and it has nothing to hide.
+                continue
             with contextlib.suppress(OSError):
                 status = path.lstat()
                 if stat.S_ISREG(status.st_mode) and status.st_nlink > 1:
@@ -109,8 +134,6 @@ class Sandbox:
                     raise SandboxError("a file of the router's own has more than one name")
             if path in given or (own is not None and path.is_relative_to(own)):
                 continue
-            seen = any(path.is_relative_to(place) for place in system)
-            inside = any(path.is_relative_to(place) for place in given)
             if any(place.is_relative_to(path) for place in given):
                 if inside:
                     raise SandboxError("a place of the child lies in a place of the router's")
@@ -154,7 +177,9 @@ class Sandbox:
                 raise SandboxError("a place of a child is a path below the root")
             bound.append((place, resolved))
         before, after = self.masks(
-            [resolved for _, resolved in bound], None if own is None else own.resolve()
+            [resolved for _, resolved in bound],
+            None if own is None else own.resolve(),
+            {resolved for place, resolved in bound if place.auxiliary},
         )
         given = [
             str(self.program),
@@ -189,6 +214,7 @@ class Sandbox:
         private: Path,
         home: Path | None,
         also: Sequence[Path] = (),
+        relay: Path | None = None,
         network: bool = True,
     ) -> list[str]:
         """A client's command line, started inside the boundary.
@@ -197,8 +223,11 @@ class Sandbox:
         at its real path, links resolved, and started by that path. ``also``
         are files it is shown read-only besides: the program of a stdio MCP
         server named by its whole path, a certificate file the machine's
-        settings name. ``network=False``: no network at all, the router's
-        own checks (``agent_router.validation``).
+        settings name. ``relay``: the directory the dispatch's tools are
+        served from (ADR 0026), which its desk made among the router's places:
+        the dispatch's own, shown read-only like its other places, and the one
+        place of the router's a child is shown. ``network=False``: no network
+        at all, the router's own checks (``agent_router.validation``).
         """
         if not command:
             raise SandboxError("there is no program to start")
@@ -207,13 +236,15 @@ class Sandbox:
         try:
             program = Path(command[0]).resolve(strict=True)
             places = [
-                Place(program),
+                Place(program, auxiliary=True),
                 Place(workdir, writable=writable),
                 Place(private, writable=True),
             ]
             if home is not None:
                 places.append(Place(home, writable=True))
-            places += [Place(path) for path in also]
+            if relay is not None:
+                places.append(Place(relay))
+            places += [Place(path, auxiliary=True) for path in also]
             given = self.arguments(places, workdir, network=network, own=home)
             return [*given, str(program), *command[1:]]
         except OSError as error:

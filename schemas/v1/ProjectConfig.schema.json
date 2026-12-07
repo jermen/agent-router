@@ -93,7 +93,7 @@
       "properties": {
         "jira_projects": {
           "items": {
-            "pattern": "^[A-Z][A-Z0-9]{1,15}$",
+            "pattern": "^([A-Z][A-Z0-9]{1,15}|\\*)$",
             "type": "string"
           },
           "title": "Jira Projects",
@@ -103,7 +103,7 @@
           "default": [],
           "items": {
             "maxLength": 500,
-            "pattern": "^viking://[^\\s?#]+$",
+            "pattern": "^(viking://[^\\s?#]+|\\*)$",
             "type": "string"
           },
           "title": "Openviking Roots",

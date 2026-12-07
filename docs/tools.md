@@ -13,6 +13,10 @@ The short version:
 * An endpoint that serves anything its profile may not have is **not used**.
 * `agent-router tools check` asks the endpoints and says what the router
   makes of them.
+* Your own gateway and OpenViking can be bound **through the router**: no
+  child is handed them, each child reads them through its run's broker, and
+  only what your rules call a read is given (section 7,
+  [ADR 0026](adr/0026-routed-agents-read-the-person-s-tools.md)).
 
 ## 1. Classify the tools
 
@@ -49,8 +53,8 @@ What a profile gets at most, whatever the rules say:
 | Profile | Effects | Scoped tools |
 | --- | --- | --- |
 | `router` | `read` | yes: it holds each call against the project's grant |
-| `planner`, `reviewer` | `read` | no |
-| `worker` | `read` | no |
+| `planner`, `reviewer` | `read` | through the run's broker only (section 7) |
+| `worker` | `read` | through the run's broker only (section 7) |
 
 A tool that is `write_workspace`, `write_external` or `deploy` can be
 classified and is then given to nobody. Classify it anyway when a server you
@@ -420,8 +424,10 @@ validate` has the last word on a file.
   admitted any more is refused before any token is read.
 * **Runtimes without an MCP client** call through the router, which decides
   every call by the same rules.
-* **Scoped tools** (Jira, OpenViking in the reference rules) are called by
-  the router only, each call held against the project's grant.
+* **Scoped tools** (Jira, OpenViking in the reference rules) are never put
+  into a child's file. The router calls them, and a child reads them through
+  its run's broker (section 7); each call is held against the project's
+  grant.
 * **Every call through the router is recorded**: who, which tool, the
   outcome, sizes and digests. Never the arguments, their names or the answer,
   and a tool no rule classifies only by a digest of its name. A call that
@@ -439,8 +445,119 @@ validate` has the last word on a file.
   text of the server's: the router says in its own words how it failed.
 * **Nothing is retried.** After a timeout nobody knows whether a tool ran.
 
-Calls a child's own MCP client makes do not pass the router and are not in
-its log. The surface's gateway is where to record those.
+Calls a child's own MCP client makes to an endpoint it was handed do not
+pass the router and are not in its log. The surface's gateway is where to
+record those. Calls through the relay of section 7 are the router's and are in
+its log.
+
+## 7. Your own sources, through the router
+
+Your gridctl gateway and OpenViking's endpoint are what your own session
+reads. Bind them through the router, and every agent of a run (planner,
+investigators, writers, reviewer; never the classifier) reads them, on Claude
+Code and on Codex alike
+(`fixtures/v1/valid/LocalBindings/laptop-own-sources.yaml`):
+
+```yaml
+endpoints:
+- name: own-gateway
+  profiles: [planner, reviewer, worker]
+  transport: streamable_http
+  url: http://127.0.0.1:8180/mcp
+  through_router: true
+- name: openviking
+  profiles: [router, planner, reviewer, worker]
+  server: openviking
+  transport: streamable_http
+  url: https://openviking.example/mcp
+  credential: env:OPENVIKING_API_KEY
+  through_router: true
+```
+
+* **No child is handed them.** A dispatch gets one MCP server, `tools`: a
+  small relay the client starts, which talks to the run's broker over a
+  socket of that dispatch alone. The child holds no address and no token.
+  Its tools are `mcp__tools__<server>__<tool>`.
+* **Only reads, and only yours.** A tool is given only when a rule of yours
+  classifies it as a `read` the profile holds. Everything else the gateway
+  serves (comments, transitions, messages, changes in Zabbix or at a
+  registrar, the gateway's `search_tools` and `call_tool`, the router's own
+  tools) is not listed and a call of it is refused before anything is sent.
+  A server's word never gives a tool. It can take one away: a tool its server
+  says changes something is not given, whatever your rule says. Your rules
+  are what stands between an agent and your gateway's credentials, so read
+  each before it goes in. Where a source lets you, bind a credential that
+  can only read.
+* **No credential is needed** for an address on this machine; anything else
+  goes over TLS. What else such an endpoint serves, and whom else it answers,
+  is no problem of it: `tools check` reports only that it cannot be reached
+  or is bound over plain HTTP to another machine.
+* **Every call is in the log** (`tool-calls.jsonl` in the state directory),
+  with the run and the agent that made it.
+* **A dispatch is given them** when your rules leave its profile a read, and
+  the sources' `source_sensitivity` is not above the project's
+  `max_sensitivity`.
+
+Write the rules with the servers' help, then read them:
+
+```console
+$ agent-router tools draft --endpoint own-gateway --capability read-repo
+# Drafted from what the servers say of their tools: their own claim. Read each one
+# before it goes into the trusted policy (tools:). Nothing is called until it is there.
+# A read of one Jira issue or OpenViking document needs its scope (scope: {kind: jira,
+# argument: issueIdOrKey}); a search of every one, a scope of its kind alone.
+- capability: read-repo
+  server: Atlassian_Acme
+  tools:
+  - getJiraIssue
+  effect: read
+  ...
+# Not drafted (412): no read-only hint, or not a server's:
+#   "Atlassian_Acme__addCommentToJiraIssue"
+#   ...
+```
+
+A tool is drafted when its server marks it `readOnlyHint` and not
+`destructiveHint`. That is the server's claim: nothing counts until you put
+the rules into the trusted policy. A gateway's own operations are never
+drafted. Give every read of Jira or OpenViking a scope, or a call of it reads
+whatever its arguments say, whatever the grant:
+
+```yaml
+- capability: read-repo
+  server: Atlassian_Acme
+  tools: [getJiraIssue]
+  effect: read
+  scope: {kind: jira, argument: issueIdOrKey}   # one issue: held to the grant
+- capability: read-repo
+  server: Atlassian_Acme
+  tools: [searchJiraIssuesUsingJql]
+  effect: read
+  scope: {kind: jira}                           # any project: only under '*'
+```
+
+Under a list of projects, the answer of a read of one issue is handed on
+only when it says it is that issue, and what a failure says is not handed on.
+Such a read is made only where one endpoint of the profile serves it: bind
+one site's Jira for a profile, or grant `'*'`.
+
+To let agents read every Jira project and every OpenViking root, as your own
+session does, grant `'*'` (`fixtures/v1/valid/TrustedPolicy/acme-every-source.yaml`):
+
+```yaml
+grants:
+- project: anywhere
+  principals: [alice]
+  jira_projects: ['*']
+  openviking_roots: ['*']
+  source_sensitivity: internal
+default_project: anywhere
+```
+
+`'*'` stands alone in its list. A project's own `.agent-router/` can still
+list fewer, and a project under a grant that lists cannot say `'*'`. Under
+`'*'` a read that names no source (a search of everything) is allowed; under
+a list it has to name one.
 
 ## What was and was not tried
 
@@ -457,8 +574,12 @@ itself (`AGENT_ROUTER_LIVE_CODEX=/path/to/codex pytest
 tests/test_codex_live.py`): only its `mcp list --json` and
 `mcp get <name> --json`, with a home of its own. That Codex starts a program
 in the directory its entry names was read from its listing and its
-documentation and not seen. No Claude Code or Codex session was started with a generated
+documentation and not seen. Of the endpoints handed to a client whole
+(section 6), no Claude Code or Codex session was started with a generated
 configuration yet, and nothing ends a child whose configuration no longer
 stands: both come with the tickets that start children (TCD-64, TCD-69).
 Until then section 6 describes what the interfaces require of that code, and
-what the tests show of them, not something you can run.
+what the tests show of them, not something you can run. The run's own
+tools through the relay (ADR 0026) were: both clients reached the broker
+from a stand-in gateway, Claude Code inside the box too
+(`tests/test_runtime_live.py`, `tests/test_sandbox.py`).

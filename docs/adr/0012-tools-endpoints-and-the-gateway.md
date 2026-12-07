@@ -1,6 +1,10 @@
 # ADR 0012: Tools, endpoints and the gateway
 
-Status: accepted (TCD-66)
+Status: accepted (TCD-66). Amended by ADR 0026 (TCD-97): the person's own
+sources are bound through the router (`through_router`), never handed to a
+client and judged tool by tool; a child is given its reads, scoped ones
+included, through the run's broker, which holds each call against the grant;
+a grant may give every Jira project and OpenViking root (`'*'`).
 
 ## Context
 
@@ -105,6 +109,17 @@ Three things decide whether a profile is given a classified tool
    never put into a child runtime's own configuration. A scope bounds a read;
    a tool that writes has none (`invalid/TrustedPolicy/scope-on-a-write.json`).
 
+   *Amended by ADR 0026.* A child that calls through the router is held the
+   same way, call by call: the broker is the router. So a scoped read is a
+   child's too when it is reached through the run's broker (the relay of
+   ADR 0026), and it is still never put into a client's own configuration.
+   The reason: an agent that needs a ticket or a memory for its work reads it
+   itself, as the person's session would, and nothing in that needs the
+   client to hold the source. A scope may also name no argument, for a read
+   of a whole kind (a JQL search): nothing in its arguments says which
+   source it reads, so it is made only under a grant of every source of its
+   kind (`'*'`), and is `out_of_scope` under a list.
+
 The router's own MCP server is named `agent-router` everywhere. No rule can
 name it (`invalid/TrustedPolicy/rule-for-the-routers-own-tools.json`), no
 endpoint can be bound under that name
@@ -145,6 +160,18 @@ What follows from the same rule:
   that reaches it has its tools, a run of another profile included, so it is
   nobody's surface whatever it serves. A stdio endpoint is a process the
   router starts and speaks to through its own pipes, and needs none.
+
+*Amended by ADR 0026.* All of this is about an endpoint someone is handed
+whole. An endpoint bound `through_router` (the person's own gateway, or
+OpenViking's endpoint) is handed to nobody: only the broker calls it, a tool
+at a time. It is judged tool by tool. What a profile may not have is not
+offered and not called, and does not keep the rest from the profile. It may
+be an address without a credential on this machine or over TLS, and whom else
+it answers is not asked. The reason: the person's gateway reaches every
+server they use, writes included, and asks for no credential. A rule that
+needs a gateway per role keeps all of it from every run. The broker can give
+the reads and refuse the rest call by call, which a client handed the address
+could not.
 * **A listing is read whole, or the endpoint is not used.** An endpoint is
   judged by all it serves, so a part of a listing is no listing: one that
   does not end, that holds more than 5,000 tools, or that holds an entry
@@ -268,7 +295,9 @@ order:
    it. A call that cannot be written down is not made.
 
 **By a native client itself**: Claude Code and Codex have MCP clients of
-their own. A child that runs one is given the admitted endpoints of its
+their own. *Amended by ADR 0026:* a client may also reach the router this way,
+through the relay of a dispatch, and then every call is a call through the
+router above, the dispatch its caller. A child that runs one is given the admitted endpoints of its
 profile (`projection.for_run`) and calls them without the router. That is why
 an endpoint is only ever given whole, and why a scoped tool is not given this
 way at all: `for_run` takes a child's profile and refuses the router's own.

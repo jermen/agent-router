@@ -120,6 +120,14 @@ homes); `runtime check` is the question about the clients.
   (`gpt-6.2-astra`'s gives both), and starts only after the client said, with
   the run's settings, that its model would be shown the run's tools and no
   others. Otherwise the run fails with `policy_denied`.
+* A run whose agents read your own sources (your gateway, OpenViking; see
+  [tools](tools.md), section 7) gives the client one MCP server, `tools`: a
+  relay to the run's broker, started by the client (Codex outside its
+  model's sandbox, Claude Code inside the router's box, which is shown the
+  relay's directory and its Python read-only). Such a Claude Code run starts
+  without `--safe-mode`, which would start no MCP server at all; its first
+  event must list no skill and no command, or the run fails with
+  `policy_denied`.
 * A run ends when every process it started has ended: at its end, at its
   timeout or when it is cancelled. What it was given (its prompt, its
   configuration, its homes) is removed then.

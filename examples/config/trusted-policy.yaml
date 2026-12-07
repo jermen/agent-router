@@ -16,6 +16,10 @@ grants:
 # - project: anywhere
 #   principals:
 #   - me
+#   # What your own session reads: every Jira project and OpenViking root
+#   # (ADR 0026). A checkout's own .agent-router/ can still list fewer.
+#   jira_projects: ['*']
+#   openviking_roots: ['*']
 # default_project: anywhere
 allowed_modes:
 - plan

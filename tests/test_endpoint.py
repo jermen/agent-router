@@ -574,6 +574,86 @@ def test_an_inventory_is_read_when_it_is_needed_and_again_when_it_expired() -> N
     assert os.environ.get("TOKEN") is None
 
 
+def test_a_reading_that_ends_late_does_not_bring_back_what_came_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two dispatches miss at once and read twice: the reading begun first and ended last is
+    not what is kept, and neither is one begun before the endpoint was forgotten (ADR 0026)."""
+    gates: dict[str, anyio.Event] = {}
+
+    def of_turn(digest: str) -> inventory.Inventory:
+        return inventory.Inventory(
+            endpoint="tools",
+            served=(digest,),
+            twice=(),
+            deferred=False,
+            resources=None,
+            prompts=None,
+            digest=digest,
+            at=NOW,
+            expires=NOW + timedelta(minutes=5),
+        )
+
+    async def read(binding: EndpointBinding, secret: Any, **_: Any) -> inventory.Inventory:
+        digest = f"reading-{len(gates) + 1}"
+        gates[digest] = anyio.Event()
+        await gates[digest].wait()
+        return of_turn(digest)
+
+    monkeypatch.setattr(inventory, "read", read)
+    kept = inventory.Inventories(lambda: NOW)
+    binding = bound("http://127.0.0.1:9/mcp")
+    got: dict[str, inventory.Inventory] = {}
+
+    async def one(label: str, value: str | None = None) -> None:
+        got[label] = await kept.of(binding, None if value is None else Secret(value))
+
+    async def run() -> inventory.Inventory:
+        async with anyio.create_task_group() as group:
+            group.start_soon(one, "older")
+            await anyio.wait_all_tasks_blocked()
+            group.start_soon(one, "newer")
+            await anyio.wait_all_tasks_blocked()
+            gates["reading-2"].set()
+            await anyio.wait_all_tasks_blocked()
+            gates["reading-1"].set()
+        # The older one ended last, and the newer one is what is kept.
+        assert (await kept.of(binding, None)).digest == "reading-2" and len(gates) == 2
+        # Another credential's reading begun after an older one of the first: once it began,
+        # the older one is not kept, though what was kept beside it is gone.
+        async with anyio.create_task_group() as group:
+            group.start_soon(one, "first-older", "first")
+            await anyio.wait_all_tasks_blocked()
+            group.start_soon(one, "first-newer", "first")
+            await anyio.wait_all_tasks_blocked()
+            gates["reading-4"].set()
+            await anyio.wait_all_tasks_blocked()
+            group.start_soon(one, "second", "second")
+            await anyio.wait_all_tasks_blocked()
+            gates["reading-3"].set()
+            await anyio.wait_all_tasks_blocked()
+            assert "tools" not in kept._known
+            gates["reading-5"].set()
+        # Begun before the endpoint was forgotten: not kept either.
+        kept.forget("tools")
+        async with anyio.create_task_group() as group:
+            group.start_soon(one, "forgotten")
+            await anyio.wait_all_tasks_blocked()
+            kept.forget("tools")
+            gates["reading-6"].set()
+        async with anyio.create_task_group() as group:
+            group.start_soon(one, "after")
+            await anyio.wait_all_tasks_blocked()
+            gates["reading-7"].set()
+        return await kept.of(binding, None)
+
+    last = anyio.run(run)
+    # Each caller has what it read; what is kept is what was begun last and not forgotten.
+    labels = ("older", "newer", "first-older", "first-newer", "second", "forgotten", "after")
+    assert [got[label].digest for label in labels] == [f"reading-{n}" for n in range(1, 8)]
+    assert last.digest == "reading-7" and len(gates) == 7
+
+
 def test_an_inventory_is_of_the_credential_it_was_read_with() -> None:
     """What one credential opens says nothing about what the next one does."""
     fake = Fake({"host_get": echo})

@@ -12,6 +12,15 @@ projects:
   workspaces:
   - repository: example
     path: /home/me/src/example
+# Your own MCP sources, read by every agent of a run through the router: no
+# agent is handed them, and only the reads your trusted policy's rules name are
+# given (ADR 0026; `agent-router tools draft` drafts the rules).
+# endpoints:
+# - name: own-gateway
+#   profiles: [planner, reviewer, worker]
+#   transport: streamable_http
+#   url: http://127.0.0.1:8180/mcp
+#   through_router: true
 accounts:
 - name: me-claude
   runtime_adapter: claude-code

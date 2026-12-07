@@ -12,16 +12,27 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import clients
 import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp_servers import gateway, http
+from test_tools import IN_FORCE, POLICY
 
+from agent_router.contracts.project import EndpointBinding
 from agent_router.runtime import claude_code
 from agent_router.runtime import sandbox as boxes
 from agent_router.runtime.sandbox import Place, Sandbox, SandboxError
-from agent_router.tools.projection import Projected
+from agent_router.tools import audit, desk
+from agent_router.tools.admission import Terms
+from agent_router.tools.broker import Caller
+from agent_router.tools.projection import Projected, desk_place, relay_entry, relayed
 
 SANDBOX = Sandbox()
 
@@ -229,6 +240,63 @@ def test_a_place_that_is_not_there_starts_nothing(machine: dict[str, Path]) -> N
         )
 
 
+def test_the_relay_reaches_the_run_s_broker_from_inside_the_box(
+    machine: dict[str, Path], tmp_path: Path
+) -> None:
+    why = _usable(tmp_path)
+    if why is not None:
+        pytest.skip(why)
+    person = gateway(
+        {"jira": {"getJiraIssue": lambda said: {"key": said.get("issueIdOrKey"), "said": said}}},
+        deferred=True,
+    )
+    place = machine["private"].with_name(machine["private"].name + ".tools")
+    caller = Caller("run_" + "1" * 32, "reviewer", "arun_" + "2" * 32)
+
+    async def asked(command: list[str]) -> tuple[list[str], str]:
+        parameters = StdioServerParameters(command=command[0], args=command[1:], env={})
+        async with (
+            stdio_client(parameters) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            listed = [tool.name for tool in (await session.list_tools()).tools]
+            read_back = await session.call_tool("jira__getJiraIssue", {"issueIdOrKey": "OPS-7"})
+            return listed, "".join(getattr(part, "text", "") for part in read_back.content)
+
+    with http(person, None) as url:
+        bound = EndpointBinding.parse(
+            {
+                "name": "own-gateway",
+                "profiles": ["reviewer"],
+                "transport": "streamable_http",
+                "url": url,
+                "through_router": True,
+            }
+        )
+        held = desk.Tools(lambda: [bound], lambda: audit.MemoryAudit(), lambda: datetime.now(UTC))
+        with held.desk(caller, lambda: Terms(POLICY, IN_FORCE), place) as made:
+            given = made.projection("claude-code", "reviewer")
+            dispatch = SimpleNamespace(tools=given, scratch=machine["private"])
+            # What the adapter boxes a client with, the relay's places among it, read-only:
+            # its directory as the dispatch's own, though it lies among the router's places.
+            command = SANDBOX.wrap(
+                list(given.expected[desk.SERVER].target),
+                workdir=machine["workdir"],
+                writable=False,
+                private=machine["private"],
+                home=machine["login"],
+                also=claude_code.shown(dispatch, {}),  # type: ignore[arg-type]
+                relay=claude_code.relay(dispatch),  # type: ignore[arg-type]
+            )
+            listed, said = anyio.run(asked, command)
+    assert listed == ["jira__getJiraIssue"]
+    assert "OPS-7" in said
+    assert [call for call in person.calls if call[0] != "search_tools"] == [
+        ("jira__getJiraIssue", {"issueIdOrKey": "OPS-7"})
+    ]
+
+
 def test_a_missing_bubblewrap_is_said(tmp_path: Path) -> None:
     why = Sandbox(program=tmp_path / "no-bwrap").ready(tmp_path / "probe")
     assert why is not None and "not installed" in why
@@ -307,6 +375,88 @@ def test_a_subscription_run_is_given_no_server_it_would_start_beside_its_login(
     assert outcome.run.error is not None and outcome.run.error.code == "policy_denied"
     assert "beside the login" in outcome.run.error.message
     assert clients.seen(program) == []
+
+
+def test_a_subscription_run_is_given_the_relay_to_the_run_s_broker_and_shown_what_it_needs(
+    tmp_path: Path,
+) -> None:
+    reads = {
+        "out": [
+            clients.claude_init(servers=(("tools", "connected"),)),
+            clients.claude_assistant(),
+            clients.claude_result(),
+        ]
+    }
+    program = clients.claude(tmp_path / "bin", reads)
+    home = tmp_path / "login"
+    home.mkdir(mode=0o700)
+    seat = clients.seat(program, "claude-sonnet", home=home)
+    held = desk.Tools(lambda: (), lambda: audit.MemoryAudit(), lambda: datetime.now(UTC))
+    # The relay's Python and its installation where the box's system does not hold it.
+    system = [one.resolve() for one in boxes.exposed()]
+    beyond = (
+        []
+        if any(desk.installation().is_relative_to(one) for one in system)
+        else [desk.installation()]
+    )
+    for number, where in ((1, None), (2, tmp_path / "private" / "arun.tools")):
+        scratch = tmp_path / f"run-{number}"
+        # The dispatch's desk makes its directory beside its scratch directory.
+        place = desk_place(scratch) if where is None else where
+        place.parent.mkdir(exist_ok=True)
+        made = held.desk(
+            Caller("run_" + "1" * 32, "reviewer", "arun_" + "2" * 32),
+            lambda: Terms(POLICY, IN_FORCE),
+            place,
+        )
+        boundary = Recording()
+        with made:
+            task = clients.task(
+                tmp_path,
+                seat,
+                tools=made.projection("claude-code", "reviewer"),
+                number=number,
+            )
+            assert task.scratch == scratch
+            outcome = claude_code.ClaudeCode(sandbox=boundary).execute(seat, task)
+        assert outcome.run.state == "succeeded", outcome.run.error
+        [asked] = [one for one in boundary.asked if "--print" in one["command"]]  # type: ignore[attr-defined]
+        if where is None:
+            # Its own: shown as one of its places, wherever it lies.
+            assert asked["relay"] == place
+            assert asked["also"] == (desk.interpreter(), *beyond)
+        else:
+            # Another directory is no place of the dispatch's: shown besides, if at all.
+            assert asked["relay"] is None
+            assert asked["also"] == (desk.interpreter(), place, *beyond)
+
+
+def test_a_projection_for_the_run_s_broker_holds_its_relay_and_nothing_beside_it(
+    tmp_path: Path,
+) -> None:
+    relay = str(tmp_path / "arun.tools")
+    made = relayed("claude-code", relay, "worker")
+    entry = relay_entry("claude-code", relay)
+    assert made.document == {"mcpServers": {"tools": entry}}
+    also = {"also": made.also}
+
+    def refused(document: dict[str, Any], **more: Any) -> None:
+        with pytest.raises(ValueError, match="holds its relay and no other"):
+            Projected.of(
+                "claude-code", document, {}, profile="worker", relay=relay, **{**also, **more}
+            )
+
+    # Another server beside it, another program, other arguments, a variable or a setting
+    # of its own, another name, another directory to start in: none is the relay.
+    refused({"mcpServers": {"tools": entry, "notes": {"command": "/usr/bin/true"}}})
+    refused({"mcpServers": {"tools": {**entry, "command": "/usr/bin/true"}}})
+    refused({"mcpServers": {"tools": {**entry, "args": [*entry["args"], "--more"]}}})
+    refused({"mcpServers": {"tools": {**entry, "env": {"PYTHONSTARTUP": "/tmp/x.py"}}}})
+    refused({"mcpServers": {"tools": {**entry, "cwd": "/"}}})
+    refused({"mcpServers": {"relay": entry}})
+    # Nor is a box shown more than its Python, or a relay that names an endpoint.
+    refused({"mcpServers": {"tools": entry}}, also=(*made.also, "/home"))
+    refused({"mcpServers": {"tools": entry}}, endpoints=("own-gateway",))
 
 
 def test_a_boxed_run_is_shown_the_certificates_its_settings_name(

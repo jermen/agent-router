@@ -41,8 +41,8 @@ from typing import Any, Final
 
 from ..config.credentials import Secret
 from ..contracts.run import NormalizedError, Usage
-from ..tools.projection import FILES, NO_READBACK, ProjectionError
-from . import environment, process
+from ..tools.projection import FILES, NO_READBACK, ProjectionError, desk_place
+from . import environment, process, sandbox
 from .base import (
     Capabilities,
     Deadline,
@@ -151,7 +151,11 @@ def arguments(seat: Seat, task: Task, mcp: Path) -> list[str]:
         "--model",
         seat.entry.model,
         "--restricted",
-        "--safe-mode",
+        # Safe mode starts no MCP server, not even one of the run's own file (2.1.337). A run
+        # that is given the run's tools starts without it. What else it keeps out, the
+        # others keep out too: nothing of the login's home or of the project reached the
+        # model without it (ADR 0026), and the first event is held to that (``_held``).
+        *(() if servers else ("--safe-mode",)),
         "--setting-sources",
         "",
         "--disable-slash-commands",
@@ -186,6 +190,18 @@ def shown(task: Task, own: Mapping[str, str]) -> tuple[Path, ...]:
         for described in task.tools.expected.values():
             if described.transport == "stdio" and described.target[0].startswith("/"):
                 found.append(Path(described.target[0]))
+        if task.tools.relay is not None:
+            # The run's broker (ADR 0026): what the relay's Python needs where the system
+            # the box shows does not hold it. Its directory is the dispatch's own (``relay``);
+            # another is shown, if at all, as anything else besides the child's places.
+            if relay(task) is None:
+                found.append(Path(task.tools.relay))
+            system = [place.resolve() for place in sandbox.exposed()]
+            found += [
+                Path(path)
+                for path in task.tools.also
+                if not any(Path(path).is_relative_to(place) for place in system)
+            ]
     inherited = environment.child(Path("/nonexistent"), own)
     for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"):
         value = inherited.get(name, "")
@@ -193,6 +209,16 @@ def shown(task: Task, own: Mapping[str, str]) -> tuple[Path, ...]:
             found.append(Path(value))
     # What is not there is not shown: the client goes without it, as it would outside.
     return tuple(dict.fromkeys(path for path in found if path.exists()))
+
+
+def relay(task: Task) -> Path | None:
+    """The directory the run's relay runs from, when it is the one the dispatch's desk made
+    beside its scratch directory (``projection.desk_place``): shown to a boxed client as the
+    dispatch's own, read-only, though it lies among the router's places (ADR 0026)."""
+    if task.tools is None or task.tools.relay is None:
+        return None
+    given = Path(task.tools.relay)
+    return given if given == desk_place(task.scratch) else None
 
 
 def own_environment(
@@ -532,6 +558,24 @@ class _Reading:
             for one in (listed if isinstance(listed, list) else ())
             if isinstance(one, dict)
         }
+        loaded: list[str] = []
+        for key in ("skills", "slash_commands"):
+            found = init.get(key)
+            if found is None and not servers:
+                # Started in safe mode (``arguments``), which loads neither.
+                continue
+            if not isinstance(found, list) or not all(isinstance(one, str) for one in found):
+                # Without safe mode only the client's word says that nothing was loaded.
+                return error(
+                    "malformed_output", f"the client did not say which {key} it loaded: ended"
+                )
+            loaded += found
+        if loaded:
+            # Nothing of a login's home or of a project is a run's (ADR 0014, ADR 0026).
+            return error(
+                "policy_denied",
+                f"the client loaded what the run was not given ({', '.join(loaded[:8])}): ended",
+            )
         if set(named) - servers:
             more = ", ".join(sorted(set(named) - servers)[:8])
             return error(
@@ -799,10 +843,12 @@ class ClaudeCode:
         if (
             seat.native
             and task.tools is not None
+            and task.tools.relay is None
             and any(described.transport == "stdio" for described in task.tools.expected.values())
         ):
             # A server the client starts runs in the client's box, where the login's files are,
-            # and is held by none of the client's rules: a subscription run is given none.
+            # and is held by none of the client's rules: a subscription run is given none. The
+            # run's broker's relay is the router's own, and reads nothing there (ADR 0026).
             return unstarted(error("policy_denied", BESIDE_LOGIN))
         stopped = deadline.stop()
         if stopped is not None:
@@ -876,6 +922,7 @@ class ClaudeCode:
                     private=directory,
                     home=_home(seat),
                     also=shown(task, own),
+                    relay=relay(task),
                 )
             except SandboxError as unboxed:
                 return unstarted(error("runtime_missing", f"a run cannot be kept apart: {unboxed}"))

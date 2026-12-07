@@ -377,6 +377,47 @@ def _tools_check(args: argparse.Namespace) -> int:
     return 0 if whole and report.ok else 1
 
 
+def _tools_draft(args: argparse.Namespace) -> int:
+    """Rules for the reads an endpoint's servers claim, printed for the operator to read.
+
+    0, or 1 when the endpoint is not bound or could not be asked. Nothing is
+    written: the rules count once the operator puts them into the trusted
+    policy (ADR 0026).
+    """
+    import anyio
+
+    from .tools import draft as drafting
+    from .tools import inventory
+    from .tools.endpoint import EndpointError
+
+    store = _open(args)
+    if store is None:
+        return 1
+    found = [one for one in store.current.bindings.endpoints if one.name == args.endpoint]
+    if not found:
+        print(f"FAIL no endpoint '{args.endpoint}' is bound", file=sys.stderr)
+        return 1
+    binding = found[0]
+    try:
+        secret = None if binding.credential is None else resolve_credential(binding.credential)
+    except CredentialError as error:
+        print(
+            f"FAIL endpoint {binding.name}: its credential is not there ({error})", file=sys.stderr
+        )
+        return 1
+
+    async def asked() -> inventory.Inventory:
+        return await inventory.read(binding, secret, now=datetime.now(UTC), timeout=args.timeout)
+
+    try:
+        served = anyio.run(asked)
+    except EndpointError as error:
+        print(f"FAIL endpoint {binding.name}: {error}", file=sys.stderr)
+        return 1
+    print(drafting.text(drafting.draft(binding, served, args.capability)), end="")
+    return 0
+
+
 def _tools_list(args: argparse.Namespace) -> int:
     """The tools one profile is given in a project now, by the endpoints that are usable for it."""
     checked = _tools_checked(args)
@@ -1422,6 +1463,16 @@ def build_parser() -> argparse.ArgumentParser:
     listed = asking("list", "the tools a profile is given now")
     listed.add_argument("--profile", required=True, choices=_PROFILES)
     listed.set_defaults(run=_tools_list)
+    drafted = actions.add_parser(
+        "draft", help="rules for the tools an endpoint's servers say only read, to be read first"
+    )
+    drafted.add_argument("--dir", help=directory)
+    drafted.add_argument("--endpoint", required=True, help="the bound endpoint to ask")
+    drafted.add_argument("--capability", required=True, help="the capability the reads realize")
+    drafted.add_argument(
+        "--timeout", type=float, default=30.0, help="seconds the endpoint is waited for"
+    )
+    drafted.set_defaults(run=_tools_draft)
 
     runtime = commands.add_parser("runtime", help="the vendor clients the router runs")
     actions = runtime.add_subparsers(dest="action", required=True)

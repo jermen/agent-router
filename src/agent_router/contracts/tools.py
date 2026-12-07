@@ -35,6 +35,19 @@ SEPARATOR = "__"
 #: rule gives them to a profile, and an endpoint that serves them is given to
 #: none.
 RESERVED_SERVER = "agent-router"
+#: A gateway's own operations. What one reaches is named in its arguments, not in its
+#: name, so no rule can say what it does: under the gateway's own name or a server's
+#: (``<server>__call_tool``, a gateway behind a gateway), it is given to no profile.
+GATEWAY_OPERATIONS: frozenset[str] = frozenset({"search_tools", "call_tool"})
+
+
+def reserved(name: str) -> bool:
+    """Whether a tool, by its canonical name or as a server lists it, is given to no profile
+    whatever a rule says: one of the router's own, or a gateway's own operation."""
+    server, found, _ = name.partition(SEPARATOR)
+    return bool(found and server == RESERVED_SERVER) or (
+        name.rsplit(SEPARATOR, 1)[-1] in GATEWAY_OPERATIONS
+    )
 
 
 def _splits(name: str) -> str:
@@ -76,10 +89,16 @@ class ArgumentScope(Contract):
     (``jira_projects``, ``openviking_roots``), which only the router can do. So
     a scoped tool is called through the router and is never put into a child
     runtime's own MCP configuration.
+
+    No ``argument``: the tool reads across every source of its kind (a JQL
+    search, a search of every root), which no argument bounds. It is called
+    only for a project granted every one (``'*'``, ADR 0026).
     """
 
     kind: Literal["jira", "openviking"]
-    argument: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")]
+    argument: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")] | None = (
+        None
+    )
 
 
 class ToolRule(Contract):
@@ -99,6 +118,12 @@ class ToolRule(Contract):
             raise ValueError(
                 f"no rule names server '{RESERVED_SERVER}': the router's own tools are "
                 "given to no profile"
+            )
+        operations = [tool for tool in self.tools if reserved(canonical(self.server, tool))]
+        if operations:
+            raise ValueError(
+                f"no rule names a gateway's own operation ({', '.join(operations)}): what it "
+                "reaches is named in its arguments"
             )
         if self.scope is not None and self.effect != "read":
             raise ValueError("a scope bounds what a tool reads; a tool that writes has none")
@@ -133,7 +158,9 @@ def classified_once(rules: tuple[ToolRule, ...]) -> str | None:
 #: * ``unclassified``: no rule names the tool.
 #: * ``not_granted``: a rule names it, and the caller's profile does not have it:
 #:   the capability, the effect or the endpoint is not the profile's.
-#: * ``out_of_scope``: the call names a source the project was not granted.
+#: * ``out_of_scope``: the call names a source the project was not granted, reads in
+#:   every source of a kind the project was granted only some of, or came back with a
+#:   source it was not granted, which is then withheld (ADR 0026).
 #: * ``invalid_arguments``: the arguments are not what the tool's schema or the
 #:   rule's scope asks for.
 #: * ``cancelled``, ``timeout``, ``unauthenticated``, ``unavailable``: the call

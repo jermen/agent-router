@@ -18,7 +18,7 @@ from __future__ import annotations
 import posixpath
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
@@ -49,15 +49,33 @@ GitRemote = Annotated[
     str,
     StringConstraints(pattern=r"^(https://[^\s@]+|ssh://git@[^\s@]+|git@[^\s@:]+:[^\s@]+)$"),
 ]
-JiraProject = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9]{1,15}$")]
-VikingRoot = Annotated[str, StringConstraints(pattern=r"^viking://[^\s?#]+$", max_length=500)]
+#: Every Jira project, or every OpenViking root: what the person's own session reads. An
+#: explicit entry of a list, alone in it (ADR 0026). An explicit list keeps narrowing.
+EVERY = "*"
+JiraProject = Annotated[str, StringConstraints(pattern=r"^([A-Z][A-Z0-9]{1,15}|\*)$")]
+VikingRoot = Annotated[str, StringConstraints(pattern=r"^(viking://[^\s?#]+|\*)$", max_length=500)]
 
 
 def _within(uri: str, root: str) -> bool:
-    """``uri`` is ``root`` or lies below it, compared by whole path segments."""
+    """``uri`` is ``root`` or lies below it, compared by whole path segments. Everything lies
+    in ``EVERY``, and ``EVERY`` lies in nothing else."""
     if ".." in uri.split("/"):
         return False
+    if root == EVERY:
+        return True
     return uri.rstrip("/") == root.rstrip("/") or uri.startswith(root.rstrip("/") + "/")
+
+
+def listed(key: str, projects: Iterable[str]) -> bool:
+    """Whether a Jira project is one of a list: named in it, or the list grants ``EVERY``."""
+    found = tuple(projects)
+    return key in found or EVERY in found
+
+
+def _alone(what: str, values: tuple[str, ...]) -> None:
+    """``EVERY`` says all there is to say of a list: nothing stands beside it."""
+    if EVERY in values and len(values) > 1:
+        raise ValueError(f"{what}: '{EVERY}' grants every one, and stands alone in its list")
 
 
 # --- portable project configuration -----------------------------------------------------------
@@ -300,6 +318,12 @@ class ContextConfig(Contract):
     openviking_roots: tuple[VikingRoot, ...] = ()
     token_budget: int = Field(ge=1000, le=2_000_000, default=60_000)
 
+    @model_validator(mode="after")
+    def _every_alone(self) -> Self:
+        _alone("context.jira_projects", self.jira_projects)
+        _alone("context.openviking_roots", self.openviking_roots)
+        return self
+
 
 class ProjectConfig(VersionedContract):
     """A repository's own description of its project.
@@ -419,6 +443,12 @@ class ProjectGrant(Contract):
     jira_projects: tuple[JiraProject, ...] = ()
     openviking_roots: tuple[VikingRoot, ...] = ()
     source_sensitivity: Sensitivity | None = None
+
+    @model_validator(mode="after")
+    def _every_alone(self) -> Self:
+        _alone(f"grant '{self.project}': jira_projects", self.jira_projects)
+        _alone(f"grant '{self.project}': openviking_roots", self.openviking_roots)
+        return self
 
 
 class TrustedPolicy(VersionedContract):
@@ -695,7 +725,7 @@ def effective_policy(
         [
             place
             for place, key in enumerate(config.context.jira_projects)
-            if key not in granted_jira
+            if not listed(key, granted_jira)
         ],
         "the grant",
     )
@@ -808,6 +838,14 @@ def restricted(policy: EffectivePolicy, trusted: TrustedPolicy) -> EffectivePoli
     def both[T](pinned: tuple[T, ...], today: tuple[T, ...]) -> tuple[T, ...]:
         return tuple(value for value in pinned if value in today)
 
+    def projects(pinned: tuple[str, ...], today: tuple[str, ...]) -> tuple[str, ...]:
+        # What both grant: every project of the one, where the other grants every one.
+        if EVERY in today:
+            return pinned
+        if EVERY in pinned:
+            return today
+        return both(pinned, today)
+
     capabilities = both(policy.allowed_capabilities, trusted.allowed_capabilities)
     operator = {entry.profile: entry.capabilities for entry in trusted.profiles}
     profiles = tuple(
@@ -855,7 +893,7 @@ def restricted(policy: EffectivePolicy, trusted: TrustedPolicy) -> EffectivePoli
         "allowed_providers": both(policy.allowed_providers, trusted.allowed_providers),
         "allowed_capabilities": capabilities,
         "profiles": profiles,
-        "jira_projects": both(policy.jira_projects, grant.jira_projects),
+        "jira_projects": projects(policy.jira_projects, grant.jira_projects),
         "openviking_roots": roots,
         "max_sensitivity": stricter_sensitivity,
         # The operator's label of the sources only ever goes up: a run reads no less carefully.
@@ -912,10 +950,26 @@ def source_allowed(policy: EffectivePolicy, kind: str, uri: str) -> bool:
         return False
     if kind == "jira":
         key = uri.removeprefix("jira:").split("#")[0]
-        return uri.startswith("jira:") and key.split("-")[0] in policy.jira_projects
+        return uri.startswith("jira:") and listed(key.split("-")[0], policy.jira_projects)
     if kind == "openviking":
         return any(_within(uri, root) for root in policy.openviking_roots)
     return kind in ("user", "repository", "monitoring")
+
+
+def whole(policy: EffectivePolicy, kind: str) -> bool:
+    """Whether the policy lets this project read every source of a kind (``EVERY``).
+
+    Then a read that names no source, a search of everything, reads nothing
+    the project was not given. Under a list it must name one, and a source
+    above the project's ceiling is read under neither (``source_allowed``).
+    """
+    if sensitivity_rank(policy.source_sensitivity) > sensitivity_rank(policy.max_sensitivity):
+        return False
+    if kind == "jira":
+        return EVERY in policy.jira_projects
+    if kind == "openviking":
+        return EVERY in policy.openviking_roots
+    return False
 
 
 # --- machine-local bindings -------------------------------------------------------------------
@@ -1084,7 +1138,14 @@ class EndpointBinding(Contract):
     program is named by its whole path (a bare name is looked up along a
     ``PATH``, and the router's is not a client's), and it is started in
     ``directory``: ``cwd``, or ``STDIO_DIRECTORY`` when the binding names none.
+
+    ``through_router``: one of the person's own sources, their gateway or
+    OpenViking's endpoint (ADR 0026). It is never handed to a client: every call
+    to it goes through the run's broker, which holds each one against the rules.
+    So it is used whatever else it serves, and over HTTP it needs no credential.
     """
+
+    added_fields: ClassVar[frozenset[str]] = frozenset({"through_router"})
 
     name: Slug
     profiles: tuple[ToolProfile, ...] = Field(min_length=1)
@@ -1105,6 +1166,7 @@ class EndpointBinding(Contract):
     credential_env: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")] | None = (
         None
     )
+    through_router: bool = False
 
     @model_validator(mode="after")
     def _transport(self) -> Self:

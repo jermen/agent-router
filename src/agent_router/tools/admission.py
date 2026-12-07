@@ -40,7 +40,8 @@ import hashlib
 import hmac
 import secrets as random
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 
 from ..config.credentials import Secret, own
 from ..contracts.project import EffectivePolicy, EndpointBinding, ToolProfile
@@ -265,15 +266,14 @@ class Admission:
                 failure="unavailable",
                 digest=found.digest,
             )
-        if found.answers:
+        if found.answers and not binding.through_router:
+            # Not a surface anybody is handed: whom else it answers takes nothing from the
+            # calls the broker holds one by one (ADR 0026).
             return no(exposed=found.answers, digest=found.digest)
-        judged = judge(binding, found.served, terms.rules, terms.policy, profile)
-        return Verdict(
-            endpoint=judged.endpoint,
-            profile=judged.profile,
-            tools=judged.tools,
-            unclassified=judged.unclassified,
-            beyond=judged.beyond,
-            reserved=judged.reserved,
-            digest=found.digest,
+        # One inventory decides it all: what is listed, what is called, which endpoint
+        # a call goes to, what a client is handed and what is missing (ADR 0026).
+        changes = frozenset(name for name, about in found.described.items() if about.changes)
+        judged = judge(binding, found.served, terms.rules, terms.policy, profile, changes=changes)
+        return replace(
+            judged, digest=found.digest, described=MappingProxyType(dict(found.described))
         )

@@ -1,0 +1,15 @@
+{
+  "why": "'*' grants every Jira project, and stands alone in its list.",
+  "base": "acme.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/grants/0/jira_projects",
+      "value": [
+        "*",
+        "OPS"
+      ]
+    }
+  ],
+  "error": "stands alone in its list"
+}

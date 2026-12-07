@@ -60,6 +60,7 @@ from ..runtime.base import Adapter
 from ..runtime.claude_code import ClaudeCode
 from ..runtime.codex import Codex
 from ..runtime.sandbox import Sandbox
+from ..tools.desk import Tools
 from .executor import Executor
 from .store import REPOSITORY_NOTE, WORKTREE_NOTE, Recorded, SqliteLedger, SqliteStore
 from .workspaces import sweep
@@ -306,6 +307,11 @@ class Supervisor:
             clock=self._clock,
             reload=reload,
             sandbox=sandbox,
+            # The person's own sources, through each run's broker (ADR 0026): what is bound
+            # as it is now, and one log of every call beside the runs.
+            tools=Tools.of_state(
+                state, lambda: configuration.snapshot.bindings.endpoints, self._clock
+            ),
         )
         # What an earlier supervisor left under way: a run whose hand-over was recorded ends with
         # it, every other is recovered (interrupted, nothing dispatched again). What ended

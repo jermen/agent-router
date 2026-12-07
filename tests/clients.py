@@ -169,6 +169,9 @@ def claude_init(
         "permissionMode": mode,
         "apiKeySource": source,
         "claude_code_version": "2.1.336",
+        # What it loaded of a home or a project, as the release says it: nothing.
+        "skills": [],
+        "slash_commands": [],
     }
 
 

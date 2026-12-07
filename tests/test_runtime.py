@@ -37,7 +37,7 @@ from agent_router.contracts.registry import ModelRegistry
 from agent_router.runtime import base, claude_code, codex, environment, process, supervisor
 from agent_router.runtime import dispatch as runtime_dispatch
 from agent_router.runtime.base import CUT, LINE_COST, TRANSCRIPT_BYTES, Seat, Transcript
-from agent_router.tools.projection import Projected
+from agent_router.tools.projection import Projected, relayed
 
 #: Made here at run time: nothing in the repository reads like a credential.
 KEY = "-".join(("key", "of", "a", "test", "0123456789"))
@@ -617,6 +617,9 @@ def test_claude_code_is_ended_when_it_has_more_than_it_was_given(tmp_path: Path)
         (clients.claude_init(servers=(("notes", "connected"),)), "policy_denied", "notes"),
         (clients.claude_init(mode="bypassPermissions"), "policy_denied", "bypassPermissions"),
         ({**clients.claude_init(), "tools": "all"}, "malformed_output", "which tools"),
+        # A skill or a command of the login's home or the project (ADR 0026).
+        ({**clients.claude_init(), "skills": ["deploy"]}, "policy_denied", "deploy"),
+        ({**clients.claude_init(), "slash_commands": ["ship"]}, "policy_denied", "ship"),
         # A run paid by key whose client signs with a login, or with another key.
         (clients.claude_init(source="none"), "policy_denied", "apiKeySource 'none'"),
         (clients.claude_init(source="apiKeyHelper"), "policy_denied", "apiKeyHelper"),
@@ -633,6 +636,62 @@ def test_claude_code_is_ended_when_it_has_more_than_it_was_given(tmp_path: Path)
         assert (run.state, run.error and run.error.code) == ("failed", code), run.error
         assert run.error is not None and why in run.error.message
         assert outcome.answer is None and outcome.all_ended
+
+
+def test_claude_code_starts_in_safe_mode_unless_it_is_given_the_run_s_tools(
+    tmp_path: Path,
+) -> None:
+    """Safe mode starts no MCP server, the run's own included (ADR 0026)."""
+    seat = clients.seat(Path("/usr/bin/claude"), "claude-sonnet")
+    mcp = tmp_path / "mcp.json"
+    bare = clients.task(tmp_path, seat)
+    assert "--safe-mode" in claude_code.arguments(seat, bare, mcp)
+    tools = relayed("claude-code", str(tmp_path / "arun.tools"), "reviewer")
+    given = clients.task(tmp_path, seat, tools=tools, number=2)
+    started = claude_code.arguments(seat, given, mcp)
+    assert "--safe-mode" not in started
+    # Everything else that keeps the login's home and the project out stays.
+    for kept in ("--restricted", "--strict-mcp-config", "--disable-slash-commands"):
+        assert kept in started
+    assert started[started.index("--setting-sources") + 1] == ""
+
+
+def test_claude_code_without_safe_mode_is_ended_unless_it_says_it_loaded_nothing(
+    tmp_path: Path,
+) -> None:
+    """Without safe mode only the client's word says that no skill or command was loaded: a
+    first event that does not say it is no such word (ADR 0026)."""
+    relay = tmp_path / "arun.tools"
+    relay.mkdir()
+    tools = relayed("claude-code", str(relay), "reviewer")
+    connected = clients.claude_init(servers=(("tools", "connected"),))
+    for name, init in (
+        ("no-skills", {key: value for key, value in connected.items() if key != "skills"}),
+        (
+            "no-commands",
+            {key: value for key, value in connected.items() if key != "slash_commands"},
+        ),
+        ("skills-otherwise", {**connected, "skills": "none"}),
+        ("commands-otherwise", {**connected, "slash_commands": [{"name": "ship"}]}),
+    ):
+        program = clients.claude(
+            tmp_path / name, {"out": [init, {"pause": 60}, clients.claude_result()]}
+        )
+        seat = clients.seat(program, "claude-sonnet")
+        task = clients.task(tmp_path / name, seat, tools=tools)
+        outcome = claude_code.ClaudeCode().execute(seat, task)
+        run = outcome.run
+        assert (run.state, run.error and run.error.code) == ("failed", "malformed_output"), name
+        assert run.error is not None and "loaded" in run.error.message
+    # Said, and empty: the run goes on.
+    program = clients.claude(
+        tmp_path / "said", {"out": [connected, clients.claude_assistant(), clients.claude_result()]}
+    )
+    seat = clients.seat(program, "claude-sonnet")
+    outcome = claude_code.ClaudeCode().execute(
+        seat, clients.task(tmp_path / "said", seat, tools=tools)
+    )
+    assert outcome.run.state == "succeeded", outcome.run.error
 
 
 def test_claude_code_runs_end_in_the_routers_words(tmp_path: Path) -> None:

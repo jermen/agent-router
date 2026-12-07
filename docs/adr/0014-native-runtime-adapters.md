@@ -1,6 +1,10 @@
 # ADR 0014: Native runtime adapters
 
-Status: accepted (TCD-64)
+Status: accepted (TCD-64). Amended by ADR 0026 (TCD-97): a dispatch given
+tools gets one MCP server, the relay to the run's broker, which a subscription
+run is given beside its login too; a Claude Code run with it starts without
+`--safe-mode`, which starts no MCP server, and its first event must list no
+skill or command.
 
 ## Context
 
@@ -158,7 +162,8 @@ policy allows.
   --safe-mode --setting-sources "" --strict-mcp-config
   --disable-slash-commands --no-session-persistence --permission-prompts
   none`, an MCP configuration file of the run (empty, or the projection of
-  ADR 0012), `--tools Read,Glob,Grep` in mode `dontAsk` for a reader and with
+  ADR 0012, or the relay of ADR 0026), `--tools Read,Glob,Grep` in mode
+  `dontAsk` for a reader and with
   `Edit,Write` in mode `acceptEdits` for a writer, which the client keeps to
   the working directory. **No child has a shell**: the client does not keep a
   shell to a directory, and that is a sandbox's to do (TCD-69). The first
@@ -172,6 +177,14 @@ policy allows.
   (`malformed_output`).
   `CLAUDE_CODE_MAX_RETRIES=2`: left alone the client asks a refusing API again
   for minutes, and the run would end as a timeout that says nothing.
+  *Amended by ADR 0026.* `--safe-mode` starts no MCP server, not even one of
+  the run's own file (`2.1.337`). A run given the run's tools starts without
+  it: with the other options and without it, nothing of the login's home or
+  the project reached the model, and the first event is held to that (no
+  skill and no command listed, or the run is ended with `policy_denied`). The
+  relay is the one stdio server a subscription run is given: it is the
+  router's own program, reads nothing beside the login and holds nothing, and
+  a projection that names it holds no other server.
 * **Codex**: `exec --json --skip-git-repo-check --ignore-user-config
   --ignore-rules --ephemeral --strict-config`, settings that give no project
   instructions, no search of the web, nobody to ask (`approval_policy="never"`)

@@ -44,8 +44,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import itertools
 import json
 import secrets as random
+import threading
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -75,6 +77,14 @@ class Described:
     description: str | None = None
     #: The JSON Schema of its arguments. ``None``: it gave none, or one too large to pass on.
     schema: dict[str, Any] | None = None
+    #: Whether the server says the tool only reads (``readOnlyHint``, and not
+    #: ``destructiveHint``). Its own claim: it classifies nothing, and is a draft of a rule
+    #: for the operator to read (``agent-router tools draft``, ADR 0026).
+    reads: bool = False
+    #: Whether the server says the tool changes something (``readOnlyHint`` false, or
+    #: ``destructiveHint``). It only narrows: a tool the operator classified as a read is
+    #: not offered or called while its server says this (ADR 0026).
+    changes: bool = False
 
 
 @dataclass(frozen=True)
@@ -111,7 +121,23 @@ class Inventory:
     answers: tuple[str, ...] = ()
 
 
-def _described(tool: dict[str, Any]) -> Described:
+def _reads(annotations: object) -> bool:
+    """Whether a tool's annotations say that it reads and nothing else."""
+    if not isinstance(annotations, dict):
+        return False
+    return (
+        annotations.get("readOnlyHint") is True and annotations.get("destructiveHint") is not True
+    )
+
+
+def _changes(annotations: object) -> bool:
+    """Whether a tool's annotations say that it changes something."""
+    if not isinstance(annotations, dict):
+        return False
+    return annotations.get("readOnlyHint") is False or annotations.get("destructiveHint") is True
+
+
+def _described(tool: dict[str, Any], hints: object = None) -> Described:
     """What is kept of one listed tool's own words."""
     text = tool.get("description")
     schema = tool.get("schema")
@@ -125,7 +151,15 @@ def _described(tool: dict[str, Any]) -> Described:
         except (TypeError, ValueError, RecursionError):
             small = False
         kept = schema if small else None
-    return Described(text[:MAX_DESCRIPTION] if isinstance(text, str) and text else None, kept)
+    # A pinned tool is described twice, by the listing and by the search: each word counts,
+    # and the narrower wins. A read is what every description says; a change, what any does.
+    said = [one for one in (tool.get("annotations"), hints) if isinstance(one, dict)]
+    return Described(
+        text[:MAX_DESCRIPTION] if isinstance(text, str) and text else None,
+        kept,
+        bool(said) and all(_reads(one) for one in said),
+        any(_changes(one) for one in said),
+    )
 
 
 def _digest(tools: list[dict[str, Any]]) -> str:
@@ -262,13 +296,23 @@ async def read(
 ) -> Inventory:
     """Ask an endpoint what it serves, and who else it answers. Raises ``EndpointError``."""
 
+    # What a server says of a tool it lists itself, kept beside what is digested: a search's
+    # entries carry it as the gateway sends them.
+    hints: dict[str, object] = {}
+
     async def work(
         session: Session,
     ) -> tuple[list[dict[str, Any]], set[str], bool, dict[str, int | None], list[str], str | None]:
+        found = await session.tools()
         listed = [
             {"name": tool.name, "description": tool.description, "schema": tool.input_schema}
-            for tool in await session.tools()
+            for tool in found
         ]
+        hints.update(
+            (tool.name, tool.annotations.model_dump(by_alias=True, exclude_none=True))
+            for tool in found
+            if tool.annotations is not None
+        )
         names, twice = _named(listed)
         deferred = binding.server is None and {SEARCH, CALL} <= names
         if deferred:
@@ -292,7 +336,9 @@ async def read(
         binding, secret, work, timeout=timeout
     )
     answers: tuple[str, ...] = ()
-    if binding.transport != "stdio" and secret is not None:
+    if binding.transport != "stdio" and secret is not None and not binding.through_router:
+        # Whom else it answers is asked of an endpoint a client may be handed; one reached
+        # through the router alone is handed to none (ADR 0026), and is not tried so.
         answers = await _answers(binding, timeout)
     names = [str(tool["name"]) for tool in listed]
     return Inventory(
@@ -307,7 +353,7 @@ async def read(
         expires=now + ttl,
         announced=announced,
         described={
-            name: _described(tool)
+            name: _described(tool, hints.get(name))
             for name, tool in zip(names, listed, strict=True)
             if name not in twice
         },
@@ -322,6 +368,12 @@ class Inventories:
     An endpoint is asked with the credential it is given here, which is the
     one the decision it is asked for was made with (``admission.Seen``).
     Nothing here resolves a credential, and nothing keeps one.
+
+    Shared by every dispatch of a supervisor, each on an event loop of its
+    own: what is kept is decided under a lock, and a reading is kept only
+    when no reading began after it, or was kept, and the endpoint was not
+    forgotten after it began. A reading that ends late does not bring back
+    what came before.
     """
 
     def __init__(
@@ -334,7 +386,12 @@ class Inventories:
         self._clock = clock
         self._ttl = ttl
         self._timeout = timeout
-        self._known: dict[str, tuple[str, Inventory]] = {}
+        #: By endpoint: what the inventory was read with, the turn of its reading, and it.
+        self._known: dict[str, tuple[str, int, Inventory]] = {}
+        #: By endpoint: the first turn whose reading may be kept (``forget``).
+        self._floor: dict[str, int] = {}
+        self._turns = itertools.count(1)
+        self._lock = threading.Lock()
         self._key = random.token_bytes(32)
 
     async def of(self, binding: EndpointBinding, secret: Secret | None) -> Inventory:
@@ -346,15 +403,25 @@ class Inventories:
         """
         value = b"" if secret is None else b"=" + secret.reveal().encode()
         bound = binding.content_digest() + hmac.new(self._key, value, hashlib.sha256).hexdigest()
-        kept = self._known.get(binding.name)
         now = self._clock()
-        if kept is not None and kept[0] == bound and now < kept[1].expires:
-            return kept[1]
-        self._known.pop(binding.name, None)
+        with self._lock:
+            kept = self._known.get(binding.name)
+            if kept is not None and kept[0] == bound and now < kept[2].expires:
+                return kept[2]
+            turn = next(self._turns)
+            # What was kept is not served again, and no reading begun before this is kept.
+            self._known.pop(binding.name, None)
+            self._floor[binding.name] = turn
         found = await read(binding, secret, now=now, ttl=self._ttl, timeout=self._timeout)
-        self._known[binding.name] = (bound, found)
+        with self._lock:
+            kept = self._known.get(binding.name)
+            if (kept is None or kept[1] < turn) and turn >= self._floor.get(binding.name, 0):
+                self._known[binding.name] = (bound, turn, found)
         return found
 
     def forget(self, endpoint: str) -> None:
-        """Drop what is known of an endpoint: the next question is asked of the endpoint."""
-        self._known.pop(endpoint, None)
+        """Drop what is known of an endpoint: the next question is asked of the endpoint,
+        and no reading begun before this is kept."""
+        with self._lock:
+            self._known.pop(endpoint, None)
+            self._floor[endpoint] = next(self._turns)

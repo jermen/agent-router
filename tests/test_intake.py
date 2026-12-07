@@ -20,7 +20,17 @@ from typing import Any
 import anyio
 import pytest
 from mcp_servers import Fake, gateway, http
-from test_config import INTERACTIVE, POLICY_FILE, Installation, _commit, _fixture, _install
+from test_config import (
+    INTERACTIVE,
+    POLICY_FILE,
+    PROJECT_FILE,
+    TRUSTED_POLICY_FILE,
+    Installation,
+    _commit,
+    _fixture,
+    _install,
+    _write,
+)
 
 from agent_router.config.credentials import Secret
 from agent_router.config.resolve import Refused, RunConfiguration
@@ -180,8 +190,13 @@ def bench(
     *,
     policy: str | None = None,
     files: dict[str, Any] | None = None,
+    grant: dict[str, Any] | None = None,
 ) -> Iterator[Bench]:
     installation = _install(tmp_path / "install", "gateway.yaml", "alice")
+    if grant is not None:
+        trusted = installation.documents[TRUSTED_POLICY_FILE]
+        trusted["grants"][0].update(grant)
+        _write(installation.directory / TRUSTED_POLICY_FILE, trusted)
     if policy is not None:
         document = {**_fixture("ProjectPolicy", policy), "version": "2"}
         _commit(installation.repository, {POLICY_FILE: document})
@@ -464,6 +479,55 @@ def test_a_ticket_says_things_and_decides_nothing(tmp_path: Path) -> None:
         "jira-ops-1240",
         "jira-ops-1240-comments",
     ]
+
+
+def test_a_grant_of_every_root_is_searched_without_naming_one(tmp_path: Path) -> None:
+    """What the person's own session reads (ADR 0026): a search of all of OpenViking."""
+    sources = ticket_sources()
+    sources.found = ""
+    every = {"jira_projects": ["*"], "openviking_roots": ["*"]}
+    config = _fixture("ProjectConfig", "infra.yaml")
+    config["context"].update(every)
+    with bench(tmp_path, sources, grant=every, files={PROJECT_FILE: config}) as found:
+        assert found.run.policy.openviking_roots == ("*",)
+        built = found.context(found.request())
+        asked = found.asked
+        records = found.audit.records
+    searched = [arguments for tool, arguments in asked if tool == "openviking__search"]
+    assert searched and all(set(arguments) == {"query"} for arguments in searched)
+    assert "jira-ops-1240" in {item.id for item in built.items}
+    assert {record.outcome for record in records} == {"dispatched", "ok"}
+
+
+def test_an_issue_given_beside_its_words_is_read_alike_under_any_grant(tmp_path: Path) -> None:
+    """A server that gives the issue object beside a caption in words (``structuredContent``):
+    the object is what the context is made of, whether the grant lists the project or grants
+    every one (ADR 0026). Widening a grant takes nothing away."""
+    from mcp import types
+
+    def sources() -> Sources:
+        found = ticket_sources()
+        found.issues["OPS-1240"] = types.CallToolResult(
+            content=[types.TextContent(type="text", text="OPS-1240: a caption in words")],
+            structured_content=found.issues["OPS-1240"],
+        )
+        return found
+
+    def of_the_issue(built: TaskContext) -> dict[str, str]:
+        return {item.id: item.digest for item in built.items if item.id.startswith("jira-ops-1240")}
+
+    with bench(tmp_path / "listed", sources()) as found:
+        listed = found.context(found.request())
+    every = {"jira_projects": ["*"], "openviking_roots": ["*"]}
+    config = _fixture("ProjectConfig", "infra.yaml")
+    config["context"].update(every)
+    with bench(tmp_path / "every", sources(), grant=every, files={PROJECT_FILE: config}) as found:
+        everything = found.context(found.request())
+        records = found.audit.records
+    assert "jira-ops-1240" in of_the_issue(listed)
+    assert of_the_issue(everything) == of_the_issue(listed)
+    assert "jira:OPS-1240" not in {one.source.uri for one in everything.omitted}
+    assert {record.outcome for record in records} == {"dispatched", "ok"}
 
 
 def test_a_request_for_another_projects_issue_is_refused_before_it_is_read(

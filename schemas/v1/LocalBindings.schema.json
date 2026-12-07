@@ -88,7 +88,7 @@
     },
     "EndpointBinding": {
       "additionalProperties": false,
-      "description": "An MCP server the router or its child runtimes may reach.\n\n``profiles`` says who gets it. Isolation between roles comes from separate\nendpoints with separate credentials, each serving only that role's tools: a\ngateway group or a client label on a shared credential is not a boundary.\n\n``server`` says which MCP server a direct endpoint is, as the tool rules of\nthe trusted policy name it. Without it the endpoint is a gateway that serves\nseveral servers and names their tools ``<server>__<tool>``.\n\nA stdio endpoint is a program somebody starts: the router to ask what it\nserves and to call it, a native client for a run. What was checked is what\nruns only when both start the same file in the same directory. So the\nprogram is named by its whole path (a bare name is looked up along a\n``PATH``, and the router's is not a client's), and it is started in\n``directory``: ``cwd``, or ``STDIO_DIRECTORY`` when the binding names none.",
+      "description": "An MCP server the router or its child runtimes may reach.\n\n``profiles`` says who gets it. Isolation between roles comes from separate\nendpoints with separate credentials, each serving only that role's tools: a\ngateway group or a client label on a shared credential is not a boundary.\n\n``server`` says which MCP server a direct endpoint is, as the tool rules of\nthe trusted policy name it. Without it the endpoint is a gateway that serves\nseveral servers and names their tools ``<server>__<tool>``.\n\nA stdio endpoint is a program somebody starts: the router to ask what it\nserves and to call it, a native client for a run. What was checked is what\nruns only when both start the same file in the same directory. So the\nprogram is named by its whole path (a bare name is looked up along a\n``PATH``, and the router's is not a client's), and it is started in\n``directory``: ``cwd``, or ``STDIO_DIRECTORY`` when the binding names none.\n\n``through_router``: one of the person's own sources, their gateway or\nOpenViking's endpoint (ADR 0026). It is never handed to a client: every call\nto it goes through the run's broker, which holds each one against the rules.\nSo it is used whatever else it serves, and over HTTP it needs no credential.",
       "properties": {
         "command": {
           "anyOf": [
@@ -179,6 +179,11 @@
           ],
           "default": null,
           "title": "Server"
+        },
+        "through_router": {
+          "default": false,
+          "title": "Through Router",
+          "type": "boolean"
         },
         "transport": {
           "enum": [

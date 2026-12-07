@@ -26,6 +26,7 @@ from agent_router.contracts import (
     source_allowed,
 )
 from agent_router.contracts.base import glob_matches
+from agent_router.contracts.project import whole
 
 VALID = ROOT / "fixtures/v1/valid"
 
@@ -454,3 +455,91 @@ def test_a_floor_the_operator_changed_applies_beside_what_it_was() -> None:
     assert matching("ci/deploy.yml") == [("high", ci, None)]
     assert matching("dns/zone.tf") == [("high", "DNS", "4")]
     assert matching("README.md") == []
+
+
+# --- a grant of every Jira project and every OpenViking root (ADR 0026) --------------------------
+
+
+def _every(document: dict[str, Any]) -> None:
+    _grant(document).update(jira_projects=["*"], openviking_roots=["*"])
+
+
+def test_a_grant_of_every_project_and_root_lets_a_project_read_whatever_it_lists() -> None:
+    granted = _later(_every)
+    listed = effective_policy(
+        granted,
+        _project(),
+        _config(jira_projects=["OPS", "SEC"], openviking_roots=["viking://user/alice/memories/"]),
+    )
+    # What the project lists is what it reads: the grant's '*' does not widen the list.
+    assert source_allowed(listed, "jira", "jira:SEC-4")
+    assert not source_allowed(listed, "jira", "jira:HR-7")
+    assert source_allowed(listed, "openviking", "viking://user/alice/memories/profile.md")
+    assert not source_allowed(listed, "openviking", "viking://resources/acme/notes.md")
+    # A project that says '*' itself reads everything the person's session reads.
+    every = effective_policy(
+        granted, _project(), _config(jira_projects=["*"], openviking_roots=["*"])
+    )
+    assert every.jira_projects == ("*",) and every.openviking_roots == ("*",)
+    assert source_allowed(every, "jira", "jira:HR-7")
+    assert source_allowed(every, "openviking", "viking://user/alice/memories/profile.md")
+    assert not source_allowed(every, "openviking", "viking://resources/acme/../x/secrets.md")
+    # A read that names no source reads in all of them: only '*' lets it, of its own kind.
+    assert whole(every, "jira") and whole(every, "openviking") and not whole(every, "repo")
+    assert not whole(listed, "jira") and not whole(listed, "openviking")
+    # Above the project's ceiling nothing of the sources is read, '*' or not.
+    above = every.model_copy(
+        update={"max_sensitivity": Sensitivity.PUBLIC, "source_sensitivity": Sensitivity.INTERNAL}
+    )
+    assert not whole(above, "jira") and not whole(above, "openviking")
+    assert not source_allowed(above, "jira", "jira:HR-7")
+    # Nothing but the grant gives '*': a project under a listed grant may not say it.
+    with pytest.raises(PolicyWideningError, match="jira_projects"):
+        effective_policy(TRUSTED, _project(), _config(jira_projects=["*"]))
+    with pytest.raises(PolicyWideningError, match="openviking_roots"):
+        effective_policy(TRUSTED, _project(), _config(openviking_roots=["*"]))
+
+
+def test_the_default_project_granted_everything_reads_everything() -> None:
+    from agent_router.config.resolve import default_definition
+
+    def default(document: dict[str, Any]) -> None:
+        _every(document)
+        document["default_project"] = "infra"
+
+    granted = _later(default)
+    made = default_definition(granted, "r" * 40)
+    policy = effective_policy(granted, made.policy, made.config)
+    assert source_allowed(policy, "jira", "jira:ANY-1")
+    assert source_allowed(policy, "openviking", "viking://resources/any/where.md")
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"jira_projects": ["*", "OPS"]},
+        {"openviking_roots": ["viking://resources/acme/", "*"]},
+    ],
+)
+def test_every_stands_alone_in_its_list(document: dict[str, Any]) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="stands alone"):
+        _config(**document)
+    with pytest.raises(ValidationError, match="stands alone"):
+        _later(lambda policy: _grant(policy).update(document))
+
+
+def test_a_grant_of_everything_narrowed_later_leaves_what_both_grant() -> None:
+    granted = _later(_every)
+    every = effective_policy(
+        granted, _project(), _config(jira_projects=["*"], openviking_roots=["*"])
+    )
+    narrowed = restricted(every, _later(version="5"))
+    assert narrowed is not None
+    assert narrowed.jira_projects == ("OPS",)
+    assert narrowed.openviking_roots == ("viking://resources/acme/",)
+    assert not source_allowed(narrowed, "jira", "jira:HR-7")
+    # The other way round: a listed project granted everything later keeps its list.
+    accepted = effective_policy(TRUSTED, _project(), CONFIG)
+    assert restricted(accepted, _later(_every)) is accepted

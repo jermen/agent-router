@@ -2,12 +2,20 @@
   "$defs": {
     "ArgumentScope": {
       "additionalProperties": false,
-      "description": "The argument of a call that says which of a project's sources it reads.\n\nA Jira or OpenViking credential usually reaches more than one project. A\nrule with a scope is checked per call against what the project was granted\n(``jira_projects``, ``openviking_roots``), which only the router can do. So\na scoped tool is called through the router and is never put into a child\nruntime's own MCP configuration.",
+      "description": "The argument of a call that says which of a project's sources it reads.\n\nA Jira or OpenViking credential usually reaches more than one project. A\nrule with a scope is checked per call against what the project was granted\n(``jira_projects``, ``openviking_roots``), which only the router can do. So\na scoped tool is called through the router and is never put into a child\nruntime's own MCP configuration.\n\nNo ``argument``: the tool reads across every source of its kind (a JQL\nsearch, a search of every root), which no argument bounds. It is called\nonly for a project granted every one (``'*'``, ADR 0026).",
       "properties": {
         "argument": {
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
-          "title": "Argument",
-          "type": "string"
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Argument"
         },
         "kind": {
           "enum": [
@@ -19,8 +27,7 @@
         }
       },
       "required": [
-        "kind",
-        "argument"
+        "kind"
       ],
       "title": "ArgumentScope",
       "type": "object"
@@ -150,7 +157,7 @@
         "jira_projects": {
           "default": [],
           "items": {
-            "pattern": "^[A-Z][A-Z0-9]{1,15}$",
+            "pattern": "^([A-Z][A-Z0-9]{1,15}|\\*)$",
             "type": "string"
           },
           "title": "Jira Projects",
@@ -160,7 +167,7 @@
           "default": [],
           "items": {
             "maxLength": 500,
-            "pattern": "^viking://[^\\s?#]+$",
+            "pattern": "^(viking://[^\\s?#]+|\\*)$",
             "type": "string"
           },
           "title": "Openviking Roots",
