@@ -1689,6 +1689,17 @@
       "title": "Evidence",
       "type": "array"
     },
+    "investigation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecutionPlan"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "mode": {
       "$ref": "#/$defs/Mode"
     },

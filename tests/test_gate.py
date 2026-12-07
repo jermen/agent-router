@@ -1225,6 +1225,13 @@ def at(minute: int, second: int = 0) -> str:
     return f"2026-12-02T10:{minute:02d}:{second:02d}Z"
 
 
+def test_a_node_of_a_plan_started_before_its_planner_ended_is_no_record() -> None:
+    """A plan is the planner's once its dispatch ended: work it planned that began before is
+    no record of a run (ADR 0025), so the journey check is never shown it."""
+    with pytest.raises(ValidationError, match="'plan' ends before the work of the plan it made"):
+        _changed("execute-accepted.json", "inspect-network", started_at=at(1))
+
+
 @pytest.mark.parametrize(
     ("result", "parallel", "problem"),
     [
@@ -1237,11 +1244,6 @@ def at(minute: int, second: int = 0) -> str:
             _changed("execute-accepted.json", "plan", started_at=at(0, 10)),
             3,
             "'plan' starts before 'classify' has finished",
-        ),
-        (
-            _changed("execute-accepted.json", "inspect-network", started_at=at(1)),
-            3,
-            "'inspect-network' starts before 'plan' has finished",
         ),
         (ACCEPTED.result, 1, "2 dispatches at once, policy allows 1"),
         (

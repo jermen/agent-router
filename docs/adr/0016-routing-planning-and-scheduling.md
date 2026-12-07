@@ -1,6 +1,7 @@
 # ADR 0016: Routing, planning and the schedule of a run
 
-Status: accepted (TCD-68)
+Status: accepted (TCD-68). Amended by ADR 0025 (TCD-95): an executed plan of readers
+is followed once by a second planner shown what they reported, and needs a dispatch for it.
 
 ## Context
 

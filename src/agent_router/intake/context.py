@@ -58,7 +58,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -534,6 +534,68 @@ def admit(
         tokens=size,
         redactions=redactions,
         text=clean,
+    )
+
+
+def reported(
+    run: RunConfiguration,
+    context: TaskContext,
+    reports: Sequence[tuple[str, str, str]],
+    *,
+    revision: str,
+    clock: Callable[[], datetime],
+) -> TaskContext:
+    """The context with what an investigation's readers reported as items of it (ADR 0025).
+    Raises ``NotAdmitted`` when they do not fit.
+
+    ``reports`` are each a dispatch, the title of its node and what it reported, in the
+    plan's order. Each becomes an observation of the run's repository at ``revision``, the
+    revision the readers read (``found:<run>:<dispatch>``): its title and report made safe
+    again, labelled with the project's ceiling, as everything the run read, and counted
+    against what the context left of its budget. A question shows it as material a model
+    wrote (``tool_output``), never as the request. They are shown whole or not at all: none
+    is added when all of them do not fit.
+    """
+    items: list[ContextItem] = []
+    used = context.tokens_used
+    taken = {item.id for item in context.items}
+    for dispatch, title, text in reports:
+        clean, redactions = redact(f"## {title}\n\n{text}")
+        size = tokens(clean)
+        used += size
+        number = len(items) + 1
+        while f"found-{number}" in taken:
+            number += 1
+        taken.add(f"found-{number}")
+        items.append(
+            ContextItem(
+                id=f"found-{number}",
+                purpose="observation",
+                source=ContextSource(
+                    kind="repository",
+                    uri=f"found:{context.run_id}:{dispatch}",
+                    revision=revision,
+                ),
+                retrieved_at=clock(),
+                digest=text_digest(clean),
+                tenant=context.tenant,
+                sensitivity=run.policy.max_sensitivity,
+                trust="untrusted",
+                tokens=size,
+                redactions=redactions,
+                text=clean,
+            )
+        )
+    if used > context.token_budget:
+        raise NotAdmitted(
+            "what the investigation reported does not fit what is left of the context's budget"
+        )
+    return TaskContext.model_validate(
+        {
+            **context.model_dump(mode="python"),
+            "items": (*context.items, *items),
+            "tokens_used": used,
+        }
     )
 
 

@@ -120,10 +120,11 @@ Internal transitions use `mode_violation`, `dispatch_denied` and
   a result without a gate's record does not stand in for it.
   The check joins them: the identity fingerprints that request, the
   eligibility decision is what the registry, policy and bindings give, every
-  dispatch was allowed and is a node of the plan or one of the router's own steps
-  (`classify`, `plan`, `reassess`), the recorded times are a possible schedule
+  dispatch was allowed and is a node of the plan, of the investigation it was made
+  after (ADR 0025), or one of the router's own steps (`classify`, `plan`,
+  `replan` as a planner's, `reassess`), the recorded times are a possible schedule
   (dependencies first, an attempt after the one before it, a fallback after the
-  failure, a revision after a review that asked for changes to the revision that
+  failure (or after a planner's answer the router could not take), a revision after a review that asked for changes to the revision that
   had gone through every required check from the runner the project defines,
   pushed first when one of them is a CI job, checks after the diff,
   review after its evidence, nothing after the result, never more at once than

@@ -3,6 +3,9 @@
 Status: accepted (TCD-69). Amended by ADR 0023 (TCD-88): an accepted patch is
 written into the person's working tree, uncommitted; the run branch stays in
 the run's own repository and nothing is handed to the person's repository.
+Amended by ADR 0025 (TCD-95): the planner asked again after a plan of readers
+is a router node of its own, `replan`, as a planner's dispatch
+(`contracts.run.REPLAN`).
 
 ## Context
 

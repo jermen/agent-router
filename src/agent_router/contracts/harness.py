@@ -90,7 +90,7 @@ from .redaction import redact
 from .registry import ModelRegistry
 from .result import Candidate, CostSummary, GateDecision, TaskResult
 from .review import ReviewResult
-from .run import ROUTER_NODES, AgentRun
+from .run import REPLAN, AgentRun, router_role
 from .task import TaskContext, TaskRequest
 
 SCHEMA_DIR = "schemas/v1"
@@ -756,15 +756,23 @@ def schedule_problems(
     plan = result.plan
     depends = {node.id: node.depends_on for node in plan.nodes} if plan else {}
     planned_by_model = plan is not None and plan.origin.source == "model"
+    # A plan made after an investigation (ADR 0025): the investigation's nodes follow the first
+    # planner, the planner asked again follows all of them, and the plan's nodes follow it.
+    investigation = result.investigation
+    looked = {node.id: node.depends_on for node in investigation.nodes} if investigation else {}
     for run in timed:
         assert run.started_at is not None and run.finished_at is not None
         if run.finished_at < run.started_at:
             problems.append(f"schedule: '{run.node}' finishes before it starts")
-        before = [*depends.get(run.node, ())]
+        before = [*depends.get(run.node, ()), *looked.get(run.node, ())]
         if run.node == "plan" or (run.node in depends and not planned_by_model):
             before.append("classify")
-        elif run.node in depends:
+        elif run.node in looked:
             before.append("plan")
+        elif run.node == REPLAN and run.role is Role.PLANNER:
+            before.extend(looked or depends)
+        elif run.node in depends:
+            before.append(REPLAN if investigation else "plan")
         for dependency in before:
             if not finished(dependency, run.started_at):
                 problems.append(f"schedule: '{run.node}' starts before '{dependency}' has finished")
@@ -794,8 +802,10 @@ def schedule_problems(
             if last.state == "succeeded" and run.workspace.writable and not asked:
                 problems.append(f"schedule: '{run.node}' is revised before a review asked for it")
         previous = by_id.get(run.fallback_of) if run.fallback_of else None
+        # A planner's answer the router could not take is replaced as a failure is.
+        replaceable = ("failed", "succeeded") if run.role is Role.PLANNER else ("failed",)
         if previous is not None and not (
-            previous.state == "failed"
+            previous.state in replaceable
             and previous.finished_at is not None
             and previous.finished_at <= run.started_at
         ):
@@ -1066,9 +1076,9 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
                 and entry.qualified(Role(node.role), level),
                 f"result: '{node.id}' is routed to an eligible model qualified for its role",
             )
-    roles = {node.id: Role(node.role) for node in plan.nodes} if plan else {}
-    planned = set(roles)
-    roles |= ROUTER_NODES
+    planned = {node.id for node in plan.nodes} if plan else set()
+    # A dispatch of the investigation a plan was made after is the run's too (ADR 0025).
+    roles = result.roles()
     done = {run.node for run in result.agent_runs if run.state == "succeeded"}
     # Each request for changes opens a round of attempts of the plan's work it sends back, and
     # a review has one round of attempts for each round it entered. The router's own questions
@@ -1081,7 +1091,7 @@ def check_journey(root: Path, manifest: Mapping[str, Any]) -> list[str]:
         if name is not None:
             entered[name] = max(entered.get(name, 1), review.round)
     for run in result.agent_runs:
-        if run.node in ROUTER_NODES:
+        if router_role(run.node, run.role) is not None:
             rounds = 1
         elif run.role is Role.REVIEWER:
             rounds = entered.get(run.node, 1)

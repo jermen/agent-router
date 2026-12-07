@@ -1,6 +1,8 @@
 # ADR 0023: What a run returns: changes in the caller's working tree, and an answer
 
-Status: accepted (TCD-88)
+Status: accepted (TCD-88). Amended by ADR 0025 (TCD-95): a run that planned again after
+its readers answers from its second plan; their reports are the answer only when that plan
+has no writer or none was made.
 
 ## Context
 

@@ -58,7 +58,7 @@ from .result import (
 )
 from .review import ReviewResult, left_open
 from .risk import RiskAssessment
-from .run import ROUTER_NODES, AgentRun
+from .run import AgentRun
 from .task import TaskContext, TaskRequest
 
 
@@ -329,7 +329,8 @@ def recorded_dispatch_blockers(
     * a later attempt on the same model is a retry after a failure, or a revision
       of finished work that a review asked for;
     * a later attempt on another model is a fallback. It names the attempt it
-      replaces, that attempt failed, and the dispatch is decided with
+      replaces, that attempt failed (or, for a planner, gave an answer the
+      router could not take as a plan), and the dispatch is decided with
       ``replaces``: a registered edge, and the caller's budget when it goes from
       a subscription to a model that may bill.
 
@@ -356,8 +357,9 @@ def recorded_dispatch_blockers(
         previous = earlier[-1] if earlier else None
         switched = previous is not None and previous.model.registry_id != run.model.registry_id
         replaced = previous if switched else None
+        replaceable = ("failed", "succeeded") if run.role is Role.PLANNER else ("failed",)
         if replaced is not None and (
-            run.fallback_of != replaced.agent_run_id or replaced.state != "failed"
+            run.fallback_of != replaced.agent_run_id or replaced.state not in replaceable
         ):
             deny(f"'{run.node}' changed model without replacing a failed attempt it names")
         if replaced is None and run.fallback_of is not None:
@@ -582,10 +584,11 @@ def _examine(
     ):
         block("destructive_change", "the infrastructure plan deletes or replaces resources")
 
-    # Every dispatch was an attempt of a node of the plan or one of the router's
-    # own steps, and used a model the run was allowed to use, at the final risk.
+    # Every dispatch was an attempt of a node of the plan, of the investigation it was made
+    # after (ADR 0025) or one of the router's own steps, and used a model the run was allowed
+    # to use, at the final risk.
     level = RiskLevel(risk.effective.risk)
-    nodes = {node.id: Role(node.role) for node in candidate.plan.nodes} | ROUTER_NODES
+    nodes = candidate.roles()
     if any(nodes.get(run.node) is not run.role for run in candidate.agent_runs):
         block("policy_denied", "a dispatch is not an attempt of a node of the run's plan")
     found.extend(recorded_dispatch_blockers(candidate.agent_runs, inputs, level))

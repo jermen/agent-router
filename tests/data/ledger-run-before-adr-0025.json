@@ -1,0 +1,484 @@
+{
+ "actions": [],
+ "agent_runs": [
+  {
+   "agent_run_id": "arun_453107d24e6c6a193b9611c2d891000b",
+   "artifacts": [],
+   "attempt": 1,
+   "contract_version": "1",
+   "error": null,
+   "fallback_of": null,
+   "finished_at": "2026-12-06T23:56:28.663138Z",
+   "lineage": {
+    "depth": 1,
+    "parent_run_id": "run_585b798b04494fe7e7d5a881656fac89",
+    "root_run_id": "run_585b798b04494fe7e7d5a881656fac89"
+   },
+   "mcp_profile": "classifier",
+   "model": {
+    "actual_model": "claude-haiku-5-5",
+    "manufacturer": "anthropic",
+    "registry_id": "claude-haiku",
+    "requested_model": "claude-haiku-5-5",
+    "runtime_adapter": "claude-code"
+   },
+   "node": "classify",
+   "role": "classifier",
+   "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+   "started_at": "2026-12-06T23:56:27.868585Z",
+   "state": "succeeded",
+   "usage": {
+    "cached_input_tokens": 5,
+    "cost": {
+     "basis": "subscription",
+     "usd": null
+    },
+    "input_tokens": 29,
+    "output_tokens": 7
+   },
+   "use_mode": "personal_interactive",
+   "workspace": {
+    "base_revision": null,
+    "kind": "none",
+    "writable": false
+   }
+  },
+  {
+   "agent_run_id": "arun_9fc3a48ab1a5e2863b30d7db19b7430f",
+   "artifacts": [],
+   "attempt": 1,
+   "contract_version": "1",
+   "error": null,
+   "fallback_of": null,
+   "finished_at": "2026-12-06T23:56:29.718999Z",
+   "lineage": {
+    "depth": 1,
+    "parent_run_id": "run_585b798b04494fe7e7d5a881656fac89",
+    "root_run_id": "run_585b798b04494fe7e7d5a881656fac89"
+   },
+   "mcp_profile": "planner",
+   "model": {
+    "actual_model": "claude-sonnet-5-5",
+    "manufacturer": "anthropic",
+    "registry_id": "claude-sonnet",
+    "requested_model": "claude-sonnet-5-5",
+    "runtime_adapter": "claude-code"
+   },
+   "node": "plan",
+   "role": "planner",
+   "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+   "started_at": "2026-12-06T23:56:28.803684Z",
+   "state": "succeeded",
+   "usage": {
+    "cached_input_tokens": 5,
+    "cost": {
+     "basis": "subscription",
+     "usd": null
+    },
+    "input_tokens": 29,
+    "output_tokens": 7
+   },
+   "use_mode": "personal_interactive",
+   "workspace": {
+    "base_revision": null,
+    "kind": "none",
+    "writable": false
+   }
+  },
+  {
+   "agent_run_id": "arun_817c5b0eae151a6a8d12fdc1737794a0",
+   "artifacts": [],
+   "attempt": 1,
+   "contract_version": "1",
+   "error": null,
+   "fallback_of": null,
+   "finished_at": "2026-12-06T23:56:30.781200Z",
+   "lineage": {
+    "depth": 1,
+    "parent_run_id": "run_585b798b04494fe7e7d5a881656fac89",
+    "root_run_id": "run_585b798b04494fe7e7d5a881656fac89"
+   },
+   "mcp_profile": "reviewer",
+   "model": {
+    "actual_model": "claude-haiku-5-5",
+    "manufacturer": "anthropic",
+    "registry_id": "claude-haiku",
+    "requested_model": "claude-haiku-5-5",
+    "runtime_adapter": "claude-code"
+   },
+   "node": "replan",
+   "role": "investigator",
+   "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+   "started_at": "2026-12-06T23:56:29.971993Z",
+   "state": "succeeded",
+   "usage": {
+    "cached_input_tokens": 5,
+    "cost": {
+     "basis": "subscription",
+     "usd": null
+    },
+    "input_tokens": 29,
+    "output_tokens": 7
+   },
+   "use_mode": "personal_interactive",
+   "workspace": {
+    "base_revision": "ae18caf6a79a562aec9319468483b9944620de9d",
+    "kind": "snapshot",
+    "writable": false
+   }
+  }
+ ],
+ "cancel_requested": false,
+ "gate": null,
+ "identity": {
+  "config_versions": {
+   "client_bundle": null,
+   "project_config": "1",
+   "project_policy": "1",
+   "registry": "2026.12.1",
+   "router": "0.1.0",
+   "trusted_policy": "3"
+  },
+  "contract_version": "1",
+  "created_at": "2026-12-06T23:56:27.648843Z",
+  "idempotency_key": "key-0001",
+  "lineage": {
+   "depth": 0,
+   "parent_run_id": null,
+   "root_run_id": "run_585b798b04494fe7e7d5a881656fac89"
+  },
+  "mode": "execute",
+  "principal": {
+   "auth": "local_process",
+   "id": "alice",
+   "tenant": "acme"
+  },
+  "project": "infra",
+  "request_fingerprint": "sha256:0f9bd2f87f4ea47e95aab48d18e96c0861afe956c94bcb14447111bb3d461451",
+  "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+  "workspace": {
+   "base_revision": "ae18caf6a79a562aec9319468483b9944620de9d",
+   "repository": "infra-live",
+   "root": "/tmp/pytest-of-unknown/pytest-0/test_old_replan_is_an_ordinary0/work/infra-live"
+  }
+ },
+ "progress": [
+  {
+   "at": "2026-12-06T23:56:27.648843Z",
+   "message": "request accepted",
+   "phase": "accepted",
+   "seq": 1
+  },
+  {
+   "at": "2026-12-06T23:56:27.746801Z",
+   "message": "reading the request",
+   "phase": "context",
+   "seq": 2
+  },
+  {
+   "at": "2026-12-06T23:56:27.768141Z",
+   "message": "asking a classifier about the risk",
+   "phase": "classification",
+   "seq": 3
+  },
+  {
+   "at": "2026-12-06T23:56:28.672556Z",
+   "message": "planning at low risk",
+   "phase": "planning",
+   "seq": 4
+  },
+  {
+   "at": "2026-12-06T23:56:29.750936Z",
+   "message": "running 1 node(s)",
+   "phase": "dispatch",
+   "seq": 5
+  }
+ ],
+ "request": {
+  "budget": null,
+  "client": {
+   "bundle_version": null,
+   "name": "cli",
+   "version": "0.1.0"
+  },
+  "contract_version": "1",
+  "idempotency_key": "key-0001",
+  "mode": "execute",
+  "project": "infra",
+  "task": {
+   "jira_key": null,
+   "text": "Where is the document?"
+  },
+  "workspace": {
+   "cwd": "/tmp/pytest-of-unknown/pytest-0/test_old_replan_is_an_ordinary0/work/infra-live",
+   "repository": null
+  }
+ },
+ "result": {
+  "agent_runs": [
+   {
+    "agent_run_id": "arun_453107d24e6c6a193b9611c2d891000b",
+    "artifacts": [],
+    "attempt": 1,
+    "contract_version": "1",
+    "error": null,
+    "fallback_of": null,
+    "finished_at": "2026-12-06T23:56:28.663138Z",
+    "lineage": {
+     "depth": 1,
+     "parent_run_id": "run_585b798b04494fe7e7d5a881656fac89",
+     "root_run_id": "run_585b798b04494fe7e7d5a881656fac89"
+    },
+    "mcp_profile": "classifier",
+    "model": {
+     "actual_model": "claude-haiku-5-5",
+     "manufacturer": "anthropic",
+     "registry_id": "claude-haiku",
+     "requested_model": "claude-haiku-5-5",
+     "runtime_adapter": "claude-code"
+    },
+    "node": "classify",
+    "role": "classifier",
+    "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+    "started_at": "2026-12-06T23:56:27.868585Z",
+    "state": "succeeded",
+    "usage": {
+     "cached_input_tokens": 5,
+     "cost": {
+      "basis": "subscription",
+      "usd": null
+     },
+     "input_tokens": 29,
+     "output_tokens": 7
+    },
+    "use_mode": "personal_interactive",
+    "workspace": {
+     "base_revision": null,
+     "kind": "none",
+     "writable": false
+    }
+   },
+   {
+    "agent_run_id": "arun_9fc3a48ab1a5e2863b30d7db19b7430f",
+    "artifacts": [],
+    "attempt": 1,
+    "contract_version": "1",
+    "error": null,
+    "fallback_of": null,
+    "finished_at": "2026-12-06T23:56:29.718999Z",
+    "lineage": {
+     "depth": 1,
+     "parent_run_id": "run_585b798b04494fe7e7d5a881656fac89",
+     "root_run_id": "run_585b798b04494fe7e7d5a881656fac89"
+    },
+    "mcp_profile": "planner",
+    "model": {
+     "actual_model": "claude-sonnet-5-5",
+     "manufacturer": "anthropic",
+     "registry_id": "claude-sonnet",
+     "requested_model": "claude-sonnet-5-5",
+     "runtime_adapter": "claude-code"
+    },
+    "node": "plan",
+    "role": "planner",
+    "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+    "started_at": "2026-12-06T23:56:28.803684Z",
+    "state": "succeeded",
+    "usage": {
+     "cached_input_tokens": 5,
+     "cost": {
+      "basis": "subscription",
+      "usd": null
+     },
+     "input_tokens": 29,
+     "output_tokens": 7
+    },
+    "use_mode": "personal_interactive",
+    "workspace": {
+     "base_revision": null,
+     "kind": "none",
+     "writable": false
+    }
+   },
+   {
+    "agent_run_id": "arun_817c5b0eae151a6a8d12fdc1737794a0",
+    "artifacts": [],
+    "attempt": 1,
+    "contract_version": "1",
+    "error": null,
+    "fallback_of": null,
+    "finished_at": "2026-12-06T23:56:30.781200Z",
+    "lineage": {
+     "depth": 1,
+     "parent_run_id": "run_585b798b04494fe7e7d5a881656fac89",
+     "root_run_id": "run_585b798b04494fe7e7d5a881656fac89"
+    },
+    "mcp_profile": "reviewer",
+    "model": {
+     "actual_model": "claude-haiku-5-5",
+     "manufacturer": "anthropic",
+     "registry_id": "claude-haiku",
+     "requested_model": "claude-haiku-5-5",
+     "runtime_adapter": "claude-code"
+    },
+    "node": "replan",
+    "role": "investigator",
+    "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+    "started_at": "2026-12-06T23:56:29.971993Z",
+    "state": "succeeded",
+    "usage": {
+     "cached_input_tokens": 5,
+     "cost": {
+      "basis": "subscription",
+      "usd": null
+     },
+     "input_tokens": 29,
+     "output_tokens": 7
+    },
+    "use_mode": "personal_interactive",
+    "workspace": {
+     "base_revision": "ae18caf6a79a562aec9319468483b9944620de9d",
+     "kind": "snapshot",
+     "writable": false
+    }
+   }
+  ],
+  "answer": {
+   "digest": "sha256:5fed56fede136aa35da5d1b7688d993ec9b3f85f67eb911ca5e6ece46c8966f7",
+   "nodes": [
+    "replan"
+   ],
+   "text": "It is in docs/."
+  },
+  "blockers": [],
+  "contract_version": "1",
+  "contributors": [],
+  "cost": {
+   "by_model": [
+    {
+     "cost": {
+      "basis": "subscription",
+      "usd": null
+     },
+     "model": "claude-haiku"
+    },
+    {
+     "cost": {
+      "basis": "subscription",
+      "usd": null
+     },
+     "model": "claude-sonnet"
+    }
+   ],
+   "estimated": {
+    "basis": "unknown",
+    "usd": null
+   },
+   "measured": {
+    "basis": "unknown",
+    "usd": null
+   },
+   "unknown_usage_runs": 0
+  },
+  "delivery": null,
+  "deployed": false,
+  "error": null,
+  "evidence": [],
+  "external_actions": [],
+  "finished_at": "2026-12-06T23:56:30.855506Z",
+  "gate": null,
+  "mode": "execute",
+  "patch": null,
+  "plan": {
+   "contract_version": "1",
+   "estimate": {
+    "basis": "subscription",
+    "usd": null
+   },
+   "limits": {
+    "decided_by": "policy",
+    "max_depth": 5,
+    "max_fan_out": 4,
+    "max_nodes": 12,
+    "max_parallel": 3,
+    "max_retries": 2,
+    "policy_version": "3/1"
+   },
+   "mode": "execute",
+   "nodes": [
+    {
+     "capabilities": [
+      "read-repo"
+     ],
+     "checks": [],
+     "depends_on": [],
+     "estimate": {
+      "basis": "subscription",
+      "usd": null
+     },
+     "id": "replan",
+     "instructions": "READ: locate docs/a.md",
+     "role": "investigator",
+     "routing": {
+      "manufacturer": "anthropic",
+      "model": "claude-haiku",
+      "proposed_by": "router",
+      "reason": "only_qualified, data_eligibility"
+     },
+     "title": "Look at replan",
+     "write_scope": []
+    }
+   ],
+   "origin": {
+    "model": "claude-sonnet",
+    "source": "model"
+   },
+   "plan_id": "plan_540b6ab5fd0c62b7eda5d5e9b4428206",
+   "run_id": "run_585b798b04494fe7e7d5a881656fac89"
+  },
+  "project": "infra",
+  "reviews": [],
+  "risk": {
+   "assessed_at": "2026-12-06T23:56:29.735715Z",
+   "assessment_id": "risk_10213f5f3af60cbf714ff702fecb4580",
+   "claim": {
+    "blast_radius": "low",
+    "complexity": "simple",
+    "data_sensitivity": "internal",
+    "dependencies": [],
+    "model": "claude-haiku",
+    "production_impact": false,
+    "rationale": "A change of a document nobody runs.",
+    "required_capabilities": [],
+    "reversibility": "reversible",
+    "risk": "low",
+    "source": "model",
+    "uncertainty": "low"
+   },
+   "claim_subject": {
+    "digest": "sha256:0f9bd2f87f4ea47e95aab48d18e96c0861afe956c94bcb14447111bb3d461451",
+    "kind": "request"
+   },
+   "contract_version": "1",
+   "effective": {
+    "complexity": "simple",
+    "decided_by": "policy",
+    "policy_version": "3/1",
+    "requires_human_approval": false,
+    "requires_independent_review": true,
+    "risk": "low"
+   },
+   "floors": [],
+   "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+   "subject": {
+    "digest": "sha256:08baa87697d5917f300b1eb5756947f31f6751e5b0abf55b79c0818b7533336f",
+    "kind": "plan"
+   }
+  },
+  "run_id": "run_585b798b04494fe7e7d5a881656fac89",
+  "status": "completed"
+ },
+ "result_expires_at": "2026-12-13T23:56:30.855931+00:00",
+ "state": "completed",
+ "updated_at": "2026-12-06T23:56:30.855931+00:00"
+}

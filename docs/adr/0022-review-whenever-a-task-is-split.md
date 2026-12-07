@@ -1,6 +1,7 @@
 # ADR 0022: Review whenever a task is split
 
-Status: accepted (TCD-87)
+Status: accepted (TCD-87). Amended by ADR 0025 (TCD-95): `planning.closing` also counts
+the second planner after an executed plan of readers.
 
 ## Context
 
