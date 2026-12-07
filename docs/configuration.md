@@ -188,7 +188,15 @@ configuration, and its order is the order of trust:
    has a workspace wherever no project's documents or binding apply and the
    router's own directories are not in it; a directory in no repository is
    pinned as a commit of the router's own
-   ([ADR 0024](adr/0024-a-run-without-project-documents.md)).
+   ([ADR 0024](adr/0024-a-run-without-project-documents.md)). No other account
+   may write to it or to a directory on its way. Where the operator says so
+   (`private_groups: true` in the local bindings), a group of the router's
+   user's own, with nobody else in it, counts as that user where `/etc/passwd` and
+   `/etc/group` list every account (`/etc/nsswitch.conf` names only `files`
+   and `systemd`, and systemd serves no user records but its dynamic users')
+   and the router runs in no container or user namespace of its own, on a
+   local file system (`ext4`, `xfs`, `btrfs`, `tmpfs`, …; not `overlay`)
+   through a mount that maps no IDs, and without an access control list.
 3. **The commit**: the workspace's `HEAD` becomes the run's base revision.
 4. **The project's own documents at that commit**, read from git objects and
    never from the worktree; a symbolic link is not a document, replacement refs
@@ -355,6 +363,7 @@ above.
 | `accounts` | Native runtime logins (`native:<name>`), their home, and the account the home is signed in to (`identity`: an address, optionally an organization or workspace) | The login stays inside the runtime. A subscription model of the registry is eligible only where its account is bound here for the same runtime and tenant; a binding without `identity` is used by no dispatch, since the client is asked whom it is signed in as before each one ([runtime.md](runtime.md)) |
 | `runtimes` | The program of each runtime adapter's client, by its whole path | One per adapter, never looked up on a `PATH`; an adapter without one runs nothing here ([runtime.md](runtime.md)) |
 | `state_dir` | Ledger database and artifacts | Private to the principal |
+| `private_groups` | The operator's word that `/etc/passwd` and `/etc/group` list every account that can write to a directory on the way to a workspace or an operator's directory, and that no other view of one (another root, another mount, one that maps IDs) lets another account write | Off unless `true`. On, a group of the router's user's own with nobody else in it counts as that user on the way ([ADR 0024](adr/0024-a-run-without-project-documents.md)); leave it off where the router runs under another root (`RootDirectory=`, a chroot) or the person's directories are shared through other mounts |
 
 Secrets never appear in any of these documents. A credential is a reference:
 `env:NAME`, `file:/path`, `vault:path#key`, `keyring:name` or `native:account`. A

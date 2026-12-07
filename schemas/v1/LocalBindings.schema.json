@@ -439,6 +439,18 @@
       "title": "Identities",
       "type": "array"
     },
+    "private_groups": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Private Groups"
+    },
     "projects": {
       "default": [],
       "items": {

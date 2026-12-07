@@ -1237,6 +1237,14 @@ class LocalBindings(VersionedContract):
     #: The client of each runtime adapter. An adapter without one runs nothing here.
     runtimes: tuple[RuntimeBinding, ...] = ()
     state_dir: str
+    #: The operator's word that this machine's account files (``/etc/passwd``,
+    #: ``/etc/group``) list every account that can write to a directory on the way
+    #: to a workspace or an operator's directory, and that no other view of such a
+    #: directory (another root, another mount, one that maps IDs) lets another
+    #: account write: then a group of the router's user's own, with nobody else in
+    #: it, is that user there (ADR 0024). Absent or false: a directory its group may
+    #: write to is refused.
+    private_groups: bool | None = Field(default=None, exclude_if=absent)
 
     @model_validator(mode="after")
     def _sound(self) -> Self:

@@ -3,7 +3,10 @@
 Status: accepted (TCD-89). Amended by ADR 0023 (TCD-88): no branch is handed
 over, the store's included; until TCD-93 writes into the directory, a
 directory run's result is its patch and the patch's file, and nothing is
-begun to write.
+begun to write. Amended by TCD-96 (2026-12-06): where the operator says so
+(`LocalBindings.private_groups`), a directory on the way that its group may
+write to is the router's user's when nobody else is in the group
+([A group of the person's own](#a-group-of-the-persons-own)).
 
 ## Context
 
@@ -275,9 +278,13 @@ The answer, attacked:
   directory that was opened (`/proc/self/fd/<n>`). The run never reads it again:
   it works on the snapshot.
 * *Somebody else can write to the directory.* Every directory on the way must
-  be owned by the router's user or root and be writable by nobody else unless
-  sticky, as for the operator's documents (ADR 0019). A home directory made
-  with umask 002 is refused; that is deliberate.
+  be owned by the router's user or root and be writable by no other account
+  unless sticky, as for the operator's documents (ADR 0019). Amended by TCD-96
+  (2026-12-06): a directory of the router's user that its group may write to is
+  taken when the group is the router's user's alone, as a home made with umask
+  002 and a group of the user's own has it
+  ([A group of the person's own](#a-group-of-the-persons-own)); before, every
+  such directory was refused.
 * *The directory is in a repository git does not report.* A `.git` of any kind
   on the way, including one git cannot use, refuses it; that git does not
   answer is no showing that there is none. A work tree attached from elsewhere
@@ -304,6 +311,194 @@ The answer, attacked:
   file of the person's; a `.gitattributes` in the directory may name a filter,
   but none is defined. A `.gitignore` in it is honoured: what it ignores is not
   in the snapshot and reaches no model.
+
+### A group of the person's own
+
+Added by TCD-96 (2026-12-06). Many systems give every user a group of their
+own and a umask of 002, so every directory the person makes is writable by
+that group (`drwxrwxr-x person:person`). Nobody else is in the group, so
+nobody else can write there, but the rule above refused every such directory
+that is not a checkout.
+
+The walk from the root (`config.repository._walked`, for a directory in no
+repository and on the way to an operator's directory, ADR 0019) now judges
+each directory on the way that is not sticky by who else may write to it
+(`_written_by_others`):
+
+* Write by others refuses it, as before.
+* Write by its group refuses a directory of root's, as before, also when the
+  router runs as root: root keeps its rule.
+* Write by its group is the owner's own for a directory of the router's user
+  only where the operator said so, when the group is the router's user's alone
+  (`config.accounts.Accounts`) and nothing but the mode decides who writes
+  (`_mode_decides`). Without the operator's word it refuses, as before.
+
+Whether the machine's account files answer for every account that can write
+to a directory is not something the router can see from inside: a service run
+with another root (systemd's `RootDirectory=`, a chroot) and the person's
+directories bound into it (`BindPaths=`) has account files of its own, the
+machine's ID maps and no container's marker; and another mount of the same
+directory, one that maps IDs among them, gives its own owners. So the
+exception holds only on the operator's word, `private_groups: true` in the
+local bindings (`LocalBindings`, the machine's document, never committed): that
+`/etc/passwd` and `/etc/group` as the router reads them list every account
+that can write to a directory on the way to a workspace or an operator's
+directory, and that no other view of one lets another account write. Absent
+or false, any group's write refuses, with nothing read. It covers the walk of
+a directory in no repository (admission and pin) and the walk to an
+operator's `under` directory alike (`config.resolve._private_groups`). A
+project's documents cannot give it: they only narrow, and the walk happens
+before they are read. The router's native installation qualifies: the
+gateway the person's clients start runs as the person, on the machine itself,
+with its root and its account files, and the person's directories are not
+shared with other accounts through other mounts. Every check below still
+applies on the operator's word.
+
+A group is the router's user's alone when the router's user is in it and no
+other account is. Who is in a group is every user whose primary group it is
+(`/etc/passwd`) and every name each entry of the group lists (`/etc/group`;
+two entries may share an ID, and all of them count). The groups of the two
+users `nss-systemd` makes up where the files lack them, `root`'s (0) and
+`nobody`'s (65534), are refused before anything is looked up, whoever the
+router's user is: the router running as `nobody` does not make that group its
+own. Users are told apart by
+their ID, so a second name of the router's user is that user. A name the
+group lists that is no account counts as somebody else. A group the router's
+user is not in is refused: whoever holds it was given it otherwise, as a
+service is given its groups. A group whose password field holds a password
+lets in whoever knows it, and is refused.
+
+The files show who is in a group only for the accounts of the machine the
+router sees, only where nothing else serves accounts to it, and only when they
+are read whole and together:
+
+* The router must run in the machine's own user namespace
+  (`/proc/self/uid_map` and `gid_map` map every ID to itself) and in no
+  container (`/run/systemd/container`, `/run/.containerenv`, `/.dockerenv`).
+  A container's or a user namespace's account files need not list the
+  accounts of the machine that can write to a directory shared into it, and
+  there an ID the kernel cannot map shows as the overflow ID, which is no
+  account's word. Elsewhere the group-write rule is kept as it was. A
+  container that hides that it is one, with no user namespace of its own and
+  none of these files, is the operator's to rule out.
+* `/etc/nsswitch.conf` must declare `passwd` and `group`, and may declare
+  `initgroups`, each at most once, by its name in small letters with a colon
+  right after it, with the files among its sources and no source but `files`
+  and `systemd`; an action in brackets must be a well-formed one. Anything the
+  C library could read otherwise (another spelling, a second declaration, a
+  name without its colon, an action it may not take as written) is refused as
+  not surely read. A directory service (`sss`, `ldap`, `nis`, `winbind`,
+  `compat`) answers for the account it is asked about and need not list the
+  others, so where one serves the machine the directory is refused with that
+  reason: the router does not guess.
+* systemd's `nss-systemd` serves the records of the services whose sockets are
+  in `/run/systemd/userdb/` and the drop-in records in `/etc/userdb`,
+  `/run/userdb`, `/run/host/userdb`, `/usr/local/lib/userdb` and
+  `/usr/lib/userdb`. Such a service need not list every record it would answer
+  for, and a record can make anybody a member of any group. Where `systemd` is
+  a source, the only services taken are the service manager's dynamic users
+  (each in a group of its own, given others only by a unit's configuration,
+  which is root's), the user database service's multiplexer and its bridge
+  back to the files; another service (`systemd-homed`, `systemd-machined`),
+  any drop-in record, or a place that cannot be listed refuses. These places
+  are read only where `nsswitch.conf` names `systemd`: with the files alone,
+  what lies there is not looked at.
+* `/etc/passwd` and `/etc/group` are read by the router to their end and judged
+  whole, as the `files` source reads them: a line ends at a newline byte and
+  nothing else (no other separator Python knows of), a blank line or one that
+  begins with `#` after spaces is skipped, and every other line must be an
+  entry with all its fields, a name without blanks around it and IDs in
+  decimal. A file that fails while it is read, is larger than 16 MiB, is not
+  UTF-8, holds any other control byte (a NUL ends a name for the library, a
+  tab or a carriage return is a blank to it) or holds a line the library could
+  read otherwise is refused whole, never taken for a shorter list. UTF-8 in a
+  description is read. `/etc/nsswitch.conf` is framed the same way, by
+  newline bytes, with the C library's blanks; a NUL in it refuses. The C
+  library's listing (`getpwall`, `getgrall`) is not used: it ends a list where
+  a read fails and says nothing of it.
+* All of it is read twice, and taken only when both readings are the same:
+  `nsswitch.conf` first (it says whether systemd's places are read), then
+  those places where it does, then the two files. Each file and directory is
+  read through one descriptor, and once it is read its name must still name
+  what was read (device, inode, size, times of change): a file swapped for the
+  reading, or written while it is read, is a change. The bytes and the
+  listings are compared, not what the files' names say of them, so a file
+  written in place with the same size and times is a change too. A reading
+  that is not the same as the next is read again, three times at most, and
+  then refused: half of one list and half of the next, each whole, can miss an
+  account that is in the group in both, moved from one file to the other.
+  This holds for the writers the system has: its tools write a new file and
+  rename it into place (`useradd`, `usermod`, `groupadd`, `gpasswd`,
+  `vipw`). A writer that changes a file and puts it back between the two
+  readings is not seen; a reader cannot see it, only a lock the writers keep,
+  which only root may take.
+
+Nothing but the mode decides who writes on a local file system whose
+permissions the kernel takes from the mode and, where there is one, a POSIX
+access control list, and that lies over no other: `ext2`, `ext3`, `ext4`,
+`xfs`, `btrfs` and `tmpfs`, as the kernel names the directory's mount
+(`/proc/self/fdinfo/<n>`, then the mount's line in `/proc/self/mountinfo`,
+framed by newline bytes and read by its documented fields: the ID first, the
+options sixth, then after the lone `-` the type, the source and the super
+options, no more; only whole lines within the 16 MiB read, so a line cut by
+the bound is no answer). Another file system (a network's
+such as NFS or CIFS, a program's such as FUSE, one with access control lists
+of its own such as ZFS, an `overlay`, whose lower layers another view can
+write to whoever its own mode admits) or one that cannot be told refuses: it
+may decide who writes by more than the mode shows. A mount that maps IDs
+(`idmapped` among its options) refuses too: the owner and group it shows are
+not those the directory has through another mount of it. On a local one the
+directory must have no POSIX access control list (`system.posix_acl_access`,
+read from the directory as opened; one that cannot be told refuses): with one
+the group's bits are the list's mask, and every user and group the list names
+writes by it, whoever is in the owning group. Before, the group's bit refused
+such a directory; without this, a group of the person's own would have let it
+in.
+
+The files are read for a walk once (twice, to compare, and again only when
+the two differ), the first time it meets a directory its group may write to; a walk that meets none reads nothing. Nothing is kept
+between walks: a run's admission and its pin each read them, and a change in
+who is in a group is seen by the next walk. A run already pinned keeps its
+snapshot, which no later change of the directory reaches.
+
+What the files do not show is left to the operator, who must rule it out for
+a group of the person's own wherever the router admits directories:
+
+* Processes keep the groups they were started with, so an account taken out
+  of the group keeps writing through the processes it already runs until they
+  end.
+* Root can give a group to what it starts (a service's supplementary groups, a
+  program set to run with the group), as it can write anywhere itself; so can
+  a process with a capability that overrides permissions.
+* The shadow group file (`/etc/gshadow`), which only root reads, can hold a
+  password and its own list of members and administrators, which `newgrp` and
+  `sg` honour and an administrator can change; the router sees none of it.
+* A login service can grant groups at login (`pam_group` and
+  `/etc/security/group.conf`).
+* A range of subordinate group IDs delegated to another account
+  (`/etc/subgid`) that holds the group's ID lets that account's user
+  namespaces act as the group.
+
+A directory that inherits its group from a parent (set-group-ID) gives the
+group to no process.
+
+The same kind of rule elsewhere is kept as it is:
+
+* The operator's documents, `.agent-router/` of an operator's directory (the
+  directory itself included), the state directory and the stores
+  (`config.documents.ownership_problem`, ADR 0009, ADR 0019). They are made for
+  the router, by the router with mode 0700 or by the operator once; they are
+  the ceiling, and keeping them strict costs nothing and keeps the router's
+  trust from resting on the account databases.
+* The directory of the router's sockets (`interface.wire`): the router makes
+  it with mode 0700, and every client judges it before it connects; reading
+  the account databases there would add a lookup to every hook for nothing.
+* The way to a program a check runs (`validation.runner._trusted`, ADR 0020):
+  the router's `PATH` is root's, and a program named by its whole path is an
+  installation of the operator's, which can be put where nobody else writes.
+* A credential file (`config.credentials`) must not be readable by its group:
+  that guards against reading, not writing, and the files are made with mode
+  0600.
 
 ### A directory in no repository is pinned as a commit of the router's own
 
@@ -521,7 +716,21 @@ In `tests/test_default.py` unless named otherwise.
 | The hook does not take an enclosing repository's project file; an operator's directory above a checkout still names its project | `tests/test_hook.py::test_a_checkout_in_another_one_is_not_the_other_s_project` |
 | A project file or its directory that is a link leading nowhere is refused | `tests/test_hook.py::test_a_project_file_that_leads_nowhere_is_not_taken_for_none` |
 | A store made by many at once is one store; one that cannot be made is a refusal | `test_a_store_made_by_many_at_once_is_one_store`, `test_a_store_that_cannot_be_made_is_a_refusal` |
-| A `.git` git cannot use, and a group-writable directory, are refused | `test_a_directory_git_does_not_answer_for_is_not_taken_for_one_in_no_repository` |
+| A `.git` git cannot use, and a directory others may write to, are refused | `test_a_directory_git_does_not_answer_for_is_not_taken_for_one_in_no_repository` |
+| A directory only the person's own group may write to is a workspace; another account in the group, or a source that need not list every account, refuses it; root's keep root's rule (TCD-96) | `test_a_directory_only_the_person_s_own_group_may_write_to_is_a_workspace` |
+| Only another account's write refuses a directory on the way; root's directories keep root's rule; a group's members, read once for a walk and again by the next | `tests/test_accounts.py::test_only_another_account_s_write_refuses_a_directory_on_the_way`, `tests/test_accounts.py::test_a_way_only_the_person_s_own_group_may_write_to_is_walked` |
+| A directory with a POSIX access control list is not the owner's group's alone | `tests/test_accounts.py::test_a_directory_whose_access_control_list_names_another_account_is_not_the_owner_s` |
+| Only a local file system without an access control list, through a mount that maps no IDs, leaves the mode to decide: an overlay, a network's, a program's or one that cannot be told refuses with the same answers about lists, and so does `ext4` mapped; a list, or one that cannot be told, refuses | `tests/test_accounts.py::test_only_a_local_file_system_without_an_access_control_list_leaves_the_mode_to_decide` |
+| The mount of a directory is the kernel's word: the descriptor's mount, its whole line within the bound framed by newline bytes, its type, source and super options after the separator, and its options | `tests/test_accounts.py::test_the_mount_of_a_directory_is_the_kernel_s_word` |
+| The account files are taken only when a second reading reads the same bytes (a change between the two files of one reading, a file written in place with the same identity); read again three times at most, then refused | `tests/test_accounts.py::test_the_accounts_are_read_whole_or_read_again` |
+| A file or a directory read through a descriptor its name no longer names (another file opened for the passwd file, another directory for a place of records) is no answer | `tests/test_accounts.py::test_what_is_read_is_what_the_names_name` |
+| systemd's places are read only where `nsswitch.conf` names systemd: an unlistable one is not looked at with the files alone, and refuses with systemd | `tests/test_accounts.py::test_systemd_s_places_are_read_only_where_systemd_is_a_source` |
+| Only on the operator's word (`private_groups`), for a directory in no repository and the way to an operator's directory alike; without it any group's write refuses and nothing is read | `tests/test_accounts.py::test_a_way_only_the_person_s_own_group_may_write_to_is_walked`, `tests/test_accounts.py::test_the_way_to_an_operator_s_directory_is_walked_on_the_operator_s_word`, `tests/test_default.py::test_a_directory_only_the_person_s_own_group_may_write_to_is_a_workspace` |
+| In a user namespace or a container of its own the account files are no answer | `tests/test_accounts.py::test_the_account_files_answer_only_for_the_machine_the_router_runs_on` |
+| A group is the owner's alone only when no other account, by primary group, by any entry's list or by a name of no account, is in it, the owner is, and no password lets anybody in; root's and nobody's groups (0, 65534) are refused unread, the router's user being `nobody` too; read once for a check | `tests/test_accounts.py::test_a_group_is_its_owner_s_alone_only_when_no_other_account_is_in_it`, `tests/test_accounts.py::test_the_accounts_are_read_once_for_one_check` |
+| An account file that fails after an entry, is too large, is not UTF-8 (in a comment too), holds a control byte or a line read otherwise (another line separator, a blank but a space before a comment) is no answer, never a shorter one | `tests/test_accounts.py::test_account_files_read_wrong_are_no_answer` |
+| A source but the files and systemd's, a declaration the library could read otherwise (framed by newline bytes, with the C library's blanks), a database the file does not place, and a file that cannot be read or holds a NUL are no answer | `tests/test_accounts.py::test_a_group_is_nobody_s_alone_where_the_sources_are_not_surely_the_files`, `tests/test_accounts.py::test_an_unreadable_list_of_sources_is_no_answer` |
+| systemd serves no records but its dynamic users': another service, a drop-in record or a place that cannot be listed refuses | `tests/test_accounts.py::test_systemd_serves_no_records_but_its_dynamic_users` |
 | A link pins the directory it leads to | `test_a_link_to_a_directory_pins_the_directory_it_leads_to` |
 | Default runs are restored and refreshed by the rule they were pinned by, and only to the recorded repository | `test_a_default_run_is_restored_and_refreshed_by_the_rule_it_was_pinned_by` |
 | Taking the default away, or its grant, stops the run | `test_a_default_run_stops_when_the_operator_takes_the_default_away` |

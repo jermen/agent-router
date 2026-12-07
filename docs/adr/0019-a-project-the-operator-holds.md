@@ -1,6 +1,6 @@
 # ADR 0019: A project the operator holds, for every repository below a directory
 
-Status: accepted (TCD-75); amended by [ADR 0024](0024-a-run-without-project-documents.md): with a default project in the trusted policy, `under` and the operator's project are not needed and are deprecated; they keep working
+Status: accepted (TCD-75); amended by [ADR 0024](0024-a-run-without-project-documents.md): with a default project in the trusted policy, `under` and the operator's project are not needed and are deprecated; they keep working; amended by TCD-96 (2026-12-06): a directory on the way to the operator's that only the router's user's own group may write to is taken
 
 ## Context
 
@@ -41,7 +41,11 @@ opens the directory by that same name, from the root one name at a time,
 never through a link, and judges
 every directory on the way as opened: owned by the router's user or root, and
 writable by nobody else unless sticky (as `/tmp` is, where nobody else can
-replace a name that is not theirs). It also shows that none of them is in a
+replace a name that is not theirs). Amended by TCD-96 (2026-12-06): a
+directory of the router's user above the operator's directory that its group
+may write to is taken when the group is the router's user's alone
+([ADR 0024](0024-a-run-without-project-documents.md#a-group-of-the-persons-own));
+the operator's directory itself and its `.agent-router/` keep the strict rule. It also shows that none of them is in a
 repository: git finds a repository by a `.git` in a directory or one above it,
 so the walk looks for one in each, and for a git directory itself. The check is
 conservative: a `.git` of any kind counts, and so does a `HEAD` file or link
