@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from test_accounts import Lookups, _router_user
 from test_config import (
     VALID,
     Installation,
@@ -686,8 +687,8 @@ def test_a_credential_is_protected_where_the_kernel_finds_it(
     assert _pin(installation, copies).directory
     pinned = directories.pin
 
-    def rotated(path: str, store: Any, guarded: Any) -> str:
-        made = pinned(path, store, guarded)
+    def rotated(path: str, store: Any, guarded: Any, **named: Any) -> str:
+        made = pinned(path, store, guarded, **named)
         (secrets / "api.next").write_text("inert\n")
         os.replace(secrets / "api.next", secrets / "api.key")
         return made
@@ -839,10 +840,52 @@ def test_a_directory_git_does_not_answer_for_is_not_taken_for_one_in_no_reposito
     assert "lies in a repository" in str(refused)
     # A directory others may write to is no workspace of the default either.
     (notes / ".git").unlink()
-    notes.chmod(0o775)
-    assert "writable by group or others" in str(_refused(installation, notes))
+    notes.chmod(0o757)
+    assert "writable by others" in str(_refused(installation, notes))
     notes.chmod(0o755)
     assert _pin(installation, notes).directory
+
+
+def test_a_directory_only_the_person_s_own_group_may_write_to_is_a_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every directory from the person's documents down made with umask 002 (TCD-96)."""
+    installation = _defaulted(tmp_path)
+    documents = tmp_path / "Documents"
+    notes = _notes(documents / "Dev" / "notes")
+    for directory in (documents, documents / "Dev", notes):
+        directory.chmod(0o775)
+    if os.geteuid() == 0:
+        # Root's directories keep root's rule, whoever is in their group. The rest is
+        # walked as a stand-in user they are given to.
+        with monkeypatch.context() as patched:
+            lookups = Lookups(patched, tmp_path, [], [("root", 0, [])])
+            installation.rewrite(
+                BINDINGS_FILE, lambda bindings: bindings.update(private_groups=True)
+            )
+            refused = _refused(installation, notes)
+            assert "a directory of root's on the way is writable by its group" in str(refused)
+            assert lookups.reads == 0
+        installation.rewrite(BINDINGS_FILE, lambda bindings: bindings.pop("private_groups"))
+    me = _router_user(monkeypatch, documents, documents / "Dev", notes)
+    mine = notes.stat().st_gid
+    lookups = Lookups(monkeypatch, tmp_path, [("me", me, mine)], [("me", mine, [])])
+    # Not without the operator's word that the machine's account files answer for who writes.
+    refused = _refused(installation, notes)
+    assert str(refused).endswith("a directory on the way is writable by its group")
+    assert lookups.reads == 0
+    installation.rewrite(BINDINGS_FILE, lambda bindings: bindings.update(private_groups=True))
+    run = _pin(installation, notes)
+    assert run.directory and run.workspace.root == str(notes)
+    # The accounts are read once by each walk: the admission's and the pin's.
+    assert lookups.reads == 2
+    lookups.users.append(("other", me + 1, mine))
+    refused = _refused(installation, notes)
+    assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    assert "writable by its group, and another account is in the group" in str(refused)
+    lookups.users.pop()
+    lookups.file.write_text("passwd: files sss\ngroup: files sss\n")
+    assert "served by 'sss' too" in str(_refused(installation, notes))
 
 
 def test_a_directory_that_grows_while_it_is_read_is_held_to_the_bounds(

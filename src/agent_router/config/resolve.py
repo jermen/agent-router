@@ -637,6 +637,12 @@ def _links_on(path: str) -> list[str] | None:
     return found
 
 
+def _private_groups(snapshot: Snapshot) -> bool:
+    """Whether the operator said a group of the router's user's own is that user on the way to
+    a directory (``LocalBindings.private_groups``, ADR 0024): never a project's word."""
+    return snapshot.bindings.private_groups is True
+
+
 def _guarded(snapshot: Snapshot) -> frozenset[tuple[int, int]]:
     """The credential files that are there, by device and inode: a snapshot never holds
     one, by any name (a hard link has no path to compare)."""
@@ -760,7 +766,7 @@ def _defaulted(
                 "project"
             )
         try:
-            close(open_outside_repositories(real))
+            close(open_outside_repositories(real, private_groups=_private_groups(snapshot)))
         except ValueError as why:
             return f"the directory is not shown to be in no repository: {why}"
         return _Default(real, None, directory=True)
@@ -1085,7 +1091,9 @@ class Configuration:
             definition = (
                 read_definition(root, revision)
                 if bound.under is None
-                else read_operator_definition(bound.under, revision)
+                else read_operator_definition(
+                    bound.under, revision, private_groups=_private_groups(snapshot)
+                )
             )
             run, entries = self._define(
                 snapshot,
@@ -1183,10 +1191,14 @@ class Configuration:
                     revision = _UNREAD
                 elif record:
                     store = directories.open_store(snapshot.bindings.state_dir, make=True)
-                    revision = directories.pin(place.root, store, guarded)
+                    revision = directories.pin(
+                        place.root, store, guarded, private_groups=_private_groups(snapshot)
+                    )
                 else:
                     with directories.scratch_store() as store:
-                        revision = directories.pin(place.root, store, guarded)
+                        revision = directories.pin(
+                            place.root, store, guarded, private_groups=_private_groups(snapshot)
+                        )
             except directories.DirectoryError as why:
                 raise Refused(ErrorCode.WORKSPACE_NOT_AUTHORIZED, str(why)) from None
             if capture and _guarded(snapshot) != guarded:

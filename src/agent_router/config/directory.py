@@ -519,7 +519,13 @@ def _git_input(arguments: Sequence[str], git_dir: str, fds: tuple[int, ...], giv
         raise DirectoryError(f"git {arguments[0]} failed with status {done.returncode}")
 
 
-def pin(path: str, store: GitDirectory, guarded: _Identities = frozenset()) -> str:
+def pin(
+    path: str,
+    store: GitDirectory,
+    guarded: _Identities = frozenset(),
+    *,
+    private_groups: bool = False,
+) -> str:
     """Commit what the router reads of a directory to the store. The commit's ID.
 
     ``path`` is a real, canonical path that ``open_outside_repositories`` takes: in
@@ -527,12 +533,14 @@ def pin(path: str, store: GitDirectory, guarded: _Identities = frozenset()) -> s
     directory as it was opened, never through a link, and no nested repository
     is read, the store neither, wherever it lies. ``guarded`` are the files
     (device and inode) no snapshot holds. The store is the directory it was
-    found as (``_opened``). The commit is not kept until ``keep``. Raises
-    ``DirectoryError``.
+    found as (``_opened``). The commit is not kept until ``keep``.
+    ``private_groups`` is the operator's word that a group of the router's
+    user's own is that user on the way (``LocalBindings.private_groups``).
+    Raises ``DirectoryError``.
     """
     with _opened(store) as (git_dir, kept):
         try:
-            handle = open_outside_repositories(path)
+            handle = open_outside_repositories(path, private_groups=private_groups)
         except ValueError as why:
             raise DirectoryError(f"the directory is not one a run starts from: {why}") from None
         index = f"index.{os.getpid()}.{os.urandom(8).hex()}"

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..contracts import ProjectConfig, ProjectPolicy
+from .accounts import Accounts, shown
 from .documents import (
     MAX_BYTES,
     ConfigError,
@@ -390,16 +391,136 @@ def _no_repository(handle: int) -> None:
         raise _NotOperators("it lies in a repository")
 
 
-def _walked(path: str) -> int:
+#: File systems whose permissions the kernel decides from the mode and, where there is one, a
+#: POSIX access control list, and nothing else: no server, no program of their own, and no
+#: other file system below them that another view could write through (not ``overlay``).
+LOCAL_FILE_SYSTEMS = frozenset({"ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs"})
+#: Where the kernel says which mount a descriptor is on, and what each mount is.
+FDINFO = "/proc/self/fdinfo/{}"
+MOUNTINFO = "/proc/self/mountinfo"
+#: The most of ``mountinfo`` that is read: a line beyond it is not this mount's.
+_MOUNTS_LIMIT = 16 << 20
+#: The extended attribute that holds a POSIX access control list, whose mask the mode's group
+#: bits then show.
+_ACCESS_LIST = "system.posix_acl_access"
+
+
+def _mount(handle: int) -> tuple[str, frozenset[str]] | None:
+    """The type of the file system a descriptor's directory is on, and the options of its
+    mount, as the kernel says them, or ``None`` if they cannot be told.
+
+    The mount is the descriptor's (``mnt_id``), found in ``mountinfo`` by its
+    documented fields: its ID first, its options sixth, then optional fields up
+    to a lone ``-``, and the type, the source and the super options after it,
+    no more. Lines end at a newline byte; a path in a line has its blanks
+    escaped. Only whole lines within the bound are read: a line cut by it is
+    not taken for the mount's.
+    """
+    try:
+        with open(FDINFO.format(handle), "rb") as file:
+            info = file.read(1 << 16)
+        with open(MOUNTINFO, "rb") as file:
+            table = file.read(_MOUNTS_LIMIT)
+    except OSError:
+        return None
+    mounts = [line[8:].strip() for line in info.split(b"\n") if line.startswith(b"mnt_id:\t")]
+    if len(mounts) != 1 or not mounts[0].isdigit():
+        return None
+    for line in table.split(b"\n")[:-1]:
+        fields = line.split(b" ")
+        if fields[0] != mounts[0]:
+            continue
+        try:
+            separator = fields.index(b"-", 6)
+            if len(fields) != separator + 4:
+                return None
+            kind = fields[separator + 1].decode("ascii")
+            options = fields[5].decode("ascii")
+        except (ValueError, IndexError, UnicodeDecodeError):
+            return None
+        return (kind, frozenset(options.split(","))) if kind else None
+    return None
+
+
+def _mode_decides(handle: int) -> str | None:
+    """Why something but a directory's mode may decide who writes to it, if it may.
+
+    It may on a file system whose permissions are not the kernel's from the
+    mode alone (a network's, a program's, an overlay of others), or that cannot
+    be told; through a mount that maps IDs, where the owner and group shown
+    are not those another view of the same directory shows; and where the
+    directory has an access control list, or whether it has one cannot be
+    told. A local file system that keeps no list answers that it has none.
+    """
+    mount = _mount(handle)
+    if mount is None:
+        return "the directory's file system cannot be told"
+    kind, options = mount
+    if kind not in LOCAL_FILE_SYSTEMS:
+        return (
+            f"the directory is on a file system ({shown(kind, 'another kind')}) whose permissions "
+            "are not only its mode's"
+        )
+    if "idmapped" in options:
+        return "the directory is seen through a mount that maps its owners to others"
+    try:
+        os.getxattr(f"/proc/self/fd/{handle}", _ACCESS_LIST)
+    except OSError as error:
+        if error.errno in (errno.ENODATA, errno.EOPNOTSUPP):
+            return None
+        return "whether the directory has an access control list cannot be told"
+    return "the directory has an access control list, which can let others write to it"
+
+
+def _written_by_others(
+    handle: int, status: os.stat_result, accounts: Accounts | None
+) -> str | None:
+    """Why another account than the owner may write to a directory on the way, if one may.
+
+    Nobody else may where nobody else can replace a name that is not theirs
+    (it is sticky, as ``/tmp`` is), or where only the owner writes. A group's
+    write is the owner's own only where the operator said this machine's
+    account files answer for who can write here (``accounts`` is given,
+    ``LocalBindings.private_groups``), the owner is the router's user, the
+    group is the router's user's alone (``Accounts.others_in``), and nothing
+    but the mode decides who writes (``_mode_decides``): with an access
+    control list, the group's bits are its mask, which every account it names
+    writes by. A directory of root's keeps the rule that nobody but root
+    writes to it.
+    """
+    if status.st_mode & stat.S_ISVTX:
+        return None
+    if status.st_mode & stat.S_IWOTH:
+        return "a directory on the way is writable by others"
+    if not status.st_mode & stat.S_IWGRP:
+        return None
+    if status.st_uid == 0:
+        return "a directory of root's on the way is writable by its group"
+    if accounts is None:
+        return "a directory on the way is writable by its group"
+    why = accounts.others_in(status.st_gid)
+    if why is None:
+        why = _mode_decides(handle)
+    if why is None:
+        return None
+    return f"a directory on the way is writable by its group, and {why}"
+
+
+def _walked(path: str, *, private_groups: bool) -> int:
     """The directory a canonical path names, opened from the root one name at a time.
 
     No name is followed as a link. Every directory on the way belongs to the
-    router's user or root and is writable by nobody else, unless it is sticky,
-    where nobody else can replace a name that is not theirs (``/tmp``), and none
-    of them is in a repository. The caller closes the descriptor.
+    router's user or root and is writable by no other account
+    (``_written_by_others``), and none of them is in a repository. With
+    ``private_groups`` (the operator's word, ``LocalBindings.private_groups``)
+    a group of the router's user's alone is that user; the accounts are then
+    read for one walk, at most once (``Accounts``). The caller closes the
+    descriptor.
     """
     if not os.path.isabs(path) or os.path.normpath(path) != path or path == "/":
         raise _NotOperators("not a canonical absolute path below the root")
+    owner = os.geteuid()
+    accounts = Accounts(owner) if private_groups else None
     handle = os.open("/", _WALK)
     try:
         for name in ["", *path.strip("/").split("/")]:
@@ -413,11 +534,11 @@ def _walked(path: str) -> int:
                 close(handle)
                 handle = inner
             status = os.fstat(handle)
-            if status.st_uid not in (0, os.geteuid()):
+            if status.st_uid not in (0, owner):
                 raise _NotOperators("a directory on the way is another user's")
-            writable = status.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-            if writable and not status.st_mode & stat.S_ISVTX:
-                raise _NotOperators("a directory on the way is writable by group or others")
+            why = _written_by_others(handle, status, accounts)
+            if why is not None:
+                raise _NotOperators(why)
             _no_repository(handle)
         return handle
     except BaseException:
@@ -425,17 +546,19 @@ def _walked(path: str) -> int:
         raise
 
 
-def open_outside_repositories(path: str) -> int:
+def open_outside_repositories(path: str, *, private_groups: bool = False) -> int:
     """A directory shown to be in no repository, opened: a descriptor the caller closes.
 
     The walk of the operator's documents (``_walked``): from the root one name at
     a time, never through a link, every directory on the way the router's user's
-    or root's and writable by nobody else unless sticky, and none of them the top
-    of a work tree or a git directory. That git did not answer is not shown by
-    this; it is shown here. Raises ``ValueError`` with the first reason it is not.
+    or root's and writable by no other account, and none of them the top of a
+    work tree or a git directory. That git did not answer is not shown by
+    this; it is shown here. ``private_groups`` is the operator's word that a group
+    of the router's user's own is that user (``_walked``). Raises ``ValueError``
+    with the first reason it is not.
     """
     try:
-        return _walked(path)
+        return _walked(path, private_groups=private_groups)
     except _NotOperators as why:
         raise ValueError(str(why)) from None
     except OSError:
@@ -449,7 +572,9 @@ def _is_link(directory: int, name: str) -> bool:
         return False
 
 
-def read_operator_definition(under: str, revision: str) -> ProjectDefinition:
+def read_operator_definition(
+    under: str, revision: str, *, private_groups: bool = False
+) -> ProjectDefinition:
     """Both project documents as the operator keeps them in ``<under>/.agent-router/``.
 
     For a project bound by a directory (``WorkspaceBinding.under``, named by
@@ -457,7 +582,8 @@ def read_operator_definition(under: str, revision: str) -> ProjectDefinition:
     and the documents are the operator's, not the repository's. The directory
     is opened from the root one name at a time, never through a link, and it
     is shown that no directory on the way is in a repository or another
-    account's to change (``_walked``); ``.agent-router`` is opened inside it,
+    account's to change (``_walked``, with ``private_groups`` as the operator
+    said); ``.agent-router`` is opened inside it,
     and judged the same way; each file is opened inside that, without
     following a link, and must be a regular file of the same owners.
 
@@ -475,7 +601,7 @@ def read_operator_definition(under: str, revision: str) -> ProjectDefinition:
         return ConfigError([Problem(name, "(directory)", message) for name in names])
 
     try:
-        top = _walked(under)
+        top = _walked(under, private_groups=private_groups)
     except _NotOperators as why:
         raise refused(str(why)) from None
     except OSError:
