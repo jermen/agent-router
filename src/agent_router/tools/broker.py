@@ -62,8 +62,14 @@ import anyio
 from anyio import to_thread
 from mcp import types
 
-from ..contracts.project import EndpointBinding, ToolProfile, source_allowed
-from ..contracts.tools import RESERVED_SERVER, CallOutcome, ToolCallRecord
+from ..contracts.project import (
+    EffectivePolicy,
+    EndpointBinding,
+    ToolProfile,
+    source_allowed,
+    whole,
+)
+from ..contracts.tools import RESERVED_SERVER, CallOutcome, ToolCallRecord, reserved
 from .admission import Admission, Seen, Terms
 from .audit import Audit
 from .endpoint import EndpointError, Session, use
@@ -74,6 +80,8 @@ from .surface import Verdict, missing
 #: What a server's answer is cut to, in bytes of UTF-8. A gateway cuts at the same size.
 MAX_RESULT_BYTES = 65536
 _JIRA_KEY = re.compile(r"[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,8}")
+#: A source an OpenViking read names: a URI, as a grant's roots are written.
+_VIKING_URI = re.compile(r"viking://[^\s?#]+")
 #: After a call that ended one of these ways, what is known of its endpoint is
 #: asked again before the next decision: every way a call that left can end
 #: but with an answer or with the caller giving up. Which of them mean that
@@ -153,6 +161,40 @@ def _text(result: types.CallToolResult) -> str:
     if not parts and result.structured_content is not None:
         parts.append(json.dumps(result.structured_content, ensure_ascii=False))
     return "\n".join(parts)
+
+
+def _once(members: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object whose every member is named once. A parser keeps one of two members of
+    one name and a model reads both: such words are no one document."""
+    found = dict(members)
+    if len(found) != len(members):
+        raise ValueError("a member is named twice")
+    return found
+
+
+def _issue(answer: types.CallToolResult, text: str) -> tuple[str, str] | None:
+    """The key an answer says its issue has, and the answer as it is handed on: the issue
+    object a server gave beside its words (``structuredContent``), or its words when they
+    are that object. ``None`` when it says no key, names a member twice, or cannot be read
+    within the parser's limits: what it is the document of is not known."""
+    document: object = answer.structured_content
+    try:
+        if not (isinstance(document, dict) and "key" in document):
+            document = json.loads(text, object_pairs_hook=_once)
+        # Only what was checked is handed on, as it was read: not words written beside it.
+        released = json.dumps(document, ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return None
+    key = document.get("key") if isinstance(document, dict) else None
+    if not isinstance(key, str) or _JIRA_KEY.fullmatch(key) is None:
+        return None
+    return key, released
+
+
+def _sited(rule: Classified, policy: EffectivePolicy) -> bool:
+    """Whether a read of one Jira issue by its key is held to one site: under a grant that
+    lists projects, which name issues of one site (ADR 0026)."""
+    return rule.scope is not None and rule.scope.kind == "jira" and not whole(policy, "jira")
 
 
 def _cut(text: str, limit: int) -> tuple[str, bool]:
@@ -439,23 +481,35 @@ class Broker:
         use for.
 
         Only tools of usable endpoints are offered, each from the first
-        endpoint that serves it, which is the one a call would go to.
+        endpoint that serves it, which is the one a call would go to; a read of
+        a Jira issue under a grant that lists projects is offered only when one
+        endpoint serves it (``call``).
         """
         terms = self._terms()
         seen = self.look(terms)
         found: dict[str, Offered] = {}
+        #: How many usable endpoints serve each tool: a read of an issue by its key that two
+        #: serve is offered by neither (``call``).
+        serving: dict[str, int] = {}
         for binding in seen.bound(profile):
             verdict = await self.verdict(binding, profile, terms, seen)
             if not verdict.usable:
                 continue
-            inventory = await self._admission.inventory(binding, seen)
-            described = inventory.described if inventory is not None else {}
             for tool in verdict.tools:
-                if tool.name in found or (wanted is not None and tool.capability not in wanted):
+                if wanted is not None and tool.capability not in wanted:
+                    continue
+                serving[tool.name] = serving.get(tool.name, 0) + 1
+                if tool.name in found:
                     continue
                 shown = tool.tool if binding.server is not None else tool.name
-                found[tool.name] = Offered(tool, binding.name, described.get(shown, Described()))
-        return tuple(found[name] for name in sorted(found))
+                # As described in the inventory the verdict was decided from.
+                about = verdict.described.get(shown, Described())
+                found[tool.name] = Offered(tool, binding.name, about)
+        return tuple(
+            found[name]
+            for name in sorted(found)
+            if serving[name] == 1 or not _sited(found[name].tool, terms.policy)
+        )
 
     async def call(
         self,
@@ -511,9 +565,13 @@ class Broker:
             text: str | None = None,
             left: bool = False,
             gave_up: bool = False,
+            shown: bool = True,
         ) -> Result:
             content, truncated = _cut(text, self._limit) if text is not None else (None, False)
             written = record(outcome, endpoint, text, truncated)
+            if not shown:
+                # On record, by its digest, and not in a model's hands.
+                content, truncated = None, False
             try:
                 await self._write(written, gave_up=gave_up)
             except OSError:
@@ -555,34 +613,72 @@ class Broker:
                 "not_granted",
                 "the router's own tools are given to no profile: a run does not start a task",
             )
+        if isinstance(tool, str) and reserved(tool):
+            return await done(
+                "not_granted",
+                "a gateway's own operations are given to no profile: what one reaches is named "
+                "in its arguments, and every tool is called by its own name",
+            )
         if rule is None:
             return await done("unclassified", "no rule of the policy classifies this tool")
         if caller.run_id != self._run_id:
             return await done("not_granted", "the caller is not of this run")
-        why = refusal(rule, terms.policy, caller.profile)
+        # Every call here is held by the router, scope and all: a scoped tool is refused only
+        # where an endpoint would be handed whole, which an endpoint's verdict says below.
+        why = refusal(rule, terms.policy, caller.profile, through=True)
         if why is not None:
             return await done("not_granted", why)
+        # The source a call names, as the grant holds it: what comes back is held to it too.
+        source: str | None = None
         if rule.scope is not None:
-            named = given.get(rule.scope.argument)
-            if not isinstance(named, str) or not named:
-                return await done(
-                    "invalid_arguments",
-                    f"the call names no source (argument '{rule.scope.argument}')",
-                )
-            if rule.scope.kind == "jira":
-                if not _JIRA_KEY.fullmatch(named):
-                    return await done("invalid_arguments", "the source is not a Jira issue key")
-                named = f"jira:{named}"
-            if not source_allowed(terms.policy, rule.scope.kind, named):
-                return await done("out_of_scope", "the project was not granted this source")
+            argument = rule.scope.argument
+            if argument is None or argument not in given:
+                # A call that names no source reads in all of them: only a grant of every
+                # one lets it (ADR 0026).
+                if argument is None and not whole(terms.policy, rule.scope.kind):
+                    return await done(
+                        "out_of_scope",
+                        "the tool reads in every source of its kind, and the project was not "
+                        "granted every one",
+                    )
+                if argument is not None and not whole(terms.policy, rule.scope.kind):
+                    return await done(
+                        "invalid_arguments", f"the call names no source (argument '{argument}')"
+                    )
+            else:
+                # It names one, and that one is held to the grant.
+                named = given.get(argument)
+                if not isinstance(named, str) or not named:
+                    return await done(
+                        "invalid_arguments", f"the call names no source (argument '{argument}')"
+                    )
+                if rule.scope.kind == "jira":
+                    if not _JIRA_KEY.fullmatch(named):
+                        return await done("invalid_arguments", "the source is not a Jira issue key")
+                    named = f"jira:{named}"
+                elif not _VIKING_URI.fullmatch(named):
+                    return await done("invalid_arguments", "the source is not an OpenViking URI")
+                if not source_allowed(terms.policy, rule.scope.kind, named):
+                    return await done("out_of_scope", "the project was not granted this source")
+                source = named
+
+        # A read of one issue under a grant that lists projects: an issue key is no address,
+        # and an issue moved to another project still answers by its old key.
+        held = source is not None and _sited(rule, terms.policy)
 
         # One reading of what is bound and of every credential, for all of this call:
         # the value an endpoint was admitted with is the value the call is made with.
         seen = self.look(terms)
         failed: EndpointError | None = None
         chosen: EndpointBinding | None = None
+        #: Another endpoint that serves the tool, or may: for a held read, which site's
+        #: issue the key names would be the order of the bindings' choice.
+        other: str | None = None
         for binding in seen.bound(caller.profile):
             if endpoint is not None and binding.name != endpoint:
+                continue
+            if chosen is not None and not (binding.server is None or binding.server == rule.server):
+                # It serves no tool of that server's: no other site of it either.
                 continue
             try:
                 verdict = await self.verdict(binding, caller.profile, terms, seen)
@@ -596,10 +692,25 @@ class Broker:
                 failed = failed or EndpointError(
                     verdict.failure or "unavailable", verdict.unreachable
                 )
+                if binding.server is None or binding.server == rule.server:
+                    other = other or binding.name
                 continue
             if verdict.usable and any(served.name == tool for served in verdict.tools):
-                chosen = binding
-                break
+                if chosen is None:
+                    chosen = binding
+                else:
+                    other = binding.name
+                if not held or chosen is not binding:
+                    break
+        if held and chosen is not None and other is not None:
+            # The grant lists projects of one site; which one an issue key reaches is the
+            # endpoint's, and two serve it, or one may that could not be asked (ADR 0026).
+            # The router's own reader names its endpoint (``endpoint``, ADR 0015).
+            return await done(
+                "not_granted",
+                "more than one endpoint of this profile serves or may serve this read of a "
+                "Jira issue, and a key would name an issue on either: not made",
+            )
         if chosen is None:
             if failed is not None:
                 return await done(
@@ -664,5 +775,33 @@ class Broker:
                 endpoint=chosen.name,
                 text=text,
                 left=True,
+                # What a failure says is of no issue known to be the one asked: not handed on.
+                shown=not held,
             )
+        # The answer of a read of one issue is handed on as the issue object, when it is one,
+        # under any grant: the router's own reader reads that object (``intake.context``).
+        issue = rule.scope is not None and rule.scope.kind == "jira" and source is not None
+        found = _issue(answer, text) if issue else None
+        if held:
+            asked = (source or "").removeprefix("jira:")
+            if found is None:
+                return await done(
+                    "unavailable",
+                    "the answer does not say which issue it is: withheld",
+                    endpoint=chosen.name,
+                    left=True,
+                )
+            key = found[0]
+            if key != asked:
+                granted = source_allowed(terms.policy, "jira", f"jira:{key}")
+                return await done(
+                    "unavailable" if granted else "out_of_scope",
+                    "the answer is of another issue than the one asked: withheld"
+                    if granted
+                    else "the answer is of an issue the project was not granted: withheld",
+                    endpoint=chosen.name,
+                    left=True,
+                )
+        if found is not None:
+            text = found[1]
         return await done("ok", "the tool answered", endpoint=chosen.name, text=text, left=True)

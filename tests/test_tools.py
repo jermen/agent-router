@@ -312,7 +312,7 @@ def test_an_endpoint_that_serves_more_than_its_profile_may_have_is_not_used() ->
     for extra, where, said in (
         ("zabbix__host_delete", "unclassified", "no rule classifies (zabbix__host_delete)"),
         ("mail__send", "unclassified", "no rule classifies (mail__send)"),
-        ("search_tools", "unclassified", "no rule classifies (search_tools)"),
+        ("search_tools", "operations", "a gateway's own operations"),
         ("repo__write_file", "beyond", "a reviewer is given no tool that is 'write_workspace'"),
         ("tf__apply", "beyond", "a reviewer is given no tool that is 'deploy'"),
         ("jira__getJiraIssue", "beyond", "is called by the router only"),
@@ -354,6 +354,79 @@ def test_an_address_without_a_credential_is_nobodys_surface() -> None:
         "local", transport="stdio", url=None, command=["/usr/bin/zabbix-mcp"], server="zabbix"
     )
     assert surface.misbound(local) is None and judged(local, ["host_get"], "reviewer").usable
+
+
+def test_a_source_reached_through_the_router_is_judged_tool_by_tool() -> None:
+    """The person's own gateway (ADR 0026): it serves everything of theirs, and is never handed
+    to anybody, so what a profile may not have is only left out."""
+    own = endpoint("own", credential=None, through_router=True, profiles=["worker", "reviewer"])
+    served = [
+        "jira__getJiraIssue",
+        "jira__addCommentToJiraIssue",
+        "repo__write_file",
+        "zabbix__host_delete",
+        "search_tools",
+        "call_tool",
+        "inner__call_tool",
+        "agent-router__task_submit",
+        "zabbix__host_get",
+    ]
+    verdict = judged(own, served, "reviewer")
+    assert verdict.usable and verdict.problems() == []
+    # A scoped read is a child's too: every call of it is held to the grant by the broker.
+    assert [tool.name for tool in verdict.tools] == ["jira__getJiraIssue", "zabbix__host_get"]
+    assert sorted(verdict.unclassified) == ["zabbix__host_delete"]
+    # A gateway's own operations, its own or a gateway's behind it: no rule can classify them.
+    assert verdict.operations == ("call_tool", "inner__call_tool", "search_tools")
+    assert sorted(name for name, _ in verdict.beyond) == [
+        "jira__addCommentToJiraIssue",
+        "repo__write_file",
+    ]
+    assert verdict.reserved == ("agent-router__task_submit",)
+    # No profile is given a write through it, a worker's included.
+    assert [tool.name for tool in judged(own, served, "worker").tools] == ["jira__getJiraIssue"]
+    # The same endpoint handed to a client is nobody's.
+    handed = judged(endpoint("handed", profiles=["reviewer"]), served, "reviewer")
+    assert not handed.usable
+    assert any("a gateway's own operations" in why for why in handed.problems())
+    # What it gives a profile is not reported missing: a scoped read through the broker
+    # realizes its capability as any other read does, however the verdicts are handed over.
+    assert surface.missing([verdict], IN_FORCE, POLICY, "reviewer") == {}
+    assert surface.missing(iter([verdict]), IN_FORCE, POLICY, "reviewer") == {}
+    # A read its server says changes something is not given, through the router or not.
+    says = frozenset({"zabbix__host_get"})
+    vetoed = surface.judge(own, served, IN_FORCE, POLICY, "reviewer", changes=says)
+    assert vetoed.usable and vetoed.contradicted == ("zabbix__host_get",)
+    assert [tool.name for tool in vetoed.tools] == ["jira__getJiraIssue"]
+    # Its scoped read vetoed, its capability is missing; the rule that would give it through
+    # the router is named, not said to be none.
+    reader = frozenset({"jira__getJiraIssue"})
+    lost = surface.judge(own, served, IN_FORCE, POLICY, "reviewer", changes=reader)
+    gap = surface.missing([lost], IN_FORCE, POLICY, "reviewer")
+    assert "jira__getJiraIssue" in gap[IN_FORCE["jira__getJiraIssue"].capability]
+    direct = endpoint("handed", profiles=["reviewer"])
+    fine = ["zabbix__host_get", "zabbix__problem_get"]
+    assert judged(direct, fine, "reviewer").usable
+    handed_vetoed = surface.judge(direct, fine, IN_FORCE, POLICY, "reviewer", changes=says)
+    assert not handed_vetoed.usable and handed_vetoed.tools == ()
+
+
+@pytest.mark.parametrize(
+    ("url", "fine"),
+    [
+        ("http://127.0.0.1:8180/mcp", True),
+        ("http://localhost:8180/mcp", True),
+        ("https://ov.example/mcp", True),
+        ("http://ov.example/mcp", False),
+    ],
+)
+def test_a_source_reached_through_the_router_is_reached_on_this_machine_or_over_tls(
+    url: str, fine: bool
+) -> None:
+    for credential in (None, "env:OV_KEY"):
+        own = endpoint("own", url=url, credential=credential, through_router=True)
+        assert (surface.misbound(own) is None) is fine, (url, credential)
+        assert judged(own, ["zabbix__host_get"], "reviewer").usable is fine
 
 
 def test_a_long_list_of_what_is_too_much_is_cut_for_the_reader() -> None:
@@ -408,3 +481,32 @@ def test_what_is_missing_is_asked_from_the_capabilities_and_not_from_the_rules()
         "read-repo": ("repo__read_file",),
         "terraform": (),
     }
+
+
+@pytest.mark.parametrize(
+    ("name", "kept"),
+    [
+        ("call_tool", True),
+        ("search_tools", True),
+        ("inner__call_tool", True),
+        ("outer__inner__search_tools", True),
+        ("agent-router__task_status", True),
+        ("jira__getJiraIssue", False),
+        ("jira__call_tools", False),
+        ("agent-routerx__task_status", False),
+    ],
+)
+def test_the_router_s_own_tools_and_a_gateway_s_own_operations_are_nobody_s(
+    name: str, kept: bool
+) -> None:
+    from agent_router.contracts.tools import reserved
+
+    assert reserved(name) is kept
+
+
+@pytest.mark.parametrize("tool", ["call_tool", "search_tools"])
+def test_no_rule_classifies_a_gateway_s_own_operation(tool: str) -> None:
+    with pytest.raises(ValidationError, match="a gateway's own operation"):
+        ToolRule.parse(
+            {"capability": "read-repo", "server": "inner", "tools": [tool], "effect": "read"}
+        )

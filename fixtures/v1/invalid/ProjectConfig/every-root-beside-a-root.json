@@ -1,0 +1,15 @@
+{
+  "why": "'*' reads every OpenViking root, and stands alone in its list.",
+  "base": "infra.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/context/openviking_roots",
+      "value": [
+        "viking://resources/acme/",
+        "*"
+      ]
+    }
+  ],
+  "error": "stands alone in its list"
+}

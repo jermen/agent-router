@@ -1,0 +1,40 @@
+contract_version: '1'
+identities:
+- principal: alice
+  tenant: acme
+projects:
+- project: infra
+  workspaces:
+  - repository: infra-live
+    path: /home/alice/src/infra-live
+# The person's own sources, reached through the router alone (ADR 0026): no client is
+# handed them, and each call of a routed agent's goes through the run's broker.
+endpoints:
+# Her own gateway on this machine, which asks for no credential.
+- name: own-gateway
+  profiles:
+  - planner
+  - reviewer
+  - worker
+  transport: streamable_http
+  url: http://127.0.0.1:8180/mcp
+  through_router: true
+# OpenViking's own endpoint, behind her key.
+- name: openviking
+  profiles:
+  - router
+  - planner
+  - reviewer
+  - worker
+  server: openviking
+  transport: streamable_http
+  url: https://openviking.example/mcp
+  credential: env:OPENVIKING_API_KEY
+  through_router: true
+accounts:
+- name: alice-claude
+  runtime_adapter: claude-code
+  tenant: acme
+  credential: native:alice-claude
+  home: /home/alice
+state_dir: /home/alice/.local/state/agent-router

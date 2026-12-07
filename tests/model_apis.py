@@ -11,6 +11,8 @@ An entry is one of
 * ``{"say": text}``: the model's answer, as text. With ``"model": name`` the
   API says another model answered;
 * ``{"call": [tool, input]}``: the model asks for a tool;
+* ``{"custom": [tool, text]}``: (Responses only) the model asks for a tool that takes
+  text, Codex's ``exec`` among them, in ``"namespace"`` when one is given;
 * ``{"status": 401, "body": {...}}``: the API refuses the request;
 * ``{"hang": True}``: the API starts an answer and never ends it;
 * ``{"failed": message}``: (Responses only) the answer ends as a failure.
@@ -229,6 +231,15 @@ class _Responses(_Handler):
                 "call_id": f"call_standin_{self.api.turns}",
                 "name": name,
                 "arguments": json.dumps(given),
+            }
+        elif "custom" in turn:
+            name, text = turn["custom"]
+            item = {
+                "type": "custom_tool_call",
+                "call_id": f"call_standin_{self.api.turns}",
+                "name": name,
+                "input": text,
+                **({"namespace": turn["namespace"]} if "namespace" in turn else {}),
             }
         else:
             item = {

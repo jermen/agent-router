@@ -57,7 +57,6 @@ from ..contracts.project import (
 from ..contracts.registry import ExclusionReason
 from ..contracts.result import GateDecision
 from ..contracts.task import DataEligibility, ExcludedModel, TaskContext
-from ..runtime.sandbox import exposed
 from . import directory as directories
 from .documents import ConfigError, Problem, close, content_digest
 from .repository import (
@@ -870,14 +869,15 @@ class Configuration:
         return self._store.current
 
     def hidden(self) -> tuple[Path, ...]:
-        """The router's own places of this moment that lie in the system every sandbox shows
-        its children (``sandbox.exposed``), links resolved: hidden from each of them. A run
-        reads no credential of the router's there, whichever its workspace is (ADR 0024)."""
-        system = [_real(os.fspath(place)) or os.fspath(place) for place in exposed()]
+        """The router's own places of this moment, links resolved: hidden from every sandboxed
+        child wherever it would see one, in the system every sandbox shows (``exposed``) or
+        in a place it is given, a server's Python included (``Sandbox.masks``). A run reads
+        no credential of the router's there, whichever its workspace is (ADR 0024, ADR
+        0026)."""
         found = []
         for place in _places(self._store.current, os.fspath(self._store.directory)):
             real = _resolved(place)
-            if real is not None and any(not _outside(real, top) for top in system):
+            if real is not None:
                 found.append(Path(real))
         return tuple(found)
 

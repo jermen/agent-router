@@ -81,9 +81,11 @@ import hashlib
 import json
 import re
 import secrets as random
+import sys
 import tomllib
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, fields
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, get_args
 
@@ -458,6 +460,12 @@ class Projected:
     basis: tuple[Issued, ...] = ()
     #: The policy the endpoints were judged under.
     policy_version: str = ""
+    #: For the run's broker (ADR 0026, ``desk.Desk``): the directory its relay runs from,
+    #: which a boxed client is shown. ``None``: a document of endpoints.
+    relay: str | None = None
+    #: What a boxed client is shown besides its own places, read-only, so that a server of
+    #: the document can run there: the relay's Python installation.
+    also: tuple[str, ...] = ()
     _held: Mapping[str, Secret] = field(
         default_factory=lambda: MappingProxyType({}), repr=False, compare=False
     )
@@ -492,6 +500,17 @@ class Projected:
         said = described(self.client, _parsed(self.client, self.file))
         if self.digest != _digest(self.file) or dict(self.expected) != said:
             raise ValueError("a projection's digest and servers are those of its file")
+        if self.relay is not None and (
+            _parsed(self.client, self.file)
+            != {TABLES[self.client]: {RELAY_SERVER: relay_entry(self.client, self.relay)}}
+            or tuple(self.also) != (str(installation()),)
+            or self._held
+            or self.endpoints
+        ):
+            # What a relay lets a client start beside a login (ADR 0026) is the relay alone,
+            # exactly as the router starts it: its Python, its arguments, its directory, no
+            # variable and no setting of its own, and nothing else shown to the box.
+            raise ValueError("a projection for the run's broker holds its relay and no other")
         handed = {name for one in said.values() for name in one.handed}
         if not set(self._held) <= handed:
             raise ValueError("a projection holds a credential only for a variable of its file")
@@ -510,6 +529,7 @@ class Projected:
             "left_out": tuple((name, why) for name, why in self.left_out),
             "unserved": tuple((name, tuple(tools)) for name, tools in self.unserved),
             "basis": tuple(self.basis),
+            "also": tuple(self.also),
         }
         for name, value in mine.items():
             object.__setattr__(self, name, value)
@@ -633,6 +653,69 @@ NO_DIRECTORY = (
 )
 
 
+#: The relay of the run's broker, as it is named in the directory it runs from (``desk``).
+RELAY_FILE = "relay.py"
+#: The name a child's client knows the run's tools by: its tools are ``mcp__tools__…``.
+RELAY_SERVER = "tools"
+#: In the directory of a dispatch's tools: the socket the relay connects to.
+RELAY_SOCKET = "tools.sock"
+
+
+def desk_place(scratch: Path) -> Path:
+    """Where a dispatch's tools are served from (``desk.Desk``): a directory beside its
+    scratch directory, made for it by its desk and removed by it. A boxed client is shown
+    that one as the dispatch's own (``sandbox.Sandbox.wrap``), and no other relay so."""
+    return scratch.with_name(scratch.name + ".tools")
+
+
+def interpreter() -> Path:
+    """The Python the relay is started with: the router's own, links resolved, so that the
+    path a boxed client is given is the file it is shown."""
+    return Path(sys.executable).resolve()
+
+
+def installation() -> Path:
+    """Where that Python keeps its standard library: what the relay needs besides itself."""
+    return Path(sys.base_prefix).resolve()
+
+
+def relay_entry(client: NativeClient, directory: str) -> dict[str, Any]:
+    """How a client starts the relay of the dispatch whose tools are in ``directory``.
+
+    The one description of it (ADR 0026): ``Desk.projection`` writes it, and a
+    projection that names a relay holds exactly it, which is what lets a
+    subscription run start it beside its login (``Projected``).
+    """
+    entry: dict[str, Any] = {
+        "command": str(interpreter()),
+        "args": ["-I", "-S", f"{directory}/{RELAY_FILE}", directory, RELAY_SOCKET],
+    }
+    if client == "codex":
+        entry["cwd"] = directory
+    else:
+        entry["type"] = "stdio"
+    return entry
+
+
+def relayed(client: NativeClient, directory: str, profile: ChildProfile) -> Projected:
+    """The configuration of a dispatch given the run's tools: the relay, and nothing else."""
+    return Projected.of(
+        client,
+        {TABLES[client]: {RELAY_SERVER: relay_entry(client, directory)}},
+        {},
+        profile=profile,
+        relay=directory,
+        also=(str(installation()),),
+    )
+
+
+#: Why one of the person's own sources is given to no client.
+THROUGH_ROUTER = (
+    "it is reached through the router alone: a run is given its tools by the run's broker, "
+    "which holds every call against the rules"
+)
+
+
 #: Why an endpoint that takes a credential is not given to Claude Code.
 NO_TOKEN = "it is opened by a credential, and " + NO_READBACK
 
@@ -711,6 +794,10 @@ async def for_run(
     judged: dict[str, Verdict] = {}
     issued: dict[str, Issued] = {}
     for binding in seen.bound(profile):
+        if binding.through_router:
+            # Its calls are held one by one, and only the router can hold them (ADR 0026).
+            left_out.append((binding.name, THROUGH_ROUTER))
+            continue
         verdict = await broker.verdict(binding, profile, terms, seen)
         if not verdict.usable:
             # Without the names an endpoint gives its tools: this is read by a run.

@@ -50,7 +50,7 @@ def said(arguments: dict[str, Any]) -> dict[str, Any]:
 ZABBIX = {"host_get": said, "problem_get": said}
 REPO_READ = {"read_file": said}
 REPO_WRITE = {"read_file": said, "write_file": said}
-JIRA = {"getJiraIssue": said}
+JIRA = {"getJiraIssue": lambda arguments: {**said(arguments), "key": arguments.get("issueIdOrKey")}}
 OPENVIKING = {"read": said}
 
 

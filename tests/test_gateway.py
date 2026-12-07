@@ -948,3 +948,59 @@ def test_a_project_is_inspected_in_a_mode_it_allows(
     installation.rewrite(TRUSTED_POLICY_FILE, lambda trusted: trusted.update(allowed_modes=[]))
     status, out, err = ran(capsys, "gateway", "stack", *here, "--profile", "worker")
     assert status == 1 and "endpoint" not in out
+
+
+def test_tools_draft_prints_rules_for_the_reads_a_server_claims_and_calls_nothing(
+    installation: Installation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Rules for the person's own gateway (ADR 0026), for the operator to read first."""
+    hints = {
+        "jira__getJiraIssue": {"readOnlyHint": True},
+        "jira__addCommentToJiraIssue": {"readOnlyHint": False},
+        "openviking__read": {"readOnlyHint": True, "destructiveHint": False},
+    }
+    person = gateway(
+        {"jira": JIRA | {"addCommentToJiraIssue": said}, "openviking": OPENVIKING},
+        deferred=True,
+        hints=hints,
+    )
+    with http(person, None) as url:
+
+        def bind(bindings: dict[str, Any]) -> None:
+            bindings["endpoints"].append(
+                {
+                    "name": "own",
+                    "profiles": ["planner", "reviewer", "worker"],
+                    "transport": "streamable_http",
+                    "url": url,
+                    "through_router": True,
+                }
+            )
+
+        installation.rewrite(BINDINGS_FILE, bind)
+        trusted = installation.directory / TRUSTED_POLICY_FILE
+        before = trusted.read_bytes()
+        draft = ["tools", "draft", "--dir", str(installation.directory), "--endpoint", "own"]
+        status, out, err = ran(capsys, *draft, "--capability", "read-sources")
+        assert (status, err) == (0, "")
+        drafted = yaml.safe_load(out)
+        assert drafted == [
+            {
+                "capability": "read-sources",
+                "server": "jira",
+                "effect": "read",
+                "tools": ["getJiraIssue"],
+            },
+            {
+                "capability": "read-sources",
+                "server": "openviking",
+                "effect": "read",
+                "tools": ["read"],
+            },
+        ]
+        assert '#   "jira__addCommentToJiraIssue"' in out
+        # Printed, not written, and nothing was called to draft it.
+        assert trusted.read_bytes() == before
+        assert [call for call in person.calls if call[0] != "search_tools"] == []
+        status, out, err = ran(capsys, *draft[:-1], "nobody", "--capability", "read-sources")
+        assert status == 1 and "no endpoint 'nobody' is bound" in err

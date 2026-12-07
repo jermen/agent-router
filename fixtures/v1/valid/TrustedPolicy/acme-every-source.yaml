@@ -1,0 +1,138 @@
+contract_version: '1'
+tenant: acme
+version: '3'
+grants:
+# Where no project's documents apply: alice routes under this policy as it is, and
+# her runs read what her own session reads: every Jira project and every OpenViking
+# root (ADR 0026). A checkout's own documents can still narrow both.
+- project: anywhere
+  principals:
+  - alice
+  jira_projects:
+  - '*'
+  openviking_roots:
+  - '*'
+  source_sensitivity: internal
+- project: infra
+  principals:
+  - alice
+  - bob
+  jira_projects:
+  - OPS
+  openviking_roots:
+  - viking://resources/acme/
+  # What OPS and these documents hold, in the operator's word.
+  source_sensitivity: internal
+allowed_modes:
+- plan
+- execute
+allowed_manufacturers:
+- anthropic
+- openai
+- moonshot
+allowed_providers:
+- anthropic
+- openai
+- moonshot
+allowed_capabilities:
+- read-repo
+- edit-files
+- terraform
+- monitoring-read
+profiles:
+- profile: planner
+  capabilities:
+  - read-repo
+  - monitoring-read
+- profile: reviewer
+  capabilities:
+  - read-repo
+  - monitoring-read
+- profile: worker
+  capabilities:
+  - read-repo
+  - edit-files
+  - terraform
+max_sensitivity: confidential
+budget:
+  max_cost_usd: '20.00'
+  max_agent_runs: 16
+  max_parallel: 4
+limits:
+  max_nodes: 12
+  max_depth: 5
+  max_fan_out: 4
+  max_retries: 2
+  max_lineage_depth: 1
+review_from: medium
+human_approval_from: high
+risk_floors:
+- id: destructive-iac
+  min_risk: high
+  reason: Terraform resource removal or replacement
+  keywords:
+  - destroy
+  - force_destroy
+  - prevent_destroy
+- id: identity-and-secrets
+  min_risk: high
+  reason: IAM, secrets and credentials
+  paths:
+  - '**/iam/**'
+  - '**/secrets/**'
+  keywords:
+  - aws_iam_
+  - vault_policy
+- id: ci-and-policy
+  min_risk: high
+  reason: Pipeline definitions and router policy decide what the gate checks
+  paths:
+  - .gitlab-ci.yml
+  - ci/**
+  - .github/workflows/**
+  - .agent-router/**
+default_project: anywhere
+# The reads of her own sources, as `agent-router tools draft` drafted them from what the
+# servers say and the operator then read. Writes are classified, and given to nobody.
+# Each read of one source names it, and is held to the project's grant by that argument;
+# a search of every source of a kind (a JQL search) has a scope of its kind alone, and is
+# called only for a project granted every one ('*').
+tools:
+- capability: read-repo
+  server: Atlassian
+  tools:
+  - getJiraIssue
+  effect: read
+  scope:
+    kind: jira
+    argument: issueIdOrKey
+- capability: read-repo
+  server: Atlassian
+  tools:
+  - searchJiraIssuesUsingJql
+  effect: read
+  scope:
+    kind: jira
+- capability: edit-files
+  server: Atlassian
+  tools:
+  - addCommentToJiraIssue
+  - transitionJiraIssue
+  effect: write_external
+- capability: read-repo
+  server: openviking
+  tools:
+  - read
+  effect: read
+  scope:
+    kind: openviking
+    argument: uri
+- capability: read-repo
+  server: openviking
+  tools:
+  - search
+  - find
+  effect: read
+  scope:
+    kind: openviking
+    argument: target_uri

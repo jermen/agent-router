@@ -84,13 +84,19 @@ def capabilities(policy: EffectivePolicy, profile: ToolProfile) -> frozenset[str
     return frozenset(policy.capabilities_of(profile))
 
 
-def refusal(rule: Classified, policy: EffectivePolicy, profile: ToolProfile) -> str | None:
-    """Why a profile is not given a classified tool. ``None``: it is given it."""
+def refusal(
+    rule: Classified, policy: EffectivePolicy, profile: ToolProfile, *, through: bool = False
+) -> str | None:
+    """Why a profile is not given a classified tool. ``None``: it is given it.
+
+    ``through``: the tool is called through the router's broker, which holds each call
+    against the project's grant, and is never handed to a runtime (ADR 0026).
+    """
     if rule.effect not in PROFILE_EFFECTS[profile]:
         return f"a {profile} is given no tool that is '{rule.effect}'"
     if rule.capability not in capabilities(policy, profile):
         return f"the {profile} of this project does not have capability '{rule.capability}'"
-    if rule.scope is not None and profile != "router":
+    if rule.scope is not None and profile != "router" and not through:
         # The grant bounds which tickets and which documents a project reads.
         # Only the router can hold a call against it, argument by argument, so
         # such a tool is never handed to a runtime that calls it on its own.
@@ -99,7 +105,15 @@ def refusal(rule: Classified, policy: EffectivePolicy, profile: ToolProfile) -> 
 
 
 def granted(
-    rules: Mapping[str, Classified], policy: EffectivePolicy, profile: ToolProfile
+    rules: Mapping[str, Classified],
+    policy: EffectivePolicy,
+    profile: ToolProfile,
+    *,
+    through: bool = False,
 ) -> dict[str, Classified]:
     """The tools a profile may be given in a project, by their canonical names."""
-    return {name: rule for name, rule in rules.items() if refusal(rule, policy, profile) is None}
+    return {
+        name: rule
+        for name, rule in rules.items()
+        if refusal(rule, policy, profile, through=through) is None
+    }

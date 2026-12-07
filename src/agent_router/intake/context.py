@@ -68,7 +68,7 @@ from ..config.resolve import Refused, RunConfiguration
 from ..contracts import ErrorCode
 from ..contracts.base import UseMode, sensitivity_rank, text_digest
 from ..contracts.identity import RunIdentity
-from ..contracts.project import source_allowed
+from ..contracts.project import EVERY, source_allowed
 from ..contracts.redaction import redact, tokens
 from ..contracts.task import ContextItem, ContextSource, OmittedItem, TaskContext, TaskRequest
 from ..tools.broker import Broker, Caller, Result
@@ -854,13 +854,18 @@ async def _documents(ask: Any, readers: Readers, found: _Assembly, *, query: str
         return
     wanted: dict[str, None] = {}
     for place, root in enumerate(policy.openviking_roots):
-        source = ContextSource(kind="openviking", server=_server(readers.search), uri=root)
+        # A grant of every root is a search of everything: no root is named to it.
+        every = root == EVERY
+        source = ContextSource(
+            kind="openviking", server=_server(readers.search), uri="viking://" if every else root
+        )
         if place >= readers.searches:
             found.left_out(source, "read_limit")
             continue
-        result = await ask(
-            readers.search, {readers.search_query: query[:QUERY_CHARS], readers.search_root: root}
-        )
+        asked = {readers.search_query: query[:QUERY_CHARS]}
+        if not every:
+            asked[readers.search_root] = root
+        result = await ask(readers.search, asked)
         if result.outcome != "ok" or result.content is None:
             found.left_out(
                 source, "not_authorized" if result.outcome in _REFUSED else "unavailable"
