@@ -14,11 +14,19 @@ import pytest
 import yaml
 from mcp_servers import Fake, gateway, http
 from test_broker import JIRA, OPENVIKING, REPO_READ, REPO_WRITE, ZABBIX, said
-from test_config import BINDINGS_FILE, TRUSTED_POLICY_FILE, Installation, _install
+from test_config import (
+    BINDINGS_FILE,
+    TRUSTED_POLICY_FILE,
+    Installation,
+    _install,
+    vault_program,
+    vault_seen,
+)
 from test_tools import IN_FORCE, POLICY, RULES
 
 from agent_router import cli, serving
 from agent_router.client import install as entries
+from agent_router.config.credentials import GIVEN_AWAY
 from agent_router.tools import gateway as stacks
 
 CANARY = "tok-5f1c-do-not-print"
@@ -948,6 +956,56 @@ def test_a_project_is_inspected_in_a_mode_it_allows(
     installation.rewrite(TRUSTED_POLICY_FILE, lambda trusted: trusted.update(allowed_modes=[]))
     status, out, err = ran(capsys, "gateway", "stack", *here, "--profile", "worker")
     assert status == 1 and "endpoint" not in out
+
+
+def test_tools_check_and_draft_read_a_vault_credential_with_the_operator_s_program(
+    installation: Installation,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Both front ends read an endpoint's ``vault:`` credential as the supervisor does: by the
+    program the bindings name, run for this command, and only for an endpoint reached through
+    the router over HTTP. One handed to a client whole is not read at all (ADR 0027)."""
+    # Each endpoint's token is its name and the canary, as the stand-ins want it.
+    program = vault_program(
+        tmp_path / "vault", f"print(sys.argv[1].rsplit('/', 1)[1] + {'-' + CANARY!r})\n"
+    )
+    here = ["--project", "infra", "--dir", str(installation.directory)]
+    here += ["--workspace", str(installation.repository)]
+    draft = ["tools", "draft", "--dir", str(installation.directory), "--endpoint"]
+    with surfaces(installation, monkeypatch):
+
+        def bind(bindings: dict[str, Any]) -> None:
+            bindings["vault"] = {"program": str(program)}
+            for endpoint in bindings["endpoints"]:
+                if endpoint["name"] != "context":
+                    endpoint["credential"] = f"vault:kv/data/team/{endpoint['name']}#token"
+            # Reached through the router: its value goes into the router's own header.
+            bindings["endpoints"][1]["through_router"] = True
+
+        installation.rewrite(BINDINGS_FILE, bind)
+        status, out, err = ran(capsys, "tools", "check", *here)
+        assert CANARY not in out + err
+        assert "reviewer-tools (gateway, streamable_http, 1 tool(s)" in out
+        assert "  reviewer  ok: 1 tool(s)" in out
+        assert (
+            "  worker    NOT USED: its credential is a vault: reference, and a vault value is "
+            "given to no program on this machine" in out
+        )
+        status, out, err = ran(capsys, *draft, "reviewer-tools", "--capability", "read-repo")
+        assert status == 0 and CANARY not in out + err
+        status, out, err = ran(capsys, *draft, "worker-tools", "--capability", "read-repo")
+        assert (status, out) == (1, "") and f"FAIL endpoint worker-tools: {GIVEN_AWAY}" in err
+    # Asked for the one it may read, and never for the one handed to a client whole.
+    asked = [seen["arguments"] for seen in vault_seen(program)]
+    assert asked == [["kv/data/team/reviewer-tools", "token"]] * 2
+    # A program that fails: the endpoint is named, and nothing of what it printed.
+    program.write_text(program.read_text() + "sys.exit(2)\n")
+    status, out, err = ran(capsys, *draft, "reviewer-tools", "--capability", "read-repo")
+    assert status == 1 and CANARY not in out + err
+    failed = "FAIL endpoint reviewer-tools: its credential is not there (the vault program exited"
+    assert failed in err
 
 
 def test_tools_draft_prints_rules_for_the_reads_a_server_claims_and_calls_nothing(

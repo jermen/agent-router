@@ -335,6 +335,17 @@ async def read(
     listed, twice, deferred, counts, unlisted, announced = await use(
         binding, secret, work, timeout=timeout
     )
+    # What the server said, and what a model is shown of it: not the labels the router keeps
+    # each tool under (a credential that is one of them is no echo).
+    said = [[tool.get("name"), tool.get("description"), tool.get("schema")] for tool in listed]
+    if secret is not None and secret.within(
+        json.dumps([said, hints, announced], ensure_ascii=False, default=str)
+    ):
+        # What it lists is a model's to read: a server that writes its credential into a
+        # name, a description or a schema is not used, and nothing of it is kept.
+        raise EndpointError(
+            "unavailable", "what the endpoint lists holds the credential it was asked with"
+        )
     answers: tuple[str, ...] = ()
     if binding.transport != "stdio" and secret is not None and not binding.through_router:
         # Whom else it answers is asked of an endpoint a client may be handed; one reached

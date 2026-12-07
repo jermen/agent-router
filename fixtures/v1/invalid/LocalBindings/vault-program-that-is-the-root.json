@@ -1,0 +1,12 @@
+{
+  "why": "The root directory is no program, and every workspace would lie in it.",
+  "base": "laptop-own-sources.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/vault/program",
+      "value": "/"
+    }
+  ],
+  "error": "String should match pattern"
+}

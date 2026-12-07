@@ -39,8 +39,8 @@ from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
 
 from .. import __version__
-from ..config.credentials import Secret, resolve
-from ..contracts.project import ChildProfile, EndpointBinding, ToolProfile
+from ..config.credentials import CredentialError, Secret, resolve
+from ..contracts.project import ChildProfile, EndpointBinding, LocalBindings, ToolProfile
 from . import relay
 from .admission import Admission, Terms
 from .audit import Audit, FileAudit
@@ -75,9 +75,37 @@ READS = types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
 __all__ = ["Desk", "Tools", "given", "installation", "interpreter"]
 
 
-def _secret(binding: EndpointBinding) -> Secret | None:
-    """An endpoint's credential, read now. A binding without one has none."""
-    return None if binding.credential is None else resolve(binding.credential)
+def reader(
+    bindings: Callable[[], LocalBindings | None],
+) -> Callable[[EndpointBinding], Secret | None]:
+    """How an endpoint's credential is read now, with this machine's bindings as they are now.
+
+    A binding without a credential has none. A ``vault:`` reference is read by
+    the program the bindings name, run for this reading (ADR 0027). One that
+    is not read is said in the supervisor's log, with the endpoint, its
+    reference (the operator's own words) and the way it failed, never a value;
+    the endpoint is then not used (``Admission.look``).
+    """
+
+    def read(binding: EndpointBinding) -> Secret | None:
+        if binding.credential is None:
+            return None
+        try:
+            return resolve(binding.credential, bindings=bindings())
+        except CredentialError as error:
+            log.warning(
+                "endpoint %s: its credential %s was not read: %s",
+                binding.name,
+                binding.credential,
+                error,
+            )
+            raise
+
+    return read
+
+
+#: An endpoint's credential, read without bindings: a ``vault:`` one is not read.
+_secret = reader(lambda: None)
 
 
 def _peer(connection: socket.socket) -> int | None:
@@ -121,11 +149,36 @@ class Tools:
     def of_state(
         cls,
         state_dir: Path,
-        endpoints: Callable[[], Sequence[EndpointBinding]],
+        bindings: Callable[[], LocalBindings],
         clock: Callable[[], datetime],
     ) -> Tools:
-        """The tools of a supervisor whose log is ``AUDIT_FILE`` in its state directory."""
-        return cls(endpoints, lambda: FileAudit(state_dir / AUDIT_FILE), clock)
+        """The tools of a supervisor whose log is ``AUDIT_FILE`` in its state directory: the
+        endpoints of this machine's bindings as they are now, each credential read with them.
+
+        One decision reads the bindings once (``Admission.look`` asks for the
+        endpoints first, then reads each credential, in one thread): every
+        credential of it is read with the bindings its endpoints came from, a
+        ``vault:`` one by the program those bindings name. A reload is the
+        next decision's, whole.
+        """
+        taken = threading.local()
+
+        def endpoints() -> Sequence[EndpointBinding]:
+            now = bindings()
+            taken.bindings = now
+            return now.endpoints
+
+        def held() -> LocalBindings | None:
+            # A reading in a thread that took no endpoints has no bindings: no vault is read.
+            found: LocalBindings | None = getattr(taken, "bindings", None)
+            return found
+
+        return cls(
+            endpoints,
+            lambda: FileAudit(state_dir / AUDIT_FILE),
+            clock,
+            secret=reader(held),
+        )
 
     def reached(self, profile: ToolProfile) -> bool:
         """Whether a source of the person's is bound for a profile now. No credential is read."""

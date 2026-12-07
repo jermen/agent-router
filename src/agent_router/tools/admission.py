@@ -180,8 +180,11 @@ class Admission:
         values: dict[str, Secret | None] = {}
         unread: set[str] = set()
         for binding in endpoints:
-            if binding.credential is None:
-                # Nothing to read, and nobody is asked for it.
+            if binding.credential is None or misbound(binding) is not None:
+                # Nothing to read, and nobody is asked for it. The credential of an endpoint
+                # that is not used (``misbound``: a vault value that would be given to
+                # another program, a plain connection to another machine) is not read at
+                # all, and no vault program is run for nothing.
                 values[binding.name] = None
                 continue
             try:

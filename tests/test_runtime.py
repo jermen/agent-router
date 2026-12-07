@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import json
 import os
+import resource
 import signal
 import stat
 import subprocess
@@ -133,6 +134,75 @@ def test_a_program_that_is_not_there_is_said_to_be_so(tmp_path: Path) -> None:
     assert ended.all_ended and ended.exit is None
 
 
+def test_a_run_is_supervised_whatever_descriptors_its_caller_holds(tmp_path: Path) -> None:
+    """The supervisor is handed its pipes by number, and the router may hold a thousand files
+    by then: one past what ``select`` takes is no reason for a run not to start."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1200:
+        pytest.skip("this machine allows fewer than 1200 open files")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1200), hard))
+    held: list[int] = []
+    try:
+        while not held or held[-1] < 1100:
+            held.append(os.open(os.devnull, os.O_RDONLY))
+        ended, lines = ran(tmp_path, "print('started')")
+    finally:
+        for handle in held:
+            os.close(handle)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    assert (ended.how, ended.exit, ended.left, lines) == ("exited", 0, 0, [b"started"])
+
+
+def test_a_supervisor_that_is_not_reaped_in_time_does_not_hold_its_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every wait of the caller has an end: a supervisor that is not reaped by then is left to
+    a thread of its own, and nothing of how the run ended is said to be known."""
+    waited: list[float | None] = []
+    wait = subprocess.Popen.wait
+
+    def stuck(self: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        waited.append(timeout)
+        if timeout is not None:
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return wait(self)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", stuck)
+    ended, _ = ran(tmp_path, "print('hi')")
+    assert ended.left is None and not ended.all_ended
+    for reaper in [one for one in threading.enumerate() if one.name == "reap-supervisor"]:
+        reaper.join(10)
+    assert waited == [5, 5, None]
+    # No thread can be started for it: the run still ends, its pipes closed, and a later run
+    # reaps it.
+    start = threading.Thread.start
+
+    def refused(self: threading.Thread) -> None:
+        if self.name == "reap-supervisor":
+            raise RuntimeError("can't start new thread")
+        start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", refused)
+    handles = len(os.listdir("/proc/self/fd"))
+    ended, _ = ran(tmp_path, "print('hi')")
+    assert ended.left is None and len(os.listdir("/proc/self/fd")) == handles
+    assert len(process._LEFT) == 1
+    monkeypatch.undo()
+    ended, _ = ran(tmp_path, "print('hi')")
+    assert ended.all_ended and process._LEFT == []
+    # Whatever ends the waiting for it, the run's pipes are closed.
+
+    def interrupted(self: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupted)
+    handles = len(os.listdir("/proc/self/fd"))
+    with pytest.raises(KeyboardInterrupt):
+        ran(tmp_path, "print('hi')")
+    monkeypatch.undo()
+    assert len(os.listdir("/proc/self/fd")) == handles
+
+
 def test_only_what_the_bounds_allow_is_read(tmp_path: Path) -> None:
     # All a program may print.
     ended, lines = ran(
@@ -171,6 +241,16 @@ def test_only_what_the_bounds_allow_is_read(tmp_path: Path) -> None:
     )
     assert ended.how == "exited" and ended.error_output.endswith("the end")
     assert len(ended.error_output) == 100
+    # And of nothing to keep, nothing: a vault program's is read and dropped (ADR 0027).
+    ended, _ = ran(
+        tmp_path,
+        """
+        import sys
+        sys.stderr.write("what it said on the side")
+        """,
+        error_bytes=0,
+    )
+    assert ended.how == "exited" and ended.error_output == ""
 
 
 # --- everything it started ends with it ----------------------------------------------------------
@@ -1471,9 +1551,10 @@ def test_a_dispatch_runs_on_the_client_and_login_this_machine_binds(tmp_path: Pa
 def test_runtime_check_asks_each_models_client_on_this_machine(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from test_config import BINDINGS_FILE, _install
+    from test_config import BINDINGS_FILE, REGISTRY_FILE, _install, vault_program, vault_seen
 
     from agent_router import cli
+    from agent_router.config.credentials import GIVEN_AWAY
 
     machine = _install(tmp_path / "machine", "gateway.yaml", "alice")
     claude = clients.claude(tmp_path / "claude")
@@ -1508,6 +1589,26 @@ def test_runtime_check_asks_each_models_client_on_this_machine(
     assert capsys.readouterr().out.splitlines()[-1] == "1 of 1 model(s) ready to run here"
     assert cli.main([*asked, "--model", "nobody"]) == 2
     assert "no model nobody" in capsys.readouterr().err
+    # A key in Vault: a run would give it to the client, and a vault value is given to no other
+    # program. Refused, and the operator's program is not run for it (ADR 0027).
+    vault = vault_program(tmp_path / "vault", "print('a-key-of-the-store-0001')\n")
+
+    def keyed(registry: dict[str, Any]) -> None:
+        registry["models"][0]["auth"] = {
+            "mode": "api_key",
+            "credential": "vault:kv/data/team/anthropic#api_key",
+        }
+        registry["models"][0]["cost"] = clients.entry("claude-sonnet", key=True).model_dump(
+            mode="json"
+        )["cost"]
+
+    machine.rewrite(REGISTRY_FILE, keyed)
+    machine.rewrite(BINDINGS_FILE, lambda bindings: bindings.update(vault={"program": str(vault)}))
+    assert cli.main([*asked, "--model", "claude-sonnet"]) == 1
+    said = capsys.readouterr()
+    assert f"FAIL claude-sonnet: {GIVEN_AWAY}" in said.err
+    assert "a-key-of-the-store" not in said.out + said.err
+    assert vault_seen(vault) == []
     # Without a client bound for an adapter, its models cannot run here.
     machine.rewrite(BINDINGS_FILE, lambda bindings: bindings.update(runtimes=[]))
     assert cli.main([*asked, "--model", "gpt-codex"]) == 1

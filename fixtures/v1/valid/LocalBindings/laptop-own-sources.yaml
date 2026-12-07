@@ -19,7 +19,8 @@ endpoints:
   transport: streamable_http
   url: http://127.0.0.1:8180/mcp
   through_router: true
-# OpenViking's own endpoint, behind her key.
+# OpenViking's own endpoint, behind her key, read from her Vault by her program at each
+# use (ADR 0027).
 - name: openviking
   profiles:
   - router
@@ -29,7 +30,7 @@ endpoints:
   server: openviking
   transport: streamable_http
   url: https://openviking.example/mcp
-  credential: env:OPENVIKING_API_KEY
+  credential: vault:kv/data/alice/openviking#api_key
   through_router: true
 accounts:
 - name: alice-claude
@@ -38,3 +39,8 @@ accounts:
   credential: native:alice-claude
   home: /home/alice
 state_dir: /home/alice/.local/state/agent-router
+# The program that reads a vault: reference: it logs in to Vault by itself and prints the
+# field it is asked for (ADR 0027).
+vault:
+  program: /home/alice/bin/vault-field
+  timeout_seconds: 15

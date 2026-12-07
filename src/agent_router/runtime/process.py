@@ -208,6 +208,7 @@ def run(
     that end, whatever the client's status (``timeout``, ``interrupted``).
     """
     began = time.monotonic()
+    _reap_left()
     stopped = _stopped(cancel, limits, began)
     if stopped is not None:
         return _not_begun(stopped, began)
@@ -341,7 +342,8 @@ def run(
                     lines.take(chunk)
                 elif key.data == "err":
                     kept_error += chunk
-                    del kept_error[: -limits.error_bytes]
+                    # Its end, and nothing at all when nothing is to be kept.
+                    del kept_error[: max(0, len(kept_error) - limits.error_bytes)]
                 elif len(said_at_end) < 1 << 16:
                     said_at_end += chunk
         if not lines.over:
@@ -361,18 +363,27 @@ def run(
         child.stdout.close()
         child.stderr.close()
         killed = False
+        #: The supervisor could not be reaped in time: nothing of the run is known to have ended.
+        unreaped = False
         try:
-            child.wait(timeout=5 if lost_hold is None else patience)
-        except subprocess.TimeoutExpired:
-            killed = True
-            child.kill()
-            child.wait()
-        if lost_hold is not None and not killed:
-            # The supervisor ended by itself: what it said is in the pipe.
-            with contextlib.suppress(OSError):
-                while len(said_at_end) < 1 << 16 and (chunk := os.read(status_read, 1 << 16)):
-                    said_at_end += chunk
-        os.close(status_read)
+            try:
+                child.wait(timeout=5 if lost_hold is None else patience)
+            except subprocess.TimeoutExpired:
+                killed = True
+                child.kill()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    # Whatever holds it, the caller is not held with it.
+                    unreaped = True
+                    _reap_later(child)
+            if lost_hold is not None and not killed:
+                # The supervisor ended by itself: what it said is in the pipe.
+                with contextlib.suppress(OSError):
+                    while len(said_at_end) < 1 << 16 and (chunk := os.read(status_read, 1 << 16)):
+                        said_at_end += chunk
+        finally:
+            os.close(status_read)
 
     told: dict[str, object] = {}
     try:
@@ -393,6 +404,14 @@ def run(
     # The supervisor's word on why the client ended. One that did not end by itself was ended:
     # by the supervisor's own time, or by whatever stopped the supervisor.
     ended_by = text("ended")
+    left: int | None
+    if unreaped:
+        left = None
+    elif "refused" in told or "unstarted" in told:
+        # A supervisor that started nothing left nothing.
+        left = 0
+    else:
+        left = number("left")
     if how == "exited" and "ended" in told and ended_by != "exited":
         how = "timeout" if ended_by == "deadline" else "interrupted"
     return Ended(
@@ -401,13 +420,34 @@ def run(
         signal=number("signal"),
         unstarted=text("unstarted"),
         unstarted_errno=number("errno"),
-        # A supervisor that started nothing left nothing.
-        left=0 if ("refused" in told or "unstarted" in told) else number("left"),
+        left=left,
         refused=text("refused"),
         unread=lines.failed or lost_hold,
         error_output=bytes(kept_error).decode("utf-8", "replace"),
         seconds=round(time.monotonic() - began, 3),
     )
+
+
+#: Supervisors that were not reaped in time and had no thread to wait for them: each later
+#: run reaps those that have ended (``_reap_left``).
+_LEFT: list[subprocess.Popen[bytes]] = []
+_LEFT_LOCK = threading.Lock()
+
+
+def _reap_later(child: subprocess.Popen[bytes]) -> None:
+    """Have a supervisor reaped when it ends, by a thread of its own, or, when none can be
+    started now, by the next run."""
+    try:
+        threading.Thread(target=child.wait, name="reap-supervisor", daemon=True).start()
+    except RuntimeError:
+        with _LEFT_LOCK:
+            _LEFT.append(child)
+
+
+def _reap_left() -> None:
+    """Reap each supervisor left to a later run that has ended by now."""
+    with _LEFT_LOCK:
+        _LEFT[:] = [child for child in _LEFT if child.poll() is None]
 
 
 class _NotBegun(Exception):

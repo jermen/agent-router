@@ -767,6 +767,25 @@ class Broker:
                 )
             raise
         text = _text(answer)
+
+        def holds(released: str) -> bool:
+            # What the server sent, as it sent it (not a field the SDK fills in), and what is
+            # handed on: a model reads it (ADR 0027).
+            sent = answer.model_dump_json(by_alias=True, exclude_unset=True)
+            return secret is not None and (secret.within(sent) or secret.within(released))
+
+        async def withheld() -> Result:
+            # Not handed on, nor kept but by its end.
+            self._admission.forget(chosen.name)
+            return await done(
+                "unavailable",
+                "the answer holds the credential the endpoint was called with: withheld",
+                endpoint=chosen.name,
+                left=True,
+            )
+
+        if holds(text):
+            return await withheld()
         if answer.is_error:
             self._admission.forget(chosen.name)
             return await done(
@@ -803,5 +822,8 @@ class Broker:
                     left=True,
                 )
         if found is not None:
+            # Written again from what was read: the text handed on is held to it as well.
             text = found[1]
+            if holds(text):
+                return await withheld()
         return await done("ok", "the tool answered", endpoint=chosen.name, text=text, left=True)

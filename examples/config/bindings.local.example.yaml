@@ -21,6 +21,17 @@ projects:
 #   transport: streamable_http
 #   url: http://127.0.0.1:8180/mcp
 #   through_router: true
+# - name: openviking
+#   profiles: [router, planner, reviewer, worker]
+#   server: openviking
+#   transport: streamable_http
+#   url: https://openviking.example/mcp
+#   credential: vault:kv/data/me/openviking#api_key
+#   through_router: true
+# The program that reads a vault: reference at each use: it is given the path and
+# the field, logs in to Vault by itself and prints the field (ADR 0027).
+# vault:
+#   program: /home/me/bin/vault-field
 accounts:
 - name: me-claude
   runtime_adapter: claude-code

@@ -1,6 +1,6 @@
 # ADR 0009: Configuration loading, versions and reload
 
-Status: accepted (TCD-63); a project bound by a directory is read from the operator's files instead ([ADR 0019](0019-a-project-the-operator-holds.md)); amended by [ADR 0024](0024-a-run-without-project-documents.md): the trusted policy may name a default project, whose documents the router makes
+Status: accepted (TCD-63); a project bound by a directory is read from the operator's files instead ([ADR 0019](0019-a-project-the-operator-holds.md)); amended by [ADR 0024](0024-a-run-without-project-documents.md): the trusted policy may name a default project, whose documents the router makes; amended by [ADR 0027](0027-a-vault-reference-is-read-by-the-operator-s-program.md): a `vault:` reference is read by a program the local bindings name
 
 ## Context
 
@@ -477,7 +477,13 @@ comes from a model qualified as a reviewer up to the run's final risk.
 `config.credentials.resolve` turns a reference into a value at the moment of use.
 `env:` and `file:` are built in; a credential file is its owner's alone. `vault:`
 and `keyring:` are looked up by a store the installation plugs in. `native:`
-cannot be resolved: the login stays inside the vendor's client. A resolved value
+cannot be resolved: the login stays inside the vendor's client.
+
+*Amended by ADR 0027 (TCD-103), 2026-12-07.* `vault:` has a store of the
+router's own: a program the local bindings name by its whole path
+(`LocalBindings.vault`), run at each use with the reference's path and field
+and walked as the operator's own first. No store is plugged in as code.
+`keyring:` still has none. A resolved value
 hides itself in `repr` and in messages. Readiness (`config check --readiness`)
 says which references do not resolve and which login homes are missing or
 somebody else's.
@@ -507,7 +513,7 @@ somebody else's.
 | Choice | Owner | Constraint until decided |
 | --- | --- | --- |
 | The adapters behind `ADAPTERS`; whether the vendor's client is signed in under a bound login | TCD-64 | The table lists what an entry may name. An adapter never reads a login; it starts the vendor's client under the bound account's home. Configuration can check the declared account and its binding, not which account the vendor's client is signed in to: before a native dispatch, the adapter verifies through the vendor's supported interface that the current session belongs to the admitted account and refuses the dispatch if it cannot establish that identity. Done in TCD-64: an account binding names the account it admits (`identity`), and the adapters ask the client whom the login is before every dispatch (ADR 0014). |
-| Stores for `vault:` and `keyring:` references | TCD-64 | A store is a function from a reference to a value, given to `resolve`; no value is cached or logged. |
+| Stores for `vault:` and `keyring:` references | TCD-64; `vault:` decided in ADR 0027 (TCD-103) | A store is a function from a reference to a value, given to `resolve`; no value is cached or logged. `vault:` is read by the operator's program (ADR 0027); `keyring:` has no store. |
 | Keeping pinned registry and policy versions across a restart; moving the version log into the ledger | TCD-69 | A run is recorded from one `RunConfiguration`, in the mode of that pin, and continues only on its pinned versions. It is refreshed immediately before every dispatch, the first included, and a run that `refresh` does not return is not dispatched. Comparing and recording versions stays one transaction with its three outcomes. What a decision needs to be made again is kept with the run: the accepted policy and the pinned registry, with the first record that names a restricted policy (`3/1/4`) the trusted policy of the restricting version, and with the first gate decision that names a registry in force (`GateDecision.registry_in_force`) that registry. The decision itself carries the models whose login was missing. A replay puts the inputs together as `Configuration.decided_on` does, for the identity the ledger recorded from the run's pin and for no other, and refuses when a version a record names is not kept. A refusal that names inputs which were not the run's (`GateDecision.foreign_inputs`) is kept as recorded and never replayed. |
 | Deciding the hand-over | TCD-71 | The gate is asked with `RunConfiguration.gate_inputs` of a run refreshed for the decision, never with inputs put together another way. The decision it records names the registry in force and the missing logins; the refusal of a dispatch that was within the pins and is not allowed now says so. |
 | Matching risk floors, keyword floors included, and assessing risk again | Decided in ADR 0015 (TCD-67): `intake.floors`, `intake.assess`; assessing again at the points the ledger knows is TCD-69 | Floors are read from `EffectivePolicy.floors()`: each rule matches for itself and is recorded with its `revision`. An assessment states the name of the policy in force (`policy.version`); when that name changes, the risk is assessed again before the gate is asked. |

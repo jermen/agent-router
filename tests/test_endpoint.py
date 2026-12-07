@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -687,3 +688,198 @@ def test_an_inventory_is_of_the_credential_it_was_read_with() -> None:
         assert anyio.run(of, binding).served == ("host_get",) and fake.listings == 3
     # Nothing of a value is what a reading is kept under.
     assert "right" not in repr(vars(kept))
+
+
+@pytest.mark.parametrize(
+    "value", ["a-token-with-a-space-at-its-end ", "a-token-with-ä-letter", "a token with spaces"]
+)
+def test_a_credential_a_header_cannot_carry_is_refused_before_anything_is_sent(
+    value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The library that refuses a header says the whole value in its error, and its debug log
+    writes that down: the value is judged first, and nothing is made with it (ADR 0027)."""
+    binding = EndpointBinding.parse(
+        {
+            "name": "own-gateway",
+            "profiles": ["worker"],
+            "transport": "streamable_http",
+            "url": "http://127.0.0.1:9/mcp",
+            "through_router": True,
+        }
+    )
+
+    async def work(session: Session) -> None:
+        raise AssertionError("nothing is asked")
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(EndpointError) as refused:
+        anyio.run(lambda: endpoint.use(binding, Secret(value), work, timeout=5.0))
+    assert "has a credential that an Authorization header cannot carry" in str(refused.value)
+    assert value.strip() not in str(refused.value) + caplog.text
+
+
+@pytest.mark.parametrize("transport", ["streamable_http", "sse"])
+def test_no_log_record_holds_a_credential_of_a_connection_that_is_open(
+    transport: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The SDK logs what a server sends before the router reads it (over SSE each message, at
+    debug level; over Streamable HTTP the session's ID, at info level): a record that holds the
+    credential of a connection still open is not let through, whichever of several connections
+    open at once it is (ADR 0027)."""
+    one, two = "first-stand-in-token-0004", "second-stand-in-token-0005"
+    serve = http if transport == "streamable_http" else sse
+    said = logging.getLogger(f"mcp.client.{transport}")
+
+    def binding(url: str) -> EndpointBinding:
+        return bound(url, transport=transport)
+
+    with (
+        serve(Fake({f"tool_{one}": echo}), one) as first,
+        serve(Fake({"host_get": echo}), two) as second,
+        caplog.at_level(logging.DEBUG),
+    ):
+
+        async def innermost(session: Session) -> list[str]:
+            listed = await names(session)
+            # And a logger that is made while they are open.
+            later = logging.getLogger(f"agent_router.test.{transport}.{len(caplog.records)}")
+            for record in (said.info, said.debug, later.warning):
+                record("Received session ID: %s", one)
+                record("Received session ID: %s", two)
+            said.info("a record with no credential in it")
+            return listed
+
+        async def inner(session: Session) -> list[str]:
+            # The same credential once more, for a while: it is still held when that ends.
+            listed = await endpoint.use(binding(first), Secret(one), innermost, timeout=10.0)
+            said.debug("again: %s", one)
+            return [*listed, *await names(session)]
+
+        async def outer(session: Session) -> list[str]:
+            return [
+                *await names(session),
+                *await endpoint.use(binding(second), Secret(two), inner, timeout=10.0),
+            ]
+
+        listed = anyio.run(lambda: endpoint.use(binding(first), Secret(one), outer, timeout=10.0))
+    assert listed == [f"tool_{one}", f"tool_{one}", "host_get"]
+    kept = [record.getMessage() for record in caplog.records]
+    assert "a record with no credential in it" in kept
+    assert not [message for message in kept if one in message or two in message]
+
+
+def test_a_connection_that_did_not_start_holds_no_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """However the start of a connection ends (a failure, an interruption), the value it was
+    to be made with is held no longer, and one that another connection holds stays held."""
+    value = "stand-in-token-0007"
+    fake = Fake({"host_get": echo})
+    held: list[list[str]] = []
+    #: What the next start of a connection meets, right after its value is held.
+    meets: list[BaseException] = []
+
+    class Timer:
+        """``anyio`` as the endpoint's module sees it, with a timer that may fail."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(anyio, name)
+
+        @staticmethod
+        def fail_after(seconds: float) -> Any:
+            if meets:
+                raise meets.pop()
+            return anyio.fail_after(seconds)
+
+    monkeypatch.setattr(endpoint, "anyio", Timer())
+
+    def now() -> list[str]:
+        return sorted(secret.reveal() for secret in endpoint._UNSAID.values())
+
+    with http(fake, value) as url:
+
+        async def outer(session: Session) -> None:
+            held.append(now())
+            meets.append(RuntimeError("no timer"))
+            with pytest.raises(EndpointError):
+                await endpoint.use(bound(url), Secret(value), names, timeout=5.0)
+            held.append(now())
+            meets.append(KeyboardInterrupt())
+            with pytest.raises(KeyboardInterrupt):
+                await endpoint.use(bound(url), Secret(value), names, timeout=5.0)
+            held.append(now())
+
+        anyio.run(lambda: endpoint.use(bound(url), Secret(value), outer, timeout=5.0))
+    assert held == [[value]] * 3 and now() == []
+
+
+def test_a_handler_made_while_a_connection_is_open_writes_no_credential_of_it(
+    tmp_path: Path,
+) -> None:
+    """A logger with a handler of its own, made while the connection is open, and a field a
+    caller adds that only the handler's format writes: neither writes the value. The record is
+    written as withheld, so the event is not lost, and one that holds no value is as it was."""
+    value = "stand-in-token-0008"
+    fake = Fake({"host_get": echo})
+    written = tmp_path / "written.log"
+
+    async def work(session: Session) -> list[str]:
+        logger = logging.getLogger("agent_router.test.made-while-open")
+        logger.propagate = False
+        handler = logging.FileHandler(written)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(message)s [%(detail)s]"))
+        logger.addHandler(handler)
+        try:
+            logger.warning("housekeeping of %s", value, extra={"detail": "none"})
+            logger.warning("housekeeping", extra={"detail": f"Bearer {value}"})
+            logger.warning("housekeeping", extra={"detail": "nothing of it"})
+        finally:
+            logger.removeHandler(handler)
+            handler.close()
+        return await names(session)
+
+    with http(fake, value) as url:
+        assert asked(bound(url), Secret(value), work) == ["host_get"]
+    lines = written.read_text().splitlines()
+    withheld = "a log record was withheld: it held the credential of a connection that is open"
+    assert lines[:2] == [f"WARNING {withheld} [(withheld)]"] * 2
+    assert lines[2] == "WARNING housekeeping [nothing of it]"
+    assert value not in written.read_text()
+
+
+def test_a_stdio_endpoint_with_a_credential_writes_nothing_to_the_router_s_standard_error(
+    tmp_path: Path,
+) -> None:
+    """Its standard error would be the router's own, which is the supervisor's log: with a
+    credential, it is ``/dev/null``; without one, it is the router's as before."""
+    script = STDIO[1]
+    noted = tmp_path / "standard-error"
+    start = (
+        f"import os, runpy, sys; sys.path.insert(0, {str(Path(script).parent)!r}); "
+        f"open({str(noted)!r}, 'w').write(os.readlink('/proc/self/fd/2')); "
+        f"sys.argv = [{script!r}, *sys.argv[1:]]; runpy.run_path({script!r}, run_name='__main__')"
+    )
+    command = [STDIO[0], "-c", start, "ZABBIX_API_TOKEN"]
+    secret = bound(
+        transport="stdio",
+        command=command,
+        server="zabbix",
+        credential="env:TOKEN",
+        credential_env="ZABBIX_API_TOKEN",
+    )
+    assert asked(secret, RIGHT) == ["echo", "slow"]
+    assert noted.read_text() == os.devnull
+    assert asked(bound(transport="stdio", command=command, server="zabbix"), None) == [
+        "echo",
+        "slow",
+    ]
+    assert noted.read_text() != os.devnull
+
+
+def test_a_label_the_router_keeps_a_tool_under_is_not_taken_for_the_credential() -> None:
+    """The router keeps each tool under its own labels (``name``, ``description``,
+    ``schema``): a credential that is one of them is not found in what the server lists."""
+    fake = Fake({"host_get": echo})
+    with http(fake, "schema") as url:
+        assert anyio.run(
+            lambda: inventory.read(bound(url), Secret("schema"), now=NOW, timeout=5.0)
+        ).served == ("host_get",)

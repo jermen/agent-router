@@ -1289,6 +1289,27 @@ class RuntimeBinding(Contract):
         return self
 
 
+class VaultBinding(Contract):
+    """How this machine reads a ``vault:`` reference: a program of the operator's (ADR 0027).
+
+    The program is named by its whole path and never looked up on a ``PATH``.
+    It is given the reference's path and field as two arguments, and what it
+    prints is the value. It finds its own login to the store; the router holds
+    none of it.
+    """
+
+    #: A file, and so a name besides slashes: the root directory is no program.
+    program: Annotated[str, StringConstraints(pattern=r"[^/]")]
+    #: How long the program has to print the value, in seconds. Absent: 10.
+    timeout_seconds: int | None = Field(default=None, ge=1, le=60, exclude_if=absent)
+
+    @model_validator(mode="after")
+    def _canonical(self) -> Self:
+        if not is_canonical_path(self.program):
+            raise ValueError("the vault program is named by its whole path")
+        return self
+
+
 class LocalBindings(VersionedContract):
     """Machine-local, never committed and never sent to a model."""
 
@@ -1307,6 +1328,9 @@ class LocalBindings(VersionedContract):
     #: it, is that user there (ADR 0024). Absent or false: a directory its group may
     #: write to is refused.
     private_groups: bool | None = Field(default=None, exclude_if=absent)
+    #: The program that reads a ``vault:`` reference on this machine (ADR 0027). Absent: a
+    #: ``vault:`` reference is not read here.
+    vault: VaultBinding | None = Field(default=None, exclude_if=absent)
 
     @model_validator(mode="after")
     def _sound(self) -> Self:

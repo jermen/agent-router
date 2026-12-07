@@ -20,6 +20,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
+from ..config.credentials import vault_held_back
 from ..contracts.project import EffectivePolicy, EndpointBinding, ToolProfile
 from ..contracts.tools import RESERVED_SERVER, canonical, reserved
 from .endpoint import protected
@@ -168,6 +169,12 @@ def misbound(binding: EndpointBinding) -> str | None:
             "it is a group endpoint of a gateway: its credential reaches everything the "
             "gateway serves at the default endpoint, and a group can show a tool under "
             "another name. Bind the gateway's default endpoint (/mcp)"
+        )
+    if vault_held_back(binding):
+        # Its value would be in a server's environment or a client's configuration (ADR 0027).
+        return (
+            "its credential is a vault: reference, and a vault value is given to no program "
+            "on this machine: only an endpoint reached through the router over HTTP has one"
         )
     if binding.through_router:
         if binding.url is not None and not protected(binding.url):

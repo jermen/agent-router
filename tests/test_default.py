@@ -661,6 +661,30 @@ def test_the_router_s_credentials_and_sockets_are_no_workspace_of_the_default(
     assert "router's own directories" in str(_refused(installation, home / ".local"))
 
 
+def test_the_program_that_reads_the_router_s_vault_credentials_is_in_no_workspace(
+    tmp_path: Path,
+) -> None:
+    """A run could change the program that reads the router's ``vault:`` credentials, and so
+    decide what the router runs to read them: no workspace holds it (ADR 0027)."""
+    installation = _defaulted(tmp_path)
+    tools = _notes(tmp_path / "tools")
+    (tools / "vault-field").write_text("#!/bin/sh\n")
+    installation.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings.update(vault={"program": str(tools / "vault-field")}),
+    )
+    refused = _refused(installation, tools)
+    assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    assert "router's own directories" in str(refused)
+    assert _pin(installation, _notes(tmp_path / "plain")).directory
+    # Nor by another name: a hard link to it has no path to compare.
+    copies = _notes(tmp_path / "copies")
+    os.link(tools / "vault-field", copies / "kept")
+    refused = _refused(installation, copies)
+    assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    assert "by another name" in str(refused)
+
+
 def test_a_credential_is_protected_where_the_kernel_finds_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

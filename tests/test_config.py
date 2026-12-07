@@ -10,10 +10,14 @@ import copy
 import fcntl
 import json
 import os
+import pwd
 import secrets
 import stat
 import subprocess
+import sys
+import tempfile
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -25,7 +29,7 @@ import yaml
 from conftest import ROOT
 from pydantic import ValidationError
 
-from agent_router import cli
+from agent_router import basics, cli
 from agent_router.config import (
     BINDINGS_FILE,
     POLICY_FILE,
@@ -40,11 +44,13 @@ from agent_router.config import (
     MemoryVersionLog,
     Refused,
     RunConfiguration,
+    credentials,
     load,
     readiness_problems,
     resolve_credential,
 )
 from agent_router.config import repository as git_reader
+from agent_router.config.credentials import GIVEN_AWAY, UNSENDABLE, UNUSED
 from agent_router.config.documents import MAX_BYTES, content_digest, decode, parse
 from agent_router.config.repository import toplevel
 from agent_router.config.store import VERSION_LOG_FILE
@@ -70,7 +76,9 @@ from agent_router.contracts import (
 )
 from agent_router.contracts.identity import ConfigVersions, Lineage, RunIdentity
 from agent_router.contracts.lifecycle import Caller, LedgerError, ReferenceStore
+from agent_router.contracts.project import LocalBindings
 from agent_router.contracts.registry import ModelEntry
+from agent_router.runtime import process
 
 VALID = ROOT / "fixtures/v1/valid"
 INTERACTIVE = UseMode.PERSONAL_INTERACTIVE
@@ -2166,12 +2174,633 @@ def test_a_reference_that_cannot_be_resolved_says_so_without_a_value(
         resolve_credential(reference, environ={})
 
 
+# --- a vault reference, read by the operator's program (ADR 0027) ------------------------------
+
+#: Made here at run time: nothing in the repository reads like a credential.
+_ACCOUNT = credentials._account
+VAULT_VALUE = "-".join(("value", "of", "a", "stand-in", "vault", "0123456789"))
+VAULT_REFERENCE = "vault:kv/data/team/openviking#api_key"
+
+
+def vault_program(directory: Path, body: str | None = None, *, mode: int = 0o700) -> Path:
+    """A stand-in for the operator's vault program, in a directory of its own.
+
+    It notes what it was started with beside itself (``vault_seen``), then does
+    ``body``, or prints ``VAULT_VALUE`` with a line end.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    program = directory / "vault-field"
+    notes = directory / "vault-field.seen"
+    program.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, os, subprocess, sys, time\n"
+        f"with open({str(notes)!r}, 'a') as notes:\n"
+        "    notes.write(json.dumps({'arguments': sys.argv[1:], 'environment': dict(os.environ),"
+        " 'directory': os.getcwd(), 'input': sys.stdin.read()}) + '\\n')\n"
+        + (body if body is not None else f"print({VAULT_VALUE!r})\n"),
+        encoding="utf-8",
+    )
+    program.chmod(mode)
+    return program
+
+
+def vault_seen(program: Path) -> list[dict[str, Any]]:
+    """Every start of a stand-in vault program, in order."""
+    notes = program.with_name(program.name + ".seen")
+    if not notes.exists():
+        return []
+    return [json.loads(line) for line in notes.read_text(encoding="utf-8").splitlines()]
+
+
+def _bindings(program: Path | str, **more: Any) -> LocalBindings:
+    document = _fixture("LocalBindings", "gateway.yaml")
+    document["vault"] = {"program": str(program), **more.pop("vault", {})}
+    document.update(more)
+    return LocalBindings.parse(document)
+
+
+def test_a_vault_reference_is_read_by_the_operator_s_program_at_each_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = tmp_path / "value"
+    value.write_text("first-value-0001\n", encoding="utf-8")
+    program = vault_program(tmp_path / "bin", f"print(open({str(value)!r}).read().strip())\n")
+    bindings = _bindings(program)
+    # Whoever started the router has a Vault login of its own: it is not the program's.
+    monkeypatch.setenv("VAULT_TOKEN", "the-front-end-s-own")
+    monkeypatch.setenv("AGENT_ROUTER_RUN", "something of a run's")
+
+    secret = resolve_credential(VAULT_REFERENCE, bindings=bindings)
+    assert secret.reveal() == "first-value-0001"
+    # Rotated in the store: the next use reads the new value, nothing is cached.
+    value.write_text("second-value-0002\n", encoding="utf-8")
+    assert resolve_credential(VAULT_REFERENCE, bindings=bindings).reveal() == "second-value-0002"
+
+    [first, second] = vault_seen(program)
+    # The path and the field as two arguments, nothing on its input, from the root.
+    assert first["arguments"] == ["kv/data/team/openviking", "api_key"]
+    assert first["input"] == "" and first["directory"] == "/"
+    # Its environment is the router's few words, and nothing of whoever started the router.
+    environment = first["environment"]
+    assert set(environment) <= {"PATH", "HOME", "LANG", "USER", "LOGNAME"}
+    assert environment["PATH"] == basics.PATH and environment["LANG"] == "C.UTF-8"
+    assert environment["HOME"] == basics.home_of(os.environ)
+    assert second["environment"] == environment
+
+
+@pytest.mark.parametrize(
+    ("rest", "message"),
+    [
+        ("kv/data/team/openviking", "names its field"),
+        ("-kv/data#api_key", "each name of it beginning"),
+        ("kv/data/team#-api_key", "each name of it beginning"),
+        ("kv//team#api_key", "each name of it beginning"),
+        ("/kv/team#api_key", "each name of it beginning"),
+        ("kv/team/#api_key", "each name of it beginning"),
+        ("kv/team#api_key#more", "each name of it beginning"),
+        ("kv/team#", "each name of it beginning"),
+        ("kv/.hidden#api_key", "each name of it beginning"),
+        ("kv/team#api/key", "each name of it beginning"),
+    ],
+)
+def test_a_vault_reference_names_a_path_and_a_field_no_option_is_read_from(
+    tmp_path: Path, rest: str, message: str
+) -> None:
+    program = vault_program(tmp_path / "bin")
+    with pytest.raises(CredentialError, match=message):
+        resolve_credential(f"vault:{rest}", bindings=_bindings(program))
+    assert vault_seen(program) == []
+
+
+#: A vault program that prints the value and then fails, or fails in another way.
+FAILING = {
+    "exits": (
+        f"print({VAULT_VALUE!r}); sys.stderr.write({VAULT_VALUE!r}); sys.exit(3)",
+        "status 3",
+    ),
+    "signal": (f"print({VAULT_VALUE!r}, flush=True); os.kill(os.getpid(), 9)", "signal 9"),
+    "nothing": ("", "printed nothing"),
+    "a line end": ("print()", "printed nothing"),
+    "too much": ("sys.stdout.write('x' * 20000)", "more than 16384 bytes"),
+    "not text": ("sys.stdout.buffer.write(b'\\xff\\xfe' + b'abc')", "not UTF-8 text"),
+    "two lines": (f"print({VAULT_VALUE!r}); print('more')", "more than one line"),
+    "a control": (f"sys.stdout.write({VAULT_VALUE!r} + '\\r\\n')", "a control character"),
+    # Neither a control character nor a line end of the C library, and a line break all the same.
+    "a line separator": (f"print({VAULT_VALUE!r} + '\\u2028more')", "more than one line"),
+    "a paragraph separator": (f"print({VAULT_VALUE!r} + '\\u2029more')", "more than one line"),
+}
+
+
+@pytest.mark.parametrize("way", sorted(FAILING))
+def test_a_vault_program_that_fails_is_refused_with_its_reason_and_without_its_output(
+    tmp_path: Path, way: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    body, message = FAILING[way]
+    program = vault_program(tmp_path / "bin", body + "\n")
+    with pytest.raises(CredentialError, match=message) as refused:
+        resolve_credential(VAULT_REFERENCE, bindings=_bindings(program))
+    # Never what it printed, and never the reference: the error may reach a model.
+    assert VAULT_VALUE not in str(refused.value) and "kv/data" not in str(refused.value)
+    assert len(vault_seen(program)) == 1
+    # Its standard error went nowhere: not to the router's.
+    assert VAULT_VALUE not in "".join(capfd.readouterr())
+
+
+def _alive(pid: int) -> bool:
+    """Whether a process is there and not only a zombie waiting to be reaped."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+@pytest.mark.parametrize("closes", [False, True])
+def test_a_vault_program_that_does_not_finish_is_ended_with_what_it_started(
+    tmp_path: Path, closes: bool
+) -> None:
+    started = tmp_path / "bin" / "started"
+    # One that keeps printing nothing, and one that closed its output and stays.
+    body = (
+        # Not on the program's output: what holds it open is the program alone.
+        "child = subprocess.Popen(['/bin/sleep', '60'], stdout=subprocess.DEVNULL)\n"
+        f"open({str(started)!r}, 'w').write(str(child.pid))\n"
+        + ("os.close(1)\n" if closes else "")
+        + "time.sleep(60)\n"
+    )
+    program = vault_program(tmp_path / "bin", body)
+    began = time.monotonic()
+    with pytest.raises(CredentialError, match="did not finish within 1 s"):
+        resolve_credential(
+            VAULT_REFERENCE, bindings=_bindings(program, vault={"timeout_seconds": 1})
+        )
+    assert time.monotonic() - began < 10
+    pid = int(started.read_text())
+    deadline = time.monotonic() + 5
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(pid)
+
+
+#: An account that is not the test's, for a test run as root (``test_accounts``).
+_STAND_IN = 4242
+
+
+def test_a_vault_program_that_is_not_the_operator_s_alone_is_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(program: Path | str, message: str, **more: Any) -> None:
+        with pytest.raises(CredentialError, match=message) as error:
+            resolve_credential(VAULT_REFERENCE, bindings=_bindings(program, **more))
+        assert "kv/data" not in str(error.value)
+
+    refused(tmp_path / "nowhere" / "vault-field", "not used: it is not there")
+    refused(tmp_path / "vault-field-missing", "not used: it is not there")
+    program = vault_program(tmp_path / "bin")
+    # As root, the test's files are root's, which keep root's rule (TCD-96).
+    root = os.geteuid() == 0
+    # Writable by somebody else: the file, or a directory on the way to it.
+    program.chmod(0o702)
+    refused(program, "it is writable by others")
+    program.chmod(0o770)
+    refused(
+        program, "it is root's and writable by its group" if root else "it is writable by its group"
+    )
+    program.chmod(0o700)
+    (tmp_path / "bin").chmod(0o707)
+    refused(program, "a directory on the way is writable by others")
+    (tmp_path / "bin").chmod(0o770)
+    refused(
+        program,
+        "a directory of root's on the way is writable by its group"
+        if root
+        else "a directory on the way is writable by its group",
+    )
+    (tmp_path / "bin").chmod(0o700)
+    # A link, as the program or on the way to it: the bindings name the file itself.
+    (tmp_path / "link").symlink_to(program)
+    refused(tmp_path / "link", "it is a link")
+    (tmp_path / "way").symlink_to(tmp_path / "bin")
+    refused(tmp_path / "way" / "vault-field", "a name on the way to it is a link")
+    refused(tmp_path / "bin", "it is not a regular file")
+    refused(program / "more", "a name on the way to it is not a directory")
+    # Not executable: walked, and not started.
+    program.chmod(0o600)
+    refused(program, "could not be started")
+    program.chmod(0o700)
+    assert vault_seen(program) == []
+    # Somebody else's: a directory on the way, or the program in a directory nobody
+    # else may change a name of (``/tmp``, sticky).
+    if root:
+        # Root's is anybody's own here: somebody else's is what is given to another account.
+        os.chown(tmp_path / "bin", _STAND_IN, _STAND_IN)
+        refused(program, "a directory on the way is another user's")
+        os.chown(tmp_path / "bin", 0, 0)
+        with tempfile.NamedTemporaryFile(dir="/tmp", prefix="vault-field-") as lying:
+            Path(lying.name).chmod(0o700)
+            os.chown(lying.name, _STAND_IN, _STAND_IN)
+            refused(lying.name, "not used: it is another user's")
+    else:
+        others = os.geteuid() + 1
+        monkeypatch.setattr(os, "geteuid", lambda: others)
+        refused(program, "a directory on the way is another user's")
+        with tempfile.NamedTemporaryFile(dir="/tmp", prefix="vault-field-") as lying:
+            Path(lying.name).chmod(0o700)
+            refused(lying.name, "not used: it is another user's")
+        monkeypatch.undo()
+    assert resolve_credential(VAULT_REFERENCE, bindings=_bindings(program)).reveal() == VAULT_VALUE
+
+
+def test_a_group_of_the_router_s_user_s_alone_is_that_user_on_the_way_to_the_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = vault_program(tmp_path / "bin", mode=0o770)
+    (tmp_path / "bin").chmod(0o770)
+    if os.geteuid() == 0:
+        # Root's own keep root's rule, and root's group is never one of the user's alone
+        # (``test_a_program_of_root_s_that_its_group_may_write_is_not_run``): the way is
+        # walked as a stand-in user it is given to, with a group of the stand-in's (TCD-96).
+        for path in (tmp_path / "bin", program):
+            os.chown(path, _STAND_IN, _STAND_IN)
+        monkeypatch.setattr(git_reader.os, "geteuid", lambda: _STAND_IN)
+    # A group with nobody else in it, on a file system where the mode alone decides.
+    monkeypatch.setattr(git_reader, "_mount", lambda handle: ("ext4", frozenset({"rw"})))
+    monkeypatch.setattr(git_reader, "_mode_decides", lambda handle: None)
+    monkeypatch.setattr(git_reader.Accounts, "others_in", lambda self, gid: None)
+    # Without the operator's word it is a group all the same.
+    with pytest.raises(CredentialError, match="writable by its group$"):
+        resolve_credential(VAULT_REFERENCE, bindings=_bindings(program))
+    # With it (ADR 0024), the group is the user.
+    bound = _bindings(program, private_groups=True)
+    assert resolve_credential(VAULT_REFERENCE, bindings=bound).reveal() == VAULT_VALUE
+    # With somebody else in it, it is not; nor where more than the mode decides.
+    monkeypatch.setattr(git_reader.Accounts, "others_in", lambda self, gid: "bob is in it")
+    with pytest.raises(CredentialError, match="on the way is writable by its group, and bob"):
+        resolve_credential(VAULT_REFERENCE, bindings=bound)
+    (tmp_path / "bin").chmod(0o700)
+    with pytest.raises(CredentialError, match="it is writable by its group, and bob is in it"):
+        resolve_credential(VAULT_REFERENCE, bindings=bound)
+    monkeypatch.setattr(git_reader.Accounts, "others_in", lambda self, gid: None)
+    monkeypatch.setattr(git_reader, "_mode_decides", lambda handle: "it has an access list")
+    with pytest.raises(CredentialError, match="its group, and it has an access list"):
+        resolve_credential(VAULT_REFERENCE, bindings=bound)
+
+
+def test_a_program_of_root_s_that_its_group_may_write_is_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root's group is nobody's alone: a program of root's that it may write is refused, the
+    operator's word on groups or not."""
+    program = vault_program(tmp_path / "bin", mode=0o770)
+    real = os.fstat
+    mine = program.stat()
+
+    def as_root(handle: int) -> os.stat_result:
+        found = real(handle)
+        if (found.st_dev, found.st_ino) != (mine.st_dev, mine.st_ino):
+            return found
+        fields = list(found)
+        fields[4] = 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(git_reader.os, "fstat", as_root)
+    monkeypatch.setattr(git_reader.Accounts, "others_in", lambda self, gid: None)
+    with pytest.raises(CredentialError, match="it is root's and writable by its group"):
+        resolve_credential(VAULT_REFERENCE, bindings=_bindings(program, private_groups=True))
+
+
+def test_a_program_is_walked_only_by_a_canonical_whole_path() -> None:
+    for name in ("vault-field", "bin/vault-field", "/usr/bin/../bin/true", "/usr//bin/true", "/"):
+        assert git_reader.walk_program(name) == "it is not named by a canonical whole path"
+    assert git_reader.walk_program("/usr/bin/env") is None
+
+
+def test_a_vault_reference_without_a_program_bound_is_not_read() -> None:
+    bindings = LocalBindings.parse(_fixture("LocalBindings", "gateway.yaml"))
+    with pytest.raises(CredentialError, match="no vault program is bound"):
+        resolve_credential(VAULT_REFERENCE, bindings=bindings)
+    with pytest.raises(CredentialError, match="no vault program is bound"):
+        resolve_credential(VAULT_REFERENCE)
+    # ``keyring:`` stays without a store (ADR 0027).
+    with pytest.raises(CredentialError, match="no store for 'keyring' references"):
+        resolve_credential("keyring:team/openviking", bindings=bindings)
+
+
+def test_what_a_vault_program_leaves_behind_is_ended_with_it_also_when_it_succeeds(
+    tmp_path: Path,
+) -> None:
+    """A helper in a session of its own is out of the program's process group: it is ended all
+    the same, because the program runs under a child subreaper (``runtime.process``)."""
+    left = tmp_path / "left.pid"
+    body = (
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+        f"open({str(left)!r}, 'w').write(str(child.pid))\n"
+        f"print({VAULT_VALUE!r})\n"
+    )
+    program = vault_program(tmp_path / "bin", body)
+    assert resolve_credential(VAULT_REFERENCE, bindings=_bindings(program)).reveal() == VAULT_VALUE
+    assert not _alive(int(left.read_text()))
+
+
+def _ended(**how: Any) -> Callable[..., process.Ended]:
+    """A stand-in for ``process.run`` that prints the value and ends as it is told."""
+
+    def run(*args: Any, raw: Callable[[bytes], None], **named: Any) -> process.Ended:
+        raw(VAULT_VALUE.encode() + b"\n")
+        ended: dict[str, Any] = dict(
+            how="exited",
+            exit=0,
+            signal=None,
+            unstarted=None,
+            unstarted_errno=None,
+            left=0,
+            refused=None,
+            unread=None,
+            error_output="",
+            seconds=0.1,
+        )
+        return process.Ended(**{**ended, **how})
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("how", "message"),
+    [
+        ({"left": 1}, "what the vault program started could not all be ended"),
+        ({"left": None}, "how the vault program and what it started ended is not known"),
+        ({"refused": "prctl: not set"}, r"was not started \(prctl: not set\)"),
+        ({"unstarted": "Exec format error"}, r"could not be started \(Exec format error\)"),
+        ({"how": "interrupted"}, "was ended before it finished"),
+        ({"how": "unread"}, "was ended before it finished"),
+        ({"exit": None}, "how the vault program ended is not known"),
+    ],
+)
+def test_a_vault_program_whose_end_is_not_all_known_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: dict[str, Any], message: str
+) -> None:
+    """Status 0 is not enough: the value is used only when the program and everything it
+    started are known to have ended, by themselves."""
+    program = vault_program(tmp_path / "bin")
+    monkeypatch.setattr(credentials.process, "run", _ended(**how))
+    with pytest.raises(CredentialError, match=message) as refused:
+        resolve_credential(VAULT_REFERENCE, bindings=_bindings(program))
+    assert VAULT_VALUE not in str(refused.value)
+    monkeypatch.setattr(credentials.process, "run", _ended())
+    assert resolve_credential(VAULT_REFERENCE, bindings=_bindings(program)).reveal() == VAULT_VALUE
+
+
+@pytest.mark.parametrize("status", [0, 4])
+def test_a_vault_program_s_status_is_known_where_the_router_ignores_its_children(
+    tmp_path: Path, status: int
+) -> None:
+    """With ``SIGCHLD`` ignored the kernel reaps a child by itself and its status is lost:
+    ``subprocess`` reads it as 0. The supervisor that runs the program sets it back, so a
+    program that failed is not taken for one that printed its value."""
+    program = vault_program(tmp_path / "bin", f"print({VAULT_VALUE!r}); sys.exit({status})\n")
+    bindings = json.dumps(_bindings(program).model_dump(mode="json"))
+    script = (
+        "import json, signal, sys\n"
+        "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+        "from agent_router.config import credentials\n"
+        "from agent_router.contracts.project import LocalBindings\n"
+        f"credentials._account = lambda: ('router-user', {str(tmp_path)!r})\n"
+        f"bindings = LocalBindings.parse(json.loads({bindings!r}))\n"
+        "try:\n"
+        f"    credentials.resolve({VAULT_REFERENCE!r}, bindings=bindings)\n"
+        "except credentials.CredentialError as error:\n"
+        "    print(error)\n"
+        "else:\n"
+        "    print('read')\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert ran.returncode == 0, ran.stderr
+    said = "read" if status == 0 else f"the vault program exited with status {status}"
+    assert ran.stdout.strip() == said
+    assert VAULT_VALUE not in ran.stdout + ran.stderr
+
+
+def test_a_vault_program_is_given_the_account_database_s_home_not_the_launcher_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supervisor has the environment of whichever front end started it: a ``HOME`` of its
+    does not send the program to look for its login somewhere else."""
+    program = vault_program(tmp_path / "bin")
+    monkeypatch.setenv("HOME", str(tmp_path / "the-launcher-s"))
+    monkeypatch.setenv("USER", "somebody-else")
+    monkeypatch.setattr(credentials, "_account", lambda: ("router-user", "/the/account/home"))
+    resolve_credential(VAULT_REFERENCE, bindings=_bindings(program))
+    [seen] = vault_seen(program)
+    assert seen["environment"]["HOME"] == "/the/account/home"
+    assert seen["environment"]["USER"] == seen["environment"]["LOGNAME"] == "router-user"
+
+
+@pytest.mark.parametrize(
+    "account", [None, ("router-user", ""), ("router-user", "home/router-user")]
+)
+def test_a_vault_program_is_not_run_without_a_home_in_the_account_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, account: tuple[str, str] | None
+) -> None:
+    program = vault_program(tmp_path / "bin")
+    monkeypatch.setattr(credentials, "_account", lambda: account)
+    with pytest.raises(CredentialError, match="gives the router's user no home"):
+        resolve_credential(VAULT_REFERENCE, bindings=_bindings(program))
+    assert vault_seen(program) == []
+
+
+def test_the_router_s_user_is_read_from_the_account_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = pwd.struct_passwd(("router-user", "x", 4321, 4321, "", "/home/router-user", "/bin/sh"))
+    asked: list[int] = []
+
+    def found(uid: int) -> pwd.struct_passwd:
+        asked.append(uid)
+        return listed
+
+    monkeypatch.setattr(credentials.pwd, "getpwuid", found)
+    assert _ACCOUNT() == ("router-user", "/home/router-user")
+    assert asked == [os.geteuid()]
+
+    def unlisted(uid: int) -> pwd.struct_passwd:
+        raise KeyError(uid)
+
+    monkeypatch.setattr(credentials.pwd, "getpwuid", unlisted)
+    assert _ACCOUNT() is None
+
+
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [
+        (VAULT_VALUE, VAULT_VALUE),
+        # As JSON writes it.
+        ('a-ä-"token"', r"a-ä-\"token\""),
+        # As JSON writes it in ASCII.
+        ("a-tökén", r"a-t\u00f6k\u00e9n"),
+        # As Python shows it, with both quotes in it.
+        ('it\'s-ä-"token"', r'''it\'s-ä-"token"'''),
+        # As Python shows its bytes, as a library logs a header.
+        ("a-tökén", r"a-t\xc3\xb6k\xc3\xa9n"),
+    ],
+)
+def test_a_value_is_found_within_a_text_as_written_or_as_json_writes_it(
+    value: str, written: str
+) -> None:
+    """Each way a value is written where the router looks for it: what a server sent, what a
+    model is handed, and a log record of the router's libraries (ADR 0027)."""
+    secret = credentials.Secret(value)
+    assert secret.within(f"said: {written}.")
+    assert not secret.within("something else")
+
+
+def test_a_bound_workspace_never_holds_the_router_s_vault_program(
+    gateway: Installation, tmp_path: Path
+) -> None:
+    """An explicit binding is no exception: a run that changed the program would decide what
+    the router runs to read its vault credentials, with its login to the store (ADR 0027)."""
+    assert _accepted(gateway.configuration(), gateway.principal, gateway.request())
+    program = gateway.repository / "tools" / "vault-field"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n")
+    gateway.rewrite(
+        BINDINGS_FILE, lambda bindings: bindings.update(vault={"program": str(program)})
+    )
+    assert _refused(gateway).code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    # A linked worktree whose commits go to a repository that holds it.
+    linked = tmp_path / "linked"
+    _git(gateway.repository, "worktree", "add", "-q", "-b", "side", str(linked))
+    in_git = gateway.repository / ".git" / "vault-field"
+    in_git.write_text("#!/bin/sh\n")
+    gateway.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: (
+            bindings["projects"][0]["workspaces"][0].update(path=str(linked)),
+            bindings.update(vault={"program": str(in_git)}),
+        ),
+    )
+    refused = _refused(gateway, workspace={"cwd": str(linked)})
+    assert refused.code is ErrorCode.WORKSPACE_NOT_AUTHORIZED
+    # Elsewhere: bound again.
+    gateway.rewrite(
+        BINDINGS_FILE,
+        lambda bindings: bindings.update(vault={"program": str(vault_program(tmp_path / "bin"))}),
+    )
+    run = _accepted(
+        gateway.configuration(), gateway.principal, gateway.request(workspace={"cwd": str(linked)})
+    )
+    assert run.workspace.root == str(linked)
+
+
+@pytest.mark.parametrize("where", ["checkout", "repository"])
+def test_a_vault_program_with_another_name_is_not_run(
+    gateway: Installation, tmp_path: Path, where: str
+) -> None:
+    """A hard link has no path a workspace's check could compare: a program with another
+    name, here made after a run was admitted, in its checkout or in the repository its commits
+    go to, is not run at all (ADR 0027)."""
+    program = vault_program(tmp_path / "bin")
+    gateway.rewrite(
+        BINDINGS_FILE, lambda bindings: bindings.update(vault={"program": str(program)})
+    )
+    run = _accepted(gateway.configuration(), gateway.principal, gateway.request())
+    assert run.workspace.root == str(gateway.repository)
+    bindings = load(gateway.directory).bindings
+    assert credentials.resolve(VAULT_REFERENCE, bindings=bindings, environ={}).reveal() == (
+        VAULT_VALUE
+    )
+    inside = gateway.repository if where == "checkout" else gateway.repository / ".git"
+    os.link(program, inside / "vault-field")
+    with pytest.raises(CredentialError, match=r"another name \(a hard link\)") as refused:
+        credentials.resolve(VAULT_REFERENCE, bindings=bindings, environ={})
+    assert str(inside) not in str(refused.value)
+    assert len(vault_seen(program)) == 1
+
+
+def test_an_endpoint_that_is_not_used_has_its_credential_not_read(
+    gateway: Installation, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reached through the router, but in the clear to another machine: no run uses it, so
+    neither readiness nor ``tools draft`` reads its credential, and its program is not run."""
+    program = vault_program(tmp_path / "bin")
+
+    def bind(bindings: dict[str, Any]) -> None:
+        bindings["vault"] = {"program": str(program)}
+        bindings["endpoints"][1].update(
+            through_router=True,
+            url="http://192.0.2.10/mcp",
+            credential="vault:kv/data/team/reviewer#token",
+        )
+
+    gateway.rewrite(BINDINGS_FILE, bind)
+    plain = "it is reached through the router over plain HTTP to another machine"
+    problems = [str(p) for p in readiness_problems(load(gateway.directory), environ={})]
+    assert f"bindings.local.yaml: endpoints/1/credential: {UNUSED}: {plain}" in problems
+    name = load(gateway.directory).bindings.endpoints[1].name
+    draft = ["tools", "draft", "--dir", str(gateway.directory), "--endpoint", name]
+    draft += ["--capability", "read-repo"]
+    assert cli.main(draft) == 1
+    assert f"FAIL endpoint {name}: {UNUSED}: {plain}" in capsys.readouterr().err
+    assert vault_seen(program) == []
+
+
+def test_readiness_runs_the_vault_program_for_each_reference_it_may_read(
+    gateway: Installation, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Readiness reads a ``vault:`` reference as its use would (ADR 0027): an endpoint reached
+    through the router by the program, and one whose value would be given to another program
+    (a model's key, an endpoint handed to a client) not at all."""
+    program = vault_program(tmp_path / "bin", f"print({VAULT_VALUE!r}); sys.exit(2)\n")
+
+    def bind(bindings: dict[str, Any]) -> None:
+        bindings["vault"] = {"program": str(program)}
+        bindings["endpoints"][1].update(
+            through_router=True, credential="vault:kv/data/team/reviewer#token"
+        )
+        bindings["endpoints"][2]["credential"] = "vault:kv/data/team/worker#token"
+        # A caller's: not an endpoint's, so not read.
+        bindings["identities"][0]["credential"] = "vault:kv/data/team/caller#token"
+
+    gateway.rewrite(BINDINGS_FILE, bind)
+    problems = [str(p) for p in readiness_problems(load(gateway.directory), environ={})]
+    assert f"bindings.local.yaml: identities/0/credential: {GIVEN_AWAY}" in problems
+    assert (
+        "bindings.local.yaml: endpoints/1/credential: the vault program exited with status 2"
+        in (problems)
+    )
+    assert f"registry.yaml: models/3/auth/credential: {GIVEN_AWAY}" in problems
+    assert f"bindings.local.yaml: endpoints/2/credential: {GIVEN_AWAY}" in problems
+    assert cli.main(["config", "check", "--dir", str(gateway.directory), "--readiness"]) == 1
+    captured = capsys.readouterr()
+    assert "endpoints/1/credential: the vault program exited with status 2" in captured.err
+    assert f"models/3/auth/credential: {GIVEN_AWAY}" in captured.err
+    assert VAULT_VALUE not in captured.out + captured.err
+    # The program was asked for the one it may read, by its path and field, and for no other.
+    assert [seen["arguments"] for seen in vault_seen(program)] == [
+        ["kv/data/team/reviewer", "token"]
+    ] * 2
+    # One that answers: nothing of it is said.
+    program.write_text(program.read_text().replace("; sys.exit(2)", ""))
+    problems = [str(p) for p in readiness_problems(load(gateway.directory), environ={})]
+    assert not [problem for problem in problems if "endpoints/1" in problem]
+    # One whose value no Authorization header can carry: as the connection would find it,
+    # before one is made.
+    program.write_text(program.read_text().replace(repr(VAULT_VALUE), repr("two words")))
+    problems = [str(p) for p in readiness_problems(load(gateway.directory), environ={})]
+    assert (
+        f"bindings.local.yaml: endpoints/1/credential: the credential is not sent: {UNSENDABLE}"
+        in (problems)
+    )
+    assert not [problem for problem in problems if "two words" in problem]
+
+
 def test_readiness_is_about_the_machine_not_the_documents(gateway: Installation) -> None:
     snapshot = load(gateway.directory)
     problems = [str(problem) for problem in readiness_problems(snapshot, environ={})]
     assert problems == [
-        "registry.yaml: models/3/auth/credential: this installation has no store for 'vault' "
-        "references",
+        f"registry.yaml: models/3/auth/credential: {GIVEN_AWAY}",
         "bindings.local.yaml: endpoints/0/credential: the credential file is missing or unreadable",
         "bindings.local.yaml: endpoints/1/credential: the reference resolves to nothing",
         "bindings.local.yaml: endpoints/2/credential: the reference resolves to nothing",
@@ -2296,7 +2925,7 @@ def test_config_check_shows_the_installation(
     assert not (gateway.state / VERSION_LOG_FILE).exists()
 
     assert cli.main(["config", "check", "--dir", str(gateway.directory), "--readiness"]) == 1
-    assert "no store for 'vault' references" in capsys.readouterr().err
+    assert GIVEN_AWAY in capsys.readouterr().err
 
 
 def test_config_check_refuses_without_echoing_the_document(

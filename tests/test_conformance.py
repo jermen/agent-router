@@ -269,11 +269,11 @@ def test_two_endpoints_behind_one_credential_value_are_one_surface() -> None:
 def test_a_group_endpoint_is_not_asked_and_resources_are_said() -> None:
     fake = gateway({"zabbix": ZABBIX})
     documented = Fake(dict(ZABBIX), resources=True, templates=True)
-    with http(fake, "t") as url, http(documented, "d") as other:
+    with http(fake, "group-token-0001") as url, http(documented, "direct-token-0002") as other:
         group = bound("group", url.replace("/mcp", "/groups/readers/mcp"), ["reviewer"])
         report = checked(
             [group, bound("zabbix", other, ["reviewer"], server="zabbix")],
-            {"group": "t", "zabbix": "d"},
+            {"group": "group-token-0001", "zabbix": "direct-token-0002"},
         )
     first, second = report.endpoints
     # Its credential is not sent to an endpoint that is not used.
@@ -294,8 +294,10 @@ def test_a_listing_an_endpoint_announces_and_does_not_answer_is_said_and_not_tak
     None
 ):
     broken = Fake(dict(ZABBIX), resources=True, templates=True, fails=("templates",))
-    with http(broken, "d") as url:
-        report = checked([bound("zabbix", url, ["reviewer"], server="zabbix")], {"zabbix": "d"})
+    with http(broken, "direct-token-0002") as url:
+        report = checked(
+            [bound("zabbix", url, ["reviewer"], server="zabbix")], {"zabbix": "direct-token-0002"}
+        )
     (one,) = report.endpoints
     assert one.ok and one.inventory is not None and one.inventory.resources is None
     assert one.notes == (
@@ -306,8 +308,8 @@ def test_a_listing_an_endpoint_announces_and_does_not_answer_is_said_and_not_tak
 
 def test_a_gateway_that_lists_by_search_is_checked_by_all_it_reaches() -> None:
     hidden = gateway({"zabbix": ZABBIX, "tf": {"apply": said}}, deferred=True)
-    with http(hidden, "t") as url:
-        report = checked([bound("readers", url, ["reviewer"])], {"readers": "t"})
+    with http(hidden, "group-token-0001") as url:
+        report = checked([bound("readers", url, ["reviewer"])], {"readers": "group-token-0001"})
     (one,) = report.endpoints
     assert one.inventory is not None and one.inventory.deferred
     assert "tf__apply" in one.verdicts["reviewer"].problems()[0]
@@ -326,8 +328,8 @@ def test_an_endpoint_that_calls_itself_a_group_is_said_whatever_its_address() ->
     """
     group = gateway({"zabbix": ZABBIX, "repo": REPO_READ})
     group.name = "autoroute-reviewer/readers"
-    with http(group, "t") as url:
-        report = checked([bound("readers", url, ["reviewer"])], {"readers": "t"})
+    with http(group, "group-token-0001") as url:
+        report = checked([bound("readers", url, ["reviewer"])], {"readers": "group-token-0001"})
     (one,) = report.endpoints
     assert one.ok and one.verdicts["reviewer"].usable
     (note,) = one.notes
@@ -340,6 +342,8 @@ def test_an_endpoint_that_calls_itself_a_group_is_said_whatever_its_address() ->
     )
     # A direct endpoint is one server and no gateway: its name is its own business.
     direct = Fake(dict(ZABBIX), name="vendor/zabbix-mcp")
-    with http(direct, "d") as url:
-        report = checked([bound("zabbix", url, ["reviewer"], server="zabbix")], {"zabbix": "d"})
+    with http(direct, "direct-token-0002") as url:
+        report = checked(
+            [bound("zabbix", url, ["reviewer"], server="zabbix")], {"zabbix": "direct-token-0002"}
+        )
     assert report.endpoints[0].notes == ()

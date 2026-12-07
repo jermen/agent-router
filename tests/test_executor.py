@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import stat
 import subprocess
@@ -27,10 +28,12 @@ import pytest
 import yaml
 from mcp_servers import gateway, http
 from pydantic import ValidationError
+from test_config import VAULT_REFERENCE, VAULT_VALUE, vault_program, vault_seen
 
 from agent_router.budget import Scope
 from agent_router.budget.store import USAGE_FILE, SqliteUsageStore
-from agent_router.config import ConfigStore, Configuration
+from agent_router.config import ConfigStore, Configuration, CredentialError
+from agent_router.config.credentials import GIVEN_AWAY
 from agent_router.config.repository import (
     POLICY_FILE,
     PROJECT_FILE,
@@ -299,6 +302,7 @@ def machine(
     person_profiles: list[str] | None = None,
     rules: list[dict[str, Any]] | None = None,
     plans_if: list[dict[str, Any]] | None = None,
+    bound: Callable[[dict[str, Any]], None] | None = None,
 ) -> Machine:
     """An installation with the person's repository; ``codex``: Codex is bound too, and answers
     as the rule of its runs says (``clients.codex``). ``checks``: the project's checks by id,
@@ -307,7 +311,7 @@ def machine(
     own gateway, bound through the router for every child profile, with the tool rules of
     the fixtures and the supervisor's tools (ADR 0026); ``person_profiles``: bound for
     these profiles instead, ``rules``: these tool rules instead. ``grant``: the project's
-    grant changed so."""
+    grant changed so. ``bound``: the local bindings changed so, last."""
     repository = base / "work" / "infra-live"
     repository.mkdir(parents=True)
     _git(repository, "init", "-q", "-b", "master")
@@ -413,6 +417,8 @@ def machine(
             }
         ]
     _yaml(directory / TRUSTED_POLICY_FILE, trusted)
+    if bound is not None:
+        bound(bindings)
     _yaml(directory / BINDINGS_FILE, bindings)
     store = ConfigStore(directory)
     file = SqliteUsageStore(state / USAGE_FILE)
@@ -440,9 +446,7 @@ def machine(
         **(
             {
                 "tools": Tools.of_state(
-                    state,
-                    lambda: configuration.snapshot.bindings.endpoints,
-                    lambda: datetime.now(UTC),
+                    state, lambda: configuration.snapshot.bindings, lambda: datetime.now(UTC)
                 )
             }
             if person is not None
@@ -3634,6 +3638,75 @@ def test_sources_held_above_what_the_project_may_read_are_given_to_no_dispatch(
     assert result.status == "completed", (result.blockers, result.error)
     assert not [one for one in _clients_started(here) if "mcp__tools" in one["arguments"]]
     assert not person.calls
+
+
+def test_a_vault_credential_reaches_the_person_s_source_and_nothing_the_run_keeps(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Read by the operator's program for the broker's call, sent to the source as its bearer,
+    and nowhere else: not in the ledger, the audit, a log, the result, a progress message,
+    the client's environment or files, or anything else the run left (ADR 0027)."""
+    program = vault_program(tmp_path / "vault")
+    person = gateway(PERSON, deferred=True)
+    call = {"name": "openviking__read", "arguments": {"uri": "viking://resources/acme/a.md"}}
+
+    def bound(bindings: dict[str, Any]) -> None:
+        bindings["endpoints"][0]["credential"] = VAULT_REFERENCE
+        bindings["vault"] = {"program": str(program)}
+
+    with http(person, VAULT_VALUE) as url:
+        here = machine(tmp_path / "machine", person=url, bound=bound, writer={"calls": [call]})
+        with caplog.at_level(logging.DEBUG):
+            submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+            here.run(submitted.run_id)
+            result = here.served.result(submitted.run_id)
+            status = here.served.status(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    # The writer's client called through the relay, and the broker made the call with the
+    # value the program printed.
+    [answers] = [json.loads(line) for line in _called(here.program)]
+    assert answers[-1]["result"]["isError"] is False
+    assert ("openviking__read", call["arguments"]) in person.calls
+    assert person.presented and set(person.presented) == {f"Bearer {VAULT_VALUE}"}
+    assert vault_seen(program)
+    # Nowhere else: every file under the machine (the ledger and its journal, the audit, the
+    # run's directories, the logs, the client's notes of its environment and files, the
+    # checkout), the result, the status and its progress, and the log.
+    marker = VAULT_VALUE.encode()
+    holding = [
+        path
+        for path in (tmp_path / "machine").rglob("*")
+        if path.is_file() and not path.is_symlink() and marker in path.read_bytes()
+    ]
+    assert holding == []
+    assert VAULT_VALUE not in result.model_dump_json() + status.model_dump_json()
+    assert VAULT_VALUE not in caplog.text
+    assert all(VAULT_VALUE not in json.dumps(one) for one in clients.seen(here.program))
+
+
+def test_a_model_s_vault_key_is_refused_and_its_program_is_not_run(tmp_path: Path) -> None:
+    """A run gives a model's key to its client, in its environment: a vault value goes to no
+    other program, so a ``vault:`` key is not read at all, whatever the bindings (ADR 0027)."""
+    program = vault_program(tmp_path / "vault", "print('a-key-of-the-store-0001')\n")
+    here = machine(
+        tmp_path / "machine",
+        bound=lambda bindings: bindings.update(vault={"program": str(program)}),
+    )
+    [keyed] = [
+        entry
+        for entry in here.configuration.snapshot.registry.models
+        if entry.auth.mode == "api_key"
+    ]
+    assert keyed.auth.credential.startswith("vault:")
+    with pytest.raises(CredentialError) as refused:
+        here.executor._keys(keyed)
+    assert str(refused.value) == GIVEN_AWAY
+    assert vault_seen(program) == []
+
+
+def _called(program: Path) -> list[str]:
+    notes = program.with_name(program.name + ".called")
+    return notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
 
 
 #: Rules of the fixtures that give a writer nothing to read: the readers' monitoring alone.

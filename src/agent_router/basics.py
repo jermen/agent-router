@@ -28,6 +28,11 @@ from pathlib import Path, PurePosixPath
 #: arrive at the same place.
 RUN_DIRECTORY = ".local/state/agent-router/run"
 
+#: Where a program the router starts finds programs: a child client, a check, the program
+#: that reads a ``vault:`` reference. Not the person's ``PATH``: a directory of theirs before
+#: ``/usr/bin`` would decide what such a program's ``git`` is.
+PATH = "/usr/local/bin:/usr/bin:/bin"
+
 
 def home_of(environ: Mapping[str, str] | None = None) -> str:
     """The home directory a process with this environment has, as ``~`` is read there.

@@ -1,0 +1,12 @@
+{
+  "why": "A credential is read while a decision waits for it: a program that may take minutes holds every call.",
+  "base": "laptop-own-sources.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/vault/timeout_seconds",
+      "value": 600
+    }
+  ],
+  "error": "less than or equal to 60"
+}
