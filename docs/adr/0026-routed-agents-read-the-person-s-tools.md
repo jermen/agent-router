@@ -4,7 +4,9 @@ Status: accepted (TCD-97). Amends ADR 0012 (a source of the person's is bound
 through the router and judged tool by tool; a child is given scoped reads
 through the broker) and ADR 0014 (each client is given the relay; a Claude
 Code run with it starts without safe mode). Amended by ADR 0027 (TCD-103):
-OpenViking's key is bound by a `vault:` reference.
+OpenViking's key is bound by a `vault:` reference. Amended by ADR 0028
+(TCD-102): the router's own profile reads the issue a request names through
+an endpoint bound through the router.
 
 ## Context
 
@@ -241,6 +243,14 @@ listing every Jira project and OpenViking root. So `jira_projects` and
   `Broker.call(endpoint=)`). Under `'*'` every project of every site is
   granted, and the first endpoint serves it. A site chosen by an argument of
   one endpoint (`cloudId`) is the follow-up below, as it was for intake.
+
+  *Amended by ADR 0028 (TCD-102), 2026-12-07.* For intake it is decided: the
+  router's reader of a site names its tool, its endpoint and its `cloudId`,
+  and the Jira projects whose keys it reads. An endpoint bound through the
+  router may be bound for the router's own profile too, and the router then
+  reads the issue a request names through it, as its own call, held to the
+  grant and on record. The router's profile is never a dispatch's: binding it
+  gives no child anything.
 * **What comes back is held too, for an issue.** An issue key is no address:
   an issue moved to another project still answers by its old key. Under a
   list, the answer to a read of one issue is handed on only when it says it

@@ -756,6 +756,12 @@ def test_a_read_of_an_issue_two_endpoints_serve_is_made_at_neither(tmp_path: Pat
             names, read = through(served, steps)
         refused = [record.outcome for record in both.log.records]
         named = called(both, endpoint="west")
+        # Named by its binding: called while it is bound so, and not when it is bound otherwise.
+        pinned = called(both, endpoint=own(two, name="west"))
+        moved = called(both, endpoint=own(one, name="west"))
+        # Given as the bindings it may be made through: those alone, each as it is bound.
+        among = called(both, endpoint=(own(two, name="west"),))
+        none = called(both, endpoint=())
         down = Held([own(one, name="east"), own(nowhere, name="west")])
         unknown = called(down)
         apart = Held([own(one, name="east"), own(nowhere, name="ov", server="openviking")])
@@ -769,12 +775,19 @@ def test_a_read_of_an_issue_two_endpoints_serve_is_made_at_neither(tmp_path: Pat
     assert read.is_error and refused == ["not_granted"]
     assert "more than one endpoint" in text(read)
     assert (named.outcome, named.record.endpoint) == ("ok", "west")
+    assert (pinned.outcome, pinned.record.endpoint) == ("ok", "west")
+    assert (moved.outcome, moved.message) == (
+        "unavailable",
+        "the endpoint is bound otherwise than when it was chosen",
+    )
+    assert (among.outcome, among.record.endpoint) == ("ok", "west")
+    assert none.outcome != "ok" and none.record.endpoint is None
     assert unknown.outcome == "not_granted"
     assert (alone.outcome, alone.record.endpoint) == ("ok", "east")
     assert (first.outcome, first.record.endpoint) == ("ok", "east")
     assert names_every == ["jira__getJiraIssue", "openviking__read"] and not read_every.is_error
     asked = [call for call in east.calls if call[0] == "jira__getJiraIssue"]
-    assert len(asked) == 3 and len([c for c in west.calls if c[0] == "jira__getJiraIssue"]) == 1
+    assert len(asked) == 3 and len([c for c in west.calls if c[0] == "jira__getJiraIssue"]) == 3
 
 
 @pytest.mark.parametrize(

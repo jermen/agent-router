@@ -846,11 +846,10 @@ def test_a_handler_made_while_a_connection_is_open_writes_no_credential_of_it(
     assert value not in written.read_text()
 
 
-def test_a_stdio_endpoint_with_a_credential_writes_nothing_to_the_router_s_standard_error(
-    tmp_path: Path,
-) -> None:
-    """Its standard error would be the router's own, which is the supervisor's log: with a
-    credential, it is ``/dev/null``; without one, it is the router's as before."""
+def test_a_stdio_endpoint_writes_nothing_to_the_router_s_standard_error(tmp_path: Path) -> None:
+    """Its standard error would be the router's own, which is the supervisor's log, with what
+    the server says of its credential or of what it was asked and answered (ADR 0027,
+    ADR 0028): it is ``/dev/null``, with a credential or without one."""
     script = STDIO[1]
     noted = tmp_path / "standard-error"
     start = (
@@ -868,11 +867,12 @@ def test_a_stdio_endpoint_with_a_credential_writes_nothing_to_the_router_s_stand
     )
     assert asked(secret, RIGHT) == ["echo", "slow"]
     assert noted.read_text() == os.devnull
+    noted.unlink()
     assert asked(bound(transport="stdio", command=command, server="zabbix"), None) == [
         "echo",
         "slow",
     ]
-    assert noted.read_text() != os.devnull
+    assert noted.read_text() == os.devnull
 
 
 def test_a_label_the_router_keeps_a_tool_under_is_not_taken_for_the_credential() -> None:

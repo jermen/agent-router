@@ -1,0 +1,12 @@
+{
+  "why": "A fixed argument that names the issue would read that issue whatever the request names.",
+  "base": "laptop-own-sources.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/context/jira/0/arguments/issueIdOrKey",
+      "value": "SEC-9"
+    }
+  ],
+  "error": "cannot name the issue"
+}

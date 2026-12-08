@@ -86,6 +86,44 @@
       "title": "AccountIdentity",
       "type": "object"
     },
+    "ContextReaders": {
+      "additionalProperties": false,
+      "description": "The tools the router reads a run's context with, on this machine (ADR 0028).\n\nEach is held to the grant by the trusted policy's rules (``Readers.check``).\nAbsent from the bindings: a request that names an issue is refused.",
+      "properties": {
+        "jira": {
+          "items": {
+            "$ref": "#/$defs/JiraReader"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Jira",
+          "type": "array"
+        },
+        "links": {
+          "default": 8,
+          "maximum": 32,
+          "minimum": 0,
+          "title": "Links",
+          "type": "integer"
+        },
+        "openviking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenVikingReader"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "jira"
+      ],
+      "title": "ContextReaders",
+      "type": "object"
+    },
     "EndpointBinding": {
       "additionalProperties": false,
       "description": "An MCP server the router or its child runtimes may reach.\n\n``profiles`` says who gets it. Isolation between roles comes from separate\nendpoints with separate credentials, each serving only that role's tools: a\ngateway group or a client label on a shared credential is not a boundary.\n\n``server`` says which MCP server a direct endpoint is, as the tool rules of\nthe trusted policy name it. Without it the endpoint is a gateway that serves\nseveral servers and names their tools ``<server>__<tool>``.\n\nA stdio endpoint is a program somebody starts: the router to ask what it\nserves and to call it, a native client for a run. What was checked is what\nruns only when both start the same file in the same directory. So the\nprogram is named by its whole path (a bare name is looked up along a\n``PATH``, and the router's is not a client's), and it is started in\n``directory``: ``cwd``, or ``STDIO_DIRECTORY`` when the binding names none.\n\n``through_router``: one of the person's own sources, their gateway or\nOpenViking's endpoint (ADR 0026). It is never handed to a client: every call\nto it goes through the run's broker, which holds each one against the rules.\nSo it is used whatever else it serves, and over HTTP it needs no credential.",
@@ -250,6 +288,107 @@
         "tenant"
       ],
       "title": "IdentityBinding",
+      "type": "object"
+    },
+    "JiraReader": {
+      "additionalProperties": false,
+      "description": "One Jira site the router reads the issues of a request from (ADR 0028).\n\n``tool`` is named as the trusted policy's rules name it, and is called on\n``endpoint`` alone, which is bound for the router's own profile. The key\nis given in ``key``; ``arguments`` are given to every read as they are (the\nsite's ``cloudId``, say) and cannot name the key. ``projects`` are the Jira\nprojects whose issues are read on this site, or ``'*'`` for every project\nno other reader lists: a key is asked of one site only.",
+      "properties": {
+        "arguments": {
+          "maxProperties": 16,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "maxLength": 500,
+              "type": "string"
+            }
+          },
+          "title": "Arguments",
+          "type": "object"
+        },
+        "endpoint": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "key": {
+          "default": "issueIdOrKey",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "projects": {
+          "items": {
+            "pattern": "^([A-Z][A-Z0-9]{1,15}|\\*)$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Projects",
+          "type": "array"
+        },
+        "tool": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}__[A-Za-z0-9_.-]{1,128}$",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "endpoint",
+        "tool",
+        "projects"
+      ],
+      "title": "JiraReader",
+      "type": "object"
+    },
+    "OpenVikingReader": {
+      "additionalProperties": false,
+      "description": "How the router searches and reads OpenViking for a run's context (ADR 0015, ADR 0028).\n\n``search`` is called with ``query`` and, under a grant that lists roots,\nwith each root in ``root``; ``read`` with a found address in ``uri``.\nOpenViking's ``search`` records a session and is marked by its server as\nchanging something, so the broker never offers it: ``find`` is the search.",
+      "properties": {
+        "query": {
+          "default": "query",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+          "title": "Query",
+          "type": "string"
+        },
+        "read": {
+          "default": "openviking__read",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}__[A-Za-z0-9_.-]{1,128}$",
+          "title": "Read",
+          "type": "string"
+        },
+        "resources": {
+          "default": 4,
+          "maximum": 16,
+          "minimum": 0,
+          "title": "Resources",
+          "type": "integer"
+        },
+        "root": {
+          "default": "target_uri",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+          "title": "Root",
+          "type": "string"
+        },
+        "search": {
+          "default": "openviking__find",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}__[A-Za-z0-9_.-]{1,128}$",
+          "title": "Search",
+          "type": "string"
+        },
+        "searches": {
+          "default": 4,
+          "maximum": 16,
+          "minimum": 0,
+          "title": "Searches",
+          "type": "integer"
+        },
+        "uri": {
+          "default": "uri",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "title": "OpenVikingReader",
       "type": "object"
     },
     "ProjectBinding": {
@@ -452,6 +591,17 @@
       },
       "title": "Accounts",
       "type": "array"
+    },
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContextReaders"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "contract_version": {
       "const": "1",

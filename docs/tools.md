@@ -461,7 +461,7 @@ Code and on Codex alike
 ```yaml
 endpoints:
 - name: own-gateway
-  profiles: [planner, reviewer, worker]
+  profiles: [router, planner, reviewer, worker]
   transport: streamable_http
   url: http://127.0.0.1:8180/mcp
   through_router: true
@@ -568,6 +568,63 @@ default_project: anywhere
 list fewer, and a project under a grant that lists cannot say `'*'`. Under
 `'*'` a read that names no source (a search of everything) is allowed; under
 a list it has to name one.
+
+### The issue a request names
+
+`autoroute OPS-7` and `autoroute what is the status of OPS-7?` need the
+issue. The router reads it before any model is asked, through the run's
+broker as its own profile, and shows it to the classifier and the planner as
+context (ADR 0028). Name the tools it reads with in the local bindings, and
+bind the endpoint for `router` too:
+
+```yaml
+context:
+  jira:
+  - endpoint: own-gateway
+    tool: Atlassian_Acme__getJiraIssue
+    arguments:
+      cloudId: acme.atlassian.net
+    projects: ['*']
+```
+
+* **One reader per site.** A key you name is read on the reader that lists
+  its project, or else on the one with `'*'`, and never asked of another
+  site. With two sites behind one gateway, give each its reader and list the
+  projects of one of them.
+* **Linked issues come from the same site.** The issues an issue links to are
+  read on that issue's site, whatever reader lists their projects: Jira links
+  issues of one site. A key you name yourself wins: it is read once, on its
+  project's site, and a linked issue of that key on the other site is left
+  out (`duplicate`).
+* **The key or your words, alike.** An issue you name in your words is read
+  and refused as the key would be. A project not granted (whatever your
+  sources hold), one no reader reads, or the broker's refusal refuses the
+  run, saying which. `autoroute OPS-7` written as words is the key alone: an
+  issue that cannot be read refuses it.
+* **The rules decide.** The tool must be classified as a read scoped by the
+  argument the key goes in (`scope: {kind: jira, argument: issueIdOrKey}`),
+  with a capability the project allows. `config check` refuses readers your
+  rules do not hold to the grant, and a Jira reader on an endpoint not bound
+  for `router`, on a gateway's group endpoint, on a direct endpoint of
+  another server, or on one whose credential the router never reads (a
+  native login, `keyring:`, `vault:` with no `vault` program or without its
+  `#field`). A run depends only on the rules of what it reads: the site its
+  issues are read on, and OpenViking only when it may search and read.
+* **Change the bindings between runs.** A change to the readers, to the
+  endpoints bound for `router` or to the `vault` program while a context is
+  read refuses that run; submit it again. Other changes do not stop it.
+* **What it costs.** One read per issue, plus the issues it links to and the
+  others your words name (at most `links`, 8). Each is in the log, under the
+  run, with the router's profile.
+* **OpenViking too, if you want it.** `openviking: {}` searches OpenViking
+  for every run (not with `searches: 0` or `resources: 0`) with your words
+  and the summary of the issue you name (while its project is granted, at
+  each search), both made safe, with `openviking__find` (its `search` records a session, and is
+  never offered), and reads what it finds with `openviking__read`. Scope
+  `find` by its root: `scope: {kind: openviking, argument: target_uri}`.
+
+Without `context`, a request that names an issue is refused, and the refusal
+says to name a Jira reader.
 
 ## What was and was not tried
 

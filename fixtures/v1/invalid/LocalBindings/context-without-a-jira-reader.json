@@ -1,0 +1,12 @@
+{
+  "why": "The readers are there to read the issue a request names: without one there is nothing to configure.",
+  "base": "laptop-own-sources.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/context/jira",
+      "value": []
+    }
+  ],
+  "error": "at least 1 item"
+}

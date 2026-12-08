@@ -9,6 +9,7 @@ state directory, the gate.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -21,12 +22,13 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
+import anyio
 import clients
 import pytest
 import yaml
-from mcp_servers import gateway, http
+from mcp_servers import gateway, http, sse
 from pydantic import ValidationError
 from test_config import VAULT_REFERENCE, VAULT_VALUE, vault_program, vault_seen
 
@@ -47,6 +49,7 @@ from agent_router.contracts.base import Role
 from agent_router.contracts.evidence import RevisionSubject
 from agent_router.contracts.identity import ConfigVersions
 from agent_router.contracts.lifecycle import Caller
+from agent_router.contracts.project import LocalBindings
 from agent_router.contracts.registry import ModelRegistry
 from agent_router.contracts.result import CostSummary, Delivery, TaskResult
 from agent_router.contracts.run import AgentRun, NormalizedError
@@ -63,7 +66,8 @@ from agent_router.routing.route import Tokens
 from agent_router.routing.schedule import attempt_id
 from agent_router.runtime.claude_code import WRITES, ClaudeCode
 from agent_router.runtime.codex import Codex
-from agent_router.tools.desk import Tools
+from agent_router.tools.broker import Caller as ToolCaller
+from agent_router.tools.desk import AUDIT_FILE, Tools
 
 ROOT = Path(__file__).resolve().parent.parent
 VALID = ROOT / "fixtures" / "v1" / "valid"
@@ -243,17 +247,21 @@ class Machine:
 
     def request(
         self,
-        text: str,
+        text: str | None,
         key: str = "key-0001",
         mode: str = "execute",
         budget: str | None = None,
         client: str = "cli",
+        issue: str | None = None,
     ) -> TaskRequest:
+        """A request of the person's: ``text``, and ``issue`` as the Jira key it names, as
+        ``autoroute OPS-7 …`` makes it."""
+        task = {"text": text} if text is not None else {}
         return TaskRequest.parse(
             {
                 "contract_version": "1",
                 "mode": mode,
-                "task": {"text": text},
+                "task": {**task, **({"jira_key": issue} if issue is not None else {})},
                 "project": "infra",
                 "workspace": {"cwd": str(self.repository)},
                 "idempotency_key": key,
@@ -303,6 +311,7 @@ def machine(
     rules: list[dict[str, Any]] | None = None,
     plans_if: list[dict[str, Any]] | None = None,
     bound: Callable[[dict[str, Any]], None] | None = None,
+    context: dict[str, Any] | None = None,
 ) -> Machine:
     """An installation with the person's repository; ``codex``: Codex is bound too, and answers
     as the rule of its runs says (``clients.codex``). ``checks``: the project's checks by id,
@@ -329,6 +338,7 @@ def machine(
         policy["budget"]["max_parallel"] = max_parallel
     if token_budget is not None:
         project["context"]["token_budget"] = token_budget
+    project["context"].update(context or {})
     _yaml(repository / PROJECT_FILE, project)
     _yaml(repository / POLICY_FILE, policy)
     (repository / "docs").mkdir()
@@ -4792,3 +4802,746 @@ def test_each_planning_stage_is_held_to_its_dispatches(tmp_path: Path) -> None:
     }
     with pytest.raises(ValidationError, match="no last dispatch that succeeded"):
         TaskResult.parse(blocked)
+
+
+# --- the issue a request names, read at intake (ADR 0028) -------------------------------------
+
+#: What the stand-in's issues say, wherever they say it: where it turns up, their words went.
+ISSUE_MARK = "WORDS-OF-THE-ISSUE-7f3a"
+#: Every child profile and the router's own: the readers read through the person's gateway.
+READING = ["router", "planner", "reviewer", "worker"]
+
+
+def _issue(key: str, *, answered: str | None = None) -> dict[str, Any]:
+    """An issue as the Atlassian server's ``getJiraIssue`` answers it; ``answered``: the key it
+    says it is instead (an issue moved to another project)."""
+    return {
+        "key": answered or key,
+        "fields": {
+            "summary": f"Report the state of the disks {ISSUE_MARK}",
+            "description": f"Say which disks are nearly full. {ISSUE_MARK}",
+            "issuetype": {"name": "Task"},
+            "status": {"name": "In Progress"},
+            "updated": "2026-12-07T10:00:00.000+0100",
+        },
+    }
+
+
+def _jira(issues: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The person's gateway with a stand-in Jira that answers these issues by their keys."""
+
+    def get(arguments: dict[str, Any]) -> Any:
+        found = issues.get(arguments.get("issueIdOrKey"))
+        if found is None:
+            return ValueError("Issue does not exist or you do not have permission to see it.")
+        return found
+
+    return {**PERSON, "jira": {"getJiraIssue": get}}
+
+
+def _readers(**reader: Any) -> Callable[[dict[str, Any]], None]:
+    """Local bindings that name a Jira reader on the person's gateway (ADR 0028)."""
+
+    def bound(bindings: dict[str, Any]) -> None:
+        bindings["context"] = {
+            "jira": [
+                {
+                    "endpoint": "own-gateway",
+                    "tool": "jira__getJiraIssue",
+                    "arguments": {"cloudId": "acme.atlassian.net"},
+                    "projects": ["*"],
+                    **reader,
+                }
+            ]
+        }
+
+    return bound
+
+
+def _reading(tmp_path: Path, url: str, **more: Any) -> Machine:
+    """An installation whose router reads Jira through the person's gateway, whose planner
+    plans one writer and whose classifier claims low."""
+    return machine(
+        tmp_path,
+        writes={"docs/a.md": "Alpha has a typo: the.\n"},
+        plan=_plan(_writer("write", "WRITE: put the word in docs/a.md.")),
+        person=url,
+        person_profiles=READING,
+        **({"bound": _readers()} | more),
+    )
+
+
+def _calls(here: Machine) -> list[dict[str, Any]]:
+    log = here.state / AUDIT_FILE
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def _shown(here: Machine, planner: bool) -> list[str]:
+    """What the router's own questions showed: the planner's, or the classifiers' (the request
+    and the diff)."""
+    return [
+        one["input"] or ""
+        for one in _clients_started(here)
+        if "dontAsk" in one["arguments"] and ("claude-sonnet-5-5" in one["arguments"]) == planner
+    ]
+
+
+@pytest.mark.parametrize("mode", ["execute", "plan"])
+@pytest.mark.parametrize(
+    ("text", "issue"),
+    [(None, "OPS-7"), ("What is the status of OPS-7?", None)],
+    ids=["the-key-alone", "words-that-name-it"],
+)
+def test_a_request_that_names_an_issue_runs_with_the_issue_read_through_the_broker(
+    tmp_path: Path, mode: str, text: str | None, issue: str | None
+) -> None:
+    """``autoroute OPS-7`` and "what is the status of OPS-7?" run as the session would: the
+    router reads the issue at intake through the run's broker, as its own profile, on record,
+    and the classifier and the planner are shown it (ADR 0028)."""
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        submitted = here.served.submit(here.request(text, mode=mode, issue=issue))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    if mode == "plan":
+        assert result.plan is not None and result.patch is None
+    else:
+        assert result.patch is not None
+    # Read once, on the reader's site, with its fixed arguments.
+    assert (
+        person.calls.count(
+            ("jira__getJiraIssue", {"cloudId": "acme.atlassian.net", "issueIdOrKey": "OPS-7"})
+        )
+        == 1
+    )
+    # On record as the router's own call of the run: made, and what came of it.
+    reads = [one for one in _calls(here) if one["profile"] == "router"]
+    assert [one["outcome"] for one in reads] == ["dispatched", "ok"]
+    assert {
+        (one["call_id"], one["run_id"], one["agent_run_id"], one["tool"], one["endpoint"])
+        for one in reads
+    } == {(reads[0]["call_id"], submitted.run_id, None, "jira__getJiraIssue", "own-gateway")}
+    # The classifier and the planner were shown it, and the risk is the claim's: the context
+    # holds what the request names.
+    assert any(ISSUE_MARK in shown for shown in _shown(here, planner=False))
+    assert [ISSUE_MARK in shown for shown in _shown(here, planner=True)] == [True]
+    assert result.risk is not None and result.risk.effective.risk == "low"
+
+
+def test_an_issue_outside_the_grant_is_refused_and_nothing_of_it_is_kept(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An issue of a project the run was not granted is refused with the reason, before it is
+    asked for; one that answers as another project's (moved there) is refused after, and
+    nothing it said is in the refusal, the ledger, the log of calls or the logs (ADR 0028)."""
+    moved = _issue("OPS-9", answered="SEC-4")
+    person = gateway(_jira({"OPS-9": moved, "SEC-1": _issue("SEC-1")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path / "machine", url)
+        with caplog.at_level(logging.DEBUG):
+            other = here.served.submit(here.request(None, key="key-0001", issue="SEC-1"))
+            here.run(other.run_id)
+            asked = list(person.calls)
+            gone = here.served.submit(here.request(None, key="key-0002", issue="OPS-9"))
+            here.run(gone.run_id)
+            # Named in words, as "what is the status of …?" names it: the same refusals.
+            worded = here.served.submit(here.request("What is SEC-1 about?", key="key-0003"))
+            here.run(worded.run_id)
+            asked_worded = list(person.calls)
+            moved_worded = here.served.submit(here.request("Is OPS-9 done?", key="key-0004"))
+            here.run(moved_worded.run_id)
+            # Not the first the words name, and held all the same.
+            before = len(person.calls)
+            second = here.served.submit(here.request("Do OPS-7 as SEC-1 was.", key="key-0005"))
+            here.run(second.run_id)
+            asked_second = person.calls[before:]
+            second_moved = here.served.submit(here.request("Do OPS-7 as OPS-9.", key="key-0006"))
+            here.run(second_moved.run_id)
+            runs = (other, gone, worded, moved_worded, second, second_moved)
+            refused = [here.served.result(one.run_id) for one in runs]
+            status = [here.served.status(one.run_id) for one in runs]
+    assert [one.status for one in refused] == ["failed"] * 6
+    assert [one.error.code for one in refused if one.error] == ["policy_denied"] * 6
+    not_granted = (
+        "the request names an issue of Jira project SEC, which this project was not granted"
+    )
+    moved_away = (
+        "the request names OPS-9, which is not this project's to read: the answer is of an "
+        "issue the project was not granted: withheld"
+    )
+    assert [one.error.message for one in refused if one.error] == [
+        not_granted,
+        moved_away,
+        not_granted,
+        moved_away,
+        not_granted,
+        moved_away,
+    ]
+    assert [one for one in asked_second if one[0] == "jira__getJiraIssue"] == []
+    assert asked == [] and asked_worded == person.calls[: len(asked_worded)]
+    assert [one for one in asked_worded if one[1].get("issueIdOrKey") == "SEC-1"] == []
+    assert ("jira__getJiraIssue", {"cloudId": "acme.atlassian.net", "issueIdOrKey": "OPS-9"}) in (
+        person.calls
+    )
+    # Nothing of what it said: in no file under the machine (the ledger, the log of calls, the
+    # run's directories), the results, the status, or the logs.
+    marker = ISSUE_MARK.encode()
+    holding = [
+        path
+        for path in (tmp_path / "machine").rglob("*")
+        if path.is_file() and not path.is_symlink() and marker in path.read_bytes()
+    ]
+    assert holding == []
+    shown = "".join(one.model_dump_json() for one in [*refused, *status])
+    assert ISSUE_MARK not in shown + caplog.text
+    assert not [one for one in _clients_started(here)]
+
+
+def test_a_request_that_names_an_issue_without_readers_is_refused_with_what_to_configure(
+    tmp_path: Path,
+) -> None:
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url, bound=lambda bindings: None)
+        submitted = here.served.submit(here.request(None, issue="OPS-7"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    assert result.error.message.endswith(
+        "no context readers to read it with: name a Jira reader under `context` in the local "
+        "bindings (docs/configuration.md)"
+    )
+    assert person.calls == []
+
+
+def test_an_issue_of_a_project_no_reader_reads_is_read_nowhere(tmp_path: Path) -> None:
+    """A key is read on the one site that reads its project, or on none: never guessed at on
+    another (ADR 0028)."""
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url, bound=_readers(projects=["DEV"]))
+        named = here.served.submit(here.request(None, key="key-0001", issue="OPS-7"))
+        here.run(named.run_id)
+        worded = here.served.submit(here.request("What is the status of OPS-7?", key="key-0002"))
+        here.run(worded.run_id)
+        results = [here.served.result(one.run_id) for one in (named, worded)]
+    assert results[0].status == "failed" and results[0].error is not None
+    assert results[0].error.message == (
+        "the request names an issue of Jira project OPS, and no Jira reader of this "
+        "installation reads that project's issues"
+    )
+    # Named in the words only, the same: the words name the issue the request is about.
+    assert results[1].error is not None and results[1].error.message == results[0].error.message
+    assert person.calls == []
+
+
+def test_an_issue_that_cannot_be_read_leaves_the_context_incomplete(tmp_path: Path) -> None:
+    """Not found, or its site down: the request goes on at high risk when its words say more,
+    and is refused, saying why, when the key is all it is (ADR 0015, ADR 0028)."""
+    person = gateway(_jira({}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        named = here.served.submit(here.request(None, key="key-0001", issue="OPS-404"))
+        here.run(named.run_id)
+        worded = here.served.submit(here.request("What is the status of OPS-404?", key="key-0002"))
+        here.run(worded.run_id)
+        results = [here.served.result(one.run_id) for one in (named, worded)]
+    assert results[0].status == "failed" and results[0].error is not None
+    assert results[0].error.message == (
+        "the issue the request names could not be put in the context (unavailable), and the "
+        "request says nothing else"
+    )
+    assert results[1].risk is not None and results[1].risk.effective.risk == "high"
+    read = [one[1]["issueIdOrKey"] for one in person.calls if one[0] == "jira__getJiraIssue"]
+    assert read == ["OPS-404", "OPS-404"]
+
+
+def test_a_context_that_cannot_be_put_on_record_is_not_read(tmp_path: Path) -> None:
+    """The log of calls cannot be opened: nothing is read, and the run is refused saying why."""
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        (here.state / AUDIT_FILE).mkdir(parents=True)
+        submitted = here.served.submit(here.request(None, issue="OPS-7"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    assert result.error.message == (
+        "the context cannot be read: the log of tool calls cannot be opened, and nothing is "
+        "read that is not on record"
+    )
+    assert person.calls == []
+
+
+def test_a_run_cancelled_during_a_read_reads_nothing_more(tmp_path: Path) -> None:
+    """Cancelled while its issue is read: the broker's terms are the run's, and the issue it
+    links to is not asked for (ADR 0028)."""
+    cancel = threading.Event()
+    first = _issue("OPS-7")
+    first["fields"]["parent"] = {"key": "OPS-8", "fields": {"summary": "The parent"}}
+    issues = {"OPS-7": first, "OPS-8": _issue("OPS-8")}
+
+    def get(arguments: dict[str, Any]) -> Any:
+        cancel.set()
+        return issues.get(arguments.get("issueIdOrKey")) or ValueError("Issue does not exist.")
+
+    person = gateway({**PERSON, "jira": {"getJiraIssue": get}}, deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        submitted = here.served.submit(here.request(None, issue="OPS-7"))
+        here.run(submitted.run_id, cancel)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    assert result.error.code == "cancelled"
+    read = [one[1]["issueIdOrKey"] for one in person.calls if one[0] == "jira__getJiraIssue"]
+    assert read == ["OPS-7"]
+    assert not _clients_started(here)
+
+
+def test_a_run_cancelled_while_its_context_is_read_ends_cancelled(tmp_path: Path) -> None:
+    """Its reads are refused once it is cancelled: that is no refusal of what it names."""
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        submitted = here.served.submit(here.request(None, issue="OPS-7"))
+        cancel = threading.Event()
+        cancel.set()
+        here.run(submitted.run_id, cancel)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    assert result.error.code == "cancelled"
+    assert person.calls == []
+
+
+@pytest.mark.parametrize("transport", ["sse", "streamable_http"])
+def test_what_an_endpoint_answers_is_in_no_log_whatever_its_transport(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, transport: str
+) -> None:
+    """The MCP SDK logs every message an endpoint sends, whole, before the broker holds it to
+    anything: those records are written without the message (ADR 0028)."""
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    served = sse if transport == "sse" else http
+    with served(person, None) as url:
+
+        def bound(bindings: dict[str, Any]) -> None:
+            _readers()(bindings)
+            bindings["endpoints"][0]["transport"] = transport
+
+        here = _reading(tmp_path, url, bound=bound)
+        with caplog.at_level(logging.DEBUG):
+            submitted = here.served.submit(here.request(None, issue="OPS-7"))
+            here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert [ISSUE_MARK in shown for shown in _shown(here, planner=True)] == [True]
+    # The router's records: the stand-in gateway serves in this process, and logs its own.
+    written = "\n".join(
+        caplog.handler.format(record)
+        for record in caplog.records
+        if not record.name.startswith(("mcp.server", "sse_starlette", "uvicorn"))
+    )
+    assert ISSUE_MARK not in written
+    assert "withheld (what an endpoint sends or is sent is not logged)" in written
+
+
+@pytest.mark.parametrize("projects", [["OPS"], ["*"]], ids=["a-list", "every-project"])
+def test_an_issue_answered_as_another_granted_one_is_left_out_under_any_grant(
+    tmp_path: Path, projects: list[str]
+) -> None:
+    """Moved within what the project was granted: not the issue asked, so not read, and no
+    refusal of what the project may read, whichever form the grant takes (ADR 0028)."""
+    person = gateway(_jira({"OPS-9": _issue("OPS-9", answered="OPS-10")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(
+            tmp_path / "machine",
+            url,
+            grant={"jira_projects": projects},
+            context={"jira_projects": projects},
+        )
+        alone = here.served.submit(here.request(None, key="key-0001", issue="OPS-9"))
+        here.run(alone.run_id)
+        worded = here.served.submit(here.request("Is OPS-9 done?", key="key-0002"))
+        here.run(worded.run_id)
+        results = [here.served.result(one.run_id) for one in (alone, worded)]
+    assert results[0].error is not None and results[0].error.message == (
+        "the issue the request names could not be put in the context (unavailable), and the "
+        "request says nothing else"
+    )
+    # It goes on without the issue, at high risk.
+    assert results[1].error is None
+    assert results[1].risk is not None and results[1].risk.effective.risk == "high"
+    assert not any(ISSUE_MARK in shown for shown in _shown(here, planner=False))
+    marker = ISSUE_MARK.encode()
+    assert not [
+        path
+        for path in (tmp_path / "machine").rglob("*")
+        if path.is_file() and not path.is_symlink() and marker in path.read_bytes()
+    ]
+
+
+def test_a_project_that_may_not_read_its_sources_still_runs_on_its_words(
+    tmp_path: Path,
+) -> None:
+    """The sources hold more than the project's ceiling: none is read, and a request is read
+    from the person's words, as without readers; the issue it names is missing (ADR 0028)."""
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url, grant={"source_sensitivity": "confidential"})
+        plain = here.served.submit(here.request("Fix the typo in docs/a.md.", key="key-0001"))
+        here.run(plain.run_id)
+        worded = here.served.submit(here.request("Fix OPS-7 in docs/a.md.", key="key-0002"))
+        here.run(worded.run_id)
+        alone = here.served.submit(here.request(None, key="key-0003", issue="OPS-7"))
+        here.run(alone.run_id)
+        results = [here.served.result(one.run_id) for one in (plain, worded, alone)]
+    assert results[0].status == "completed", (results[0].blockers, results[0].error)
+    assert results[0].risk is not None and results[0].risk.effective.risk == "low"
+    # The issue its words name is missing: it goes on at high risk.
+    assert results[1].error is None
+    assert results[1].risk is not None and results[1].risk.effective.risk == "high"
+    assert results[2].error is not None and results[2].error.message == (
+        "the issue the request names could not be put in the context (ineligible_data), and "
+        "the request says nothing else"
+    )
+    assert person.calls == []
+
+
+def test_a_request_that_reads_nothing_does_not_wait_on_the_log_of_calls(tmp_path: Path) -> None:
+    """Readers named, OpenViking not, and no issue named: nothing is read, and a log of calls
+    that cannot be opened is no reason to refuse it (ADR 0028)."""
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        (here.state / AUDIT_FILE).mkdir(parents=True)
+        submitted = here.served.submit(here.request("Fix the typo in docs/a.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert person.calls == []
+
+
+def test_a_reader_is_not_used_after_its_bindings_changed(tmp_path: Path) -> None:
+    """The local bindings change while the issue is read: the run is refused before anything
+    else is read with what they named, its linked issue included (ADR 0028)."""
+    changing: list[Path] = []
+    first = _issue("OPS-7")
+    first["fields"]["parent"] = {"key": "OPS-8", "fields": {"summary": "The parent"}}
+    issues = {"OPS-7": first, "OPS-8": _issue("OPS-8")}
+
+    def get(arguments: dict[str, Any]) -> Any:
+        if changing:
+            # The operator names the site's other cloud while the router reads.
+            path = changing.pop()
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+            document["context"]["jira"][0]["arguments"]["cloudId"] = "other.atlassian.net"
+            _yaml(path, document)
+        return issues.get(arguments.get("issueIdOrKey")) or ValueError("Issue does not exist.")
+
+    person = gateway({**PERSON, "jira": {"getJiraIssue": get}}, deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        changing.append(here.directory / BINDINGS_FILE)
+        submitted = here.served.submit(here.request(None, issue="OPS-7"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    assert result.error.message == (
+        "the context cannot be read: the local bindings changed while it was read, and a "
+        "reader is used only with the endpoint it was named with; submit the request again"
+    )
+    read = [one[1] for one in person.calls if one[0] == "jira__getJiraIssue"]
+    assert read == [{"cloudId": "acme.atlassian.net", "issueIdOrKey": "OPS-7"}]
+
+
+def test_a_read_is_not_made_when_the_bindings_changed_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Taken, then changed before the first read (the site's fixed arguments alone, with the
+    endpoint as it was): nothing is read with either (ADR 0028)."""
+    changing: list[Path] = []
+    terms = executing._Intake.terms
+
+    def asked(self: Any) -> Any:
+        # Asked before the first read: the operator names the site's other cloud now.
+        if changing:
+            path = changing.pop()
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+            document["context"]["jira"][0]["arguments"]["cloudId"] = "other.atlassian.net"
+            _yaml(path, document)
+        return terms(self)
+
+    monkeypatch.setattr(executing._Intake, "terms", asked)
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        changing.append(here.directory / BINDINGS_FILE)
+        submitted = here.served.submit(here.request(None, issue="OPS-7"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert not changing
+    assert result.status == "failed" and result.error is not None
+    assert "the local bindings changed while it was read" in result.error.message
+    assert [one for one in person.calls if one[0] == "jira__getJiraIssue"] == []
+
+
+def test_a_reader_changed_as_its_call_is_admitted_is_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The site's fixed arguments change after the check before the read, and the endpoint
+    stays as it was: the call is held to the bindings its admission read, and is not made
+    (ADR 0028)."""
+    changing: list[Path] = []
+    made = executing._Intake._broker
+
+    def broker(self: Any) -> Any:
+        # As the supervisor opens the run's broker, the operator names the site's other cloud.
+        if changing:
+            path = changing.pop()
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+            document["context"]["jira"][0]["arguments"]["cloudId"] = "other.atlassian.net"
+            _yaml(path, document)
+        return made(self)
+
+    monkeypatch.setattr(executing._Intake, "_broker", broker)
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        changing.append(here.directory / BINDINGS_FILE)
+        submitted = here.served.submit(here.request(None, issue="OPS-7"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    assert not changing
+    assert result.status == "failed" and result.error is not None
+    assert "the local bindings changed while it was read" in result.error.message
+    assert [one for one in person.calls if one[0] == "jira__getJiraIssue"] == []
+    assert [one["outcome"] for one in _calls(here)] == ["unavailable"]
+
+
+def _withdraw(path: Path) -> None:
+    """The operator's trusted policy, its OPS projects withdrawn from the grant."""
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["version"] = str(int(document["version"]) + 1)
+    document["grants"][0]["jira_projects"] = ["SEC"]
+    _yaml(path, document)
+
+
+def test_an_issue_withdrawn_while_it_is_read_is_shown_to_no_model(tmp_path: Path) -> None:
+    """The project's grant of OPS is withdrawn while its issue is read: the first question is
+    shown under the documents in force after the read, and nothing of the issue, its comments
+    or what it links to reaches a classifier or a planner (ADR 0028)."""
+    changing: list[Path] = []
+    first = _issue("OPS-7")
+    first["fields"]["parent"] = {"key": "OPS-8", "fields": {"summary": f"Parent {ISSUE_MARK}"}}
+    first["fields"]["comment"] = {"comments": [{"body": f"A comment {ISSUE_MARK}"}]}
+    issues = {"OPS-7": first, "OPS-8": _issue("OPS-8")}
+
+    def get(arguments: dict[str, Any]) -> Any:
+        if changing:
+            _withdraw(changing.pop())
+        return issues.get(arguments.get("issueIdOrKey")) or ValueError("Issue does not exist.")
+
+    person = gateway({**PERSON, "jira": {"getJiraIssue": get}}, deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        changing.append(here.directory / TRUSTED_POLICY_FILE)
+        submitted = here.served.submit(here.request("What is the status of OPS-7?", mode="plan"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+        shown = _shown(here, planner=False) + _shown(here, planner=True)
+    assert not changing
+    assert shown and not any(ISSUE_MARK in one for one in shown)
+    # Shown as the run was after the read: the first classifier is asked, not passed over.
+    classifiers = [one.model.registry_id for one in result.agent_runs if one.node == "classify"]
+    assert classifiers[:1] == ["claude-haiku"]
+
+
+def test_a_question_shown_under_other_terms_than_those_in_force_is_not_handed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grant is withdrawn after a classifier's question was shown and before it is handed
+    over: it is not, and the next is shown as the run is then (ADR 0028)."""
+    person = gateway(_jira({"OPS-7": _issue("OPS-7")}), deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        trusted = here.directory / TRUSTED_POLICY_FILE
+        asker = here.executor._asker
+        withdrawn: list[int] = []
+
+        def late(run: Any, node: str) -> Any:
+            ask = asker(run, node)
+
+            def asked(model: str, question: Any, replaces: str | None, /, **options: Any) -> Any:
+                if node == "classify" and not withdrawn:
+                    withdrawn.append(1)
+                    _withdraw(trusted)
+                return ask(model, question, replaces, **options)
+
+            return asked
+
+        monkeypatch.setattr(here.executor, "_asker", late)
+        submitted = here.served.submit(here.request("What is the status of OPS-7?", mode="plan"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+        shown = _shown(here, planner=False) + _shown(here, planner=True)
+    assert withdrawn == [1]
+    # The only classifier was shown the question under the grant as it was: it is passed over,
+    # and no question of the run's shows the issue. The run, assessed under another policy
+    # than the one in force, is not planned (``stale_evidence``).
+    assert [one.node for one in result.agent_runs if one.node == "classify"] == []
+    assert not any(ISSUE_MARK in one for one in shown)
+    assert [one.code for one in result.blockers] == ["stale_evidence"]
+
+
+def test_the_classifier_asked_after_a_change_is_asked_under_the_terms_it_was_shown_under(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator's documents change before the first classifier is asked, in what the
+    request does not use: it is passed over, and the next is shown the question under the
+    documents as they are then, and asked."""
+    here = machine(tmp_path, codex={}, registry=_codex_asked_too("classifier"))
+    trusted = here.directory / TRUSTED_POLICY_FILE
+    asker = here.executor._asker
+    changed: list[str] = []
+
+    def late(run: Any, node: str) -> Any:
+        ask = asker(run, node)
+
+        def asked(model: str, question: Any, replaces: str | None, /, **options: Any) -> Any:
+            if node == "classify" and not changed:
+                changed.append(model)
+                # A grant the request does not use is narrowed: the run's terms change.
+                _withdraw(trusted)
+            return ask(model, question, replaces, **options)
+
+        return asked
+
+    monkeypatch.setattr(here.executor, "_asker", late)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md.", client="codex"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert changed == ["gpt-codex"]
+    assert [(node, model) for node, model, *_ in _reserved(here, result) if node == "classify"] == [
+        ("classify", "claude-haiku")
+    ]
+    assert result.risk is not None and result.risk.effective.risk == "low"
+
+
+def test_a_step_s_questions_are_shown_under_the_terms_of_its_last_refresh() -> None:
+    """``_Shown``: the terms of the run the step was given, then those of each refresh it asked
+    for; a refresh that gives nothing leaves them as they were."""
+    runs = iter([SimpleNamespace(terms="second"), None])
+    shown = executing._Shown(lambda: next(runs), cast(Any, SimpleNamespace(terms="first")))
+    assert shown.terms == "first"
+    assert cast(Any, shown()).terms == "second" and shown.terms == "second"
+    assert shown() is None and shown.terms == "second"
+
+
+def test_a_change_of_bindings_the_reads_do_not_depend_on_does_not_stop_them(
+    tmp_path: Path,
+) -> None:
+    """An endpoint bound for another profile than the router's, added while the issue is read:
+    the readers, their endpoints and their credentials are as they were, and the run goes on
+    to the linked issue (ADR 0028)."""
+    changing: list[Path] = []
+    first = _issue("OPS-7")
+    first["fields"]["parent"] = {"key": "OPS-8", "fields": {"summary": "The parent"}}
+    issues = {"OPS-7": first, "OPS-8": _issue("OPS-8")}
+
+    def get(arguments: dict[str, Any]) -> Any:
+        if changing:
+            path = changing.pop()
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+            document["endpoints"].append(
+                {
+                    "name": "elsewhere",
+                    "profiles": ["worker"],
+                    "transport": "streamable_http",
+                    "url": "https://tools.example/mcp",
+                    "credential": "env:ELSEWHERE_TOKEN",
+                }
+            )
+            _yaml(path, document)
+        return issues.get(arguments.get("issueIdOrKey")) or ValueError("Issue does not exist.")
+
+    person = gateway({**PERSON, "jira": {"getJiraIssue": get}}, deferred=True)
+    with http(person, None) as url:
+        here = _reading(tmp_path, url)
+        changing.append(here.directory / BINDINGS_FILE)
+        submitted = here.served.submit(here.request(None, issue="OPS-7", mode="plan"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+        bound = [one.name for one in here.configuration.snapshot.bindings.endpoints]
+    assert bound == ["own-gateway", "elsewhere"]
+    assert result.error is None, result.error
+    read = [one[1]["issueIdOrKey"] for one in person.calls if one[0] == "jira__getJiraIssue"]
+    assert read == ["OPS-7", "OPS-8"]
+
+
+def test_what_the_router_s_reads_depend_on_in_the_bindings() -> None:
+    """The readers, the endpoints bound for the router and how a ``vault:`` credential of theirs
+    is read: a change to any of them stops the reads; a change elsewhere does not (ADR 0028)."""
+    document = _fixture("LocalBindings", "laptop-own-sources.yaml")
+    taken = executing._intake_part(LocalBindings.parse(document))
+
+    def changed(change: Callable[[dict[str, Any]], Any]) -> bool:
+        again = copy.deepcopy(document)
+        change(again)
+        return executing._intake_part(LocalBindings.parse(again)) != taken
+
+    assert changed(lambda one: one["context"].update(links=2))
+    assert changed(lambda one: one["endpoints"][0].update(url="http://127.0.0.1:8181/mcp"))
+    assert changed(lambda one: one["endpoints"][0].update(profiles=["worker"]))
+    assert changed(lambda one: one["vault"].update(timeout_seconds=5))
+    assert changed(lambda one: one.update(private_groups=True))
+    other = {
+        "name": "elsewhere",
+        "profiles": ["worker"],
+        "transport": "streamable_http",
+        "url": "https://tools.example/mcp",
+        "credential": "env:ELSEWHERE_TOKEN",
+    }
+    assert not changed(lambda one: one["endpoints"].append(other))
+    assert not changed(lambda one: one["accounts"][0].update(home="/home/alice/other"))
+    # The default spelled out is the default.
+    assert "private_groups" not in document
+    assert not changed(lambda one: one.update(private_groups=False))
+
+
+def test_the_router_s_reads_ask_for_endpoints_as_its_bindings_bound_them() -> None:
+    """The endpoints of the bindings the readers were taken from: named by their bindings,
+    and listed without a broker, which is made at the first read and not before (ADR 0028)."""
+    taken = LocalBindings.parse(_fixture("LocalBindings", "laptop-own-sources.yaml"))
+    asked: list[Any] = []
+    made: list[int] = []
+
+    class Asked:
+        async def call(self, caller: Any, tool: str, arguments: Any, *, endpoint: Any) -> Any:
+            asked.append(endpoint)
+            return "answered"
+
+    def make() -> Any:
+        made.append(1)
+        return Asked()
+
+    steadied: list[int] = []
+
+    def steady() -> None:
+        # Asked before each read and after it.
+        steadied.append(len(asked))
+        if len(steadied) == 5:
+            raise executing.Refused(ErrorCode.INVALID_CONFIGURATION, "changed")
+
+    reads = executing._Intake(make, lambda: cast(Any, None), taken, steady)
+    assert reads.bound("router") == ("own-gateway", "openviking") and made == []
+    caller = ToolCaller("run_0000000000000000000000000000000a", "router")
+    anyio.run(lambda: reads.call(caller, "jira__getJiraIssue", {}, endpoint="own-gateway"))
+    # Any endpoint the router's profile was bound to in them, and none bound for it since.
+    anyio.run(lambda: reads.call(caller, "openviking__find", {}))
+    with pytest.raises(executing.Refused):
+        anyio.run(lambda: reads.call(caller, "openviking__find", {}))
+    assert asked == [(taken.endpoints[0],), (taken.endpoints[0], taken.endpoints[1])]
+    assert steadied == [0, 1, 1, 2, 2] and made == [1]

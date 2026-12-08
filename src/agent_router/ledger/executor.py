@@ -6,10 +6,13 @@ What the supervisor does with a run it takes from the queue, in order:
    ledger recorded (``Configuration.restore``): the project at the pinned
    commit under the registry and trusted policy the run was accepted under.
    Other versions do not run it.
-2. **The context.** What the person wrote, made safe to show
-   (``context.words_only``). Reading Jira and OpenViking through the broker is
-   not wired into the supervisor yet: a request that names an issue is refused
-   with that said, never run without it.
+2. **The context.** What the person wrote, made safe to show, and what the
+   context readers the local bindings name read through the run's broker
+   under the grant: the issue the request names, the issues it links to and
+   the words name, and OpenViking's documents (``context.assemble``,
+   ADR 0028). Without readers, the words alone (``context.words_only``), and a
+   request that names an issue is refused with what to configure said, never
+   run without it.
 3. **The risk and the plan.** A classifier is asked (``classify``) and the
    request assessed (``assess``); the plan is made directly or by a planner
    (``make_plan``). Each model is asked as a dispatch of the run's own
@@ -75,6 +78,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
+import anyio
+
 from .. import review as reviewing
 from ..budget.account import BudgetError, BudgetRefused, NoAccount
 from ..budget.store import UsageStoreError
@@ -82,7 +87,7 @@ from ..config import CredentialError, Secret, resolve_credential
 from ..config import directory as directories
 from ..config.repository import GitDirectory
 from ..config.resolve import Configuration, Refused, RunConfiguration
-from ..contracts.api import RunState
+from ..contracts.api import ErrorCode, RunState
 from ..contracts.base import (
     WRITING_ROLES,
     CheckKind,
@@ -100,7 +105,14 @@ from ..contracts.gate import decide, pin_blockers, redefined_checks, review_evid
 from ..contracts.identity import Lineage, RunIdentity
 from ..contracts.lifecycle import LedgerError, ProbeResult
 from ..contracts.plan import ExecutionPlan, PlanNode
-from ..contracts.project import CHILD_PROFILES, CheckDef, ChildProfile
+from ..contracts.project import (
+    CHILD_PROFILES,
+    CheckDef,
+    ChildProfile,
+    EffectivePolicy,
+    LocalBindings,
+    ToolProfile,
+)
 from ..contracts.redaction import redact, tokens
 from ..contracts.registry import ModelEntry, ModelRegistry
 from ..contracts.result import (
@@ -144,7 +156,7 @@ from ..runtime.base import Adapter, Task
 from ..runtime.sandbox import Sandbox
 from ..tools import rules as tool_rules
 from ..tools.admission import Terms as ToolTerms
-from ..tools.broker import Caller
+from ..tools.broker import Broker, Caller, Result
 from ..tools.desk import Desk, Tools
 from ..tools.projection import TABLES, NativeClient, desk_place
 from ..validation import terraform
@@ -299,6 +311,8 @@ class _Run:
     #: Models a dispatch of the run saw run out of quota or be rate-limited, its own
     #: questions' and its schedule's: none of them is chosen again (``route.Signals``).
     exhausted: set[str] = field(default_factory=set)
+    #: The terms the questions of the router's step in hand were shown under (``_Shown``).
+    shown: _Shown | None = None
 
     @property
     def run_id(self) -> str:
@@ -709,11 +723,19 @@ class Executor:
             return
         self._say(run, "context", "reading the request")
         try:
-            run.context = contexts.words_only(
-                refreshed, identity, request, use_mode=run.use_mode, clock=self._clock
-            )
+            run.context = self._context(run, refreshed)
         except Refused as refused:
+            if cancel.is_set():
+                # Its reads were refused because it was cancelled, not because of what it named.
+                self._end(run, "failed", error=_error("cancelled", "the run was cancelled"))
+                return
             self._fail(run_id, "policy_denied", str(refused))
+            return
+        # What intake read is shown under the documents in force once it was read: a source
+        # withdrawn while it was read is withheld from the first question already.
+        refreshed = self._refresh(pinned)
+        if refreshed is None:
+            self._fail(run_id, "policy_denied", "the run's configuration no longer lets it go on")
             return
         self._registries[run_id] = pinned.snapshot.registry
         registry = pinned.snapshot.registry.canonical_json().encode()
@@ -725,6 +747,7 @@ class Executor:
         )
 
         self._say(run, "classification", "asking a classifier about the risk")
+        run.shown = _Shown(lambda: self._refresh(pinned), refreshed)
         claim = classify.classify(
             refreshed,
             identity,
@@ -732,7 +755,7 @@ class Executor:
             request,
             self._asker(run, "classify"),
             use_mode=run.use_mode,
-            refresh=lambda: self._refresh(pinned),
+            refresh=run.shown,
             tokens=self._tokens,
             seen=self._seen(run),
             purse=self._purse(run, work=identity.mode != "plan"),
@@ -749,6 +772,7 @@ class Executor:
         if refreshed is None:
             self._fail(run_id, "policy_denied", "the run's configuration no longer lets it go on")
             return
+        run.shown = _Shown(lambda: self._refresh(pinned), refreshed)
         planned = planning.make_plan(
             refreshed,
             identity,
@@ -759,7 +783,7 @@ class Executor:
             use_mode=run.use_mode,
             tokens=self._tokens,
             clock=self._clock,
-            refresh=lambda: self._refresh(pinned),
+            refresh=run.shown,
             seen=self._seen(run),
             purse=self._purse(run, work=identity.mode != "plan"),
             places=self._places(run),
@@ -1023,6 +1047,7 @@ class Executor:
                 )
             )
         self._say(run, "planning", "planning again with what the investigation found")
+        run.shown = _Shown(lambda: self._refresh(run.pinned), refreshed)
         second = planning.make_plan(
             refreshed,
             run.identity,
@@ -1033,7 +1058,7 @@ class Executor:
             use_mode=run.use_mode,
             tokens=self._tokens,
             clock=self._clock,
-            refresh=lambda: self._refresh(run.pinned),
+            refresh=run.shown,
             seen=self._seen(run),
             purse=self._purse(run, work=True),
             places=self._places(run),
@@ -1281,6 +1306,7 @@ class Executor:
             unjudged = True
             self._say(run, "integration", f"the final diff is not shown to a classifier: {unshown}")
         else:
+            run.shown = _Shown(lambda: self._refresh(pinned), refreshed)
             judged = classify.judge(
                 refreshed,
                 identity,
@@ -1289,7 +1315,7 @@ class Executor:
                 self._asker(run, "reassess"),
                 use_mode=run.use_mode,
                 subject=shown,
-                refresh=lambda: self._refresh(pinned),
+                refresh=run.shown,
                 tokens=self._tokens,
                 seen=self._seen(run),
                 purse=self._purse(run, work=False),
@@ -1720,6 +1746,15 @@ class Executor:
                     )
                 )
 
+            if run.shown is not None and terms != run.shown.terms:
+                # The question was shown under other terms than those in force: what it shows
+                # may be withdrawn since. It is not handed over; the next is shown as the run
+                # is now (ADR 0028).
+                log.warning(
+                    "run %s: %s not asked: the run changed since it was shown", run.run_id, model
+                )
+                return classify.UNSENT
+
             def unknown(why: str) -> object:
                 # A planner is replaced only after an answer that failed or that the router
                 # could not take: one never launched, or whose end is not known, leaves nothing
@@ -1964,6 +1999,72 @@ class Executor:
             if desk is not None:
                 desk.__exit__(None, None, None)
 
+    def _context(self, run: _Run, refreshed: RunConfiguration) -> TaskContext:
+        """The run's context: read by the readers the local bindings name, through a broker of
+        the run's under the grant (ADR 0028), or the person's words alone when they name none
+        or the supervisor has no tools. Raises ``Refused`` as ``context.assemble`` does, and
+        when the log of calls cannot be opened."""
+        taken = self._configuration.snapshot.bindings
+        named = taken.context
+        tools = self._tools
+        if named is None or tools is None:
+            return contexts.words_only(
+                refreshed, run.identity, run.request, use_mode=run.use_mode, clock=self._clock
+            )
+
+        def steady() -> None:
+            # The bindings as they are now, read again: the readers are of these or of none.
+            if self._reload is not None:
+                self._reload()
+            if _intake_part(self._configuration.snapshot.bindings) != _intake_part(taken):
+                raise Refused(
+                    ErrorCode.INVALID_CONFIGURATION,
+                    "the context cannot be read: the local bindings changed while it was read, "
+                    "and a reader is used only with the endpoint it was named with; submit "
+                    "the request again",
+                )
+
+        def held_to(bindings: LocalBindings | None) -> str | None:
+            # Asked of the bindings a call was admitted with, right after they were read: a
+            # reader is used only while they are the ones it was taken from.
+            if bindings is not None and _intake_part(bindings) == _intake_part(taken):
+                return None
+            return "the local bindings changed since the reader was chosen"
+
+        reads = _Intake(
+            lambda: tools.broker(
+                run.run_id, lambda: self._tool_terms(run, refreshed.policy), held_to
+            ),
+            lambda: self._tool_terms(run, refreshed.policy),
+            taken,
+            steady,
+        )
+
+        async def read() -> TaskContext:
+            return await contexts.assemble(
+                refreshed,
+                run.identity,
+                run.request,
+                broker=reads,
+                use_mode=run.use_mode,
+                clock=self._clock,
+                readers=contexts.Readers.of(named),
+            )
+
+        return anyio.run(read)
+
+    def _tool_terms(self, run: _Run, policy: EffectivePolicy) -> ToolTerms:
+        """The terms of a run's tool calls at this moment: the policy as last restricted, the
+        classification the operator still stands by, and nothing at all for a run that ended
+        or is refused, or whose sources now hold more than the project may read."""
+        again = None if run.cancel.is_set() else self._refresh(run.pinned)
+        if again is None or sensitivity_rank(again.policy.source_sensitivity) > (
+            sensitivity_rank(again.policy.max_sensitivity)
+        ):
+            return ToolTerms(policy, {}, admitted=False)
+        now = again.today.trusted if again.today is not None else None
+        return ToolTerms(again.policy, tool_rules.in_force(again.snapshot.trusted, now))
+
     def _desk(
         self, run: _Run, refreshed: RunConfiguration, entry: ModelEntry, task: Task
     ) -> Desk | None:
@@ -1991,20 +2092,12 @@ class Executor:
         if sensitivity_rank(policy.source_sensitivity) > sensitivity_rank(policy.max_sensitivity):
             return None
 
-        def terms() -> ToolTerms:
-            # The terms of this moment: the policy as last restricted, the classification the
-            # operator still stands by, and nothing at all for a run that ended or is refused.
-            again = None if run.cancel.is_set() else self._refresh(run.pinned)
-            if again is None or sensitivity_rank(again.policy.source_sensitivity) > (
-                sensitivity_rank(again.policy.max_sensitivity)
-            ):
-                # Ended, refused, or the sources now hold more than the project may read.
-                return ToolTerms(policy, {}, admitted=False)
-            now = again.today.trusted if again.today is not None else None
-            return ToolTerms(again.policy, tool_rules.in_force(again.snapshot.trusted, now))
-
         place = desk_place(task.scratch)
-        return tools.desk(Caller(run.run_id, profile, task.run.agent_run_id), terms, place)
+        return tools.desk(
+            Caller(run.run_id, profile, task.run.agent_run_id),
+            lambda: self._tool_terms(run, policy),
+            place,
+        )
 
 
 class _Runner:
@@ -3055,3 +3148,99 @@ def _key_of(entry: ModelEntry) -> Secret | None:
 
 
 __all__ = ["Executor", "TOKENS", "answer_document", "use_mode_of"]
+
+
+class _Shown:
+    """A refresh of the run for one of the router's steps that keeps the terms its questions
+    are shown under: those of the run the step was given, then of each refresh it asked for
+    before showing the next. A question is handed over only under those (``_asker``)."""
+
+    def __init__(
+        self, refresh: Callable[[], RunConfiguration | None], first: RunConfiguration
+    ) -> None:
+        self._refresh = refresh
+        self.terms = first.terms
+
+    def __call__(self) -> RunConfiguration | None:
+        now = self._refresh()
+        if now is not None:
+            self.terms = now.terms
+        return now
+
+
+def _intake_part(bindings: LocalBindings) -> tuple[Any, ...]:
+    """What the router's own reads of a context depend on in the local bindings: its readers,
+    the endpoints bound for it, and how a ``vault:`` credential of theirs is read."""
+    return (
+        bindings.context,
+        tuple(one for one in bindings.endpoints if "router" in one.profiles),
+        bindings.vault,
+        bindings.private_groups is True,
+    )
+
+
+class _Intake:
+    """What the router's own reads of a run's context go through (ADR 0028).
+
+    The run's broker, made at the first read and not before: a request that
+    reads nothing does not depend on the log of calls, and a read that could
+    not be put on record is not made. Every read is of the bindings the
+    readers were taken from (``taken``): the endpoints are asked for as they
+    were bound in them, and one bound otherwise now is not called
+    (``Broker.call``); ``steady`` refuses the run when what the reads depend
+    on changed, before a read and at its end, so nothing is read with a
+    reader whose bindings are gone.
+    """
+
+    def __init__(
+        self,
+        make: Callable[[], Broker],
+        terms: Callable[[], ToolTerms],
+        taken: LocalBindings,
+        steady: Callable[[], None],
+    ) -> None:
+        self._make = make
+        self._terms = terms
+        self._taken = taken
+        self._steady = steady
+        self._made: Broker | None = None
+
+    def terms(self) -> ToolTerms:
+        return self._terms()
+
+    def bound(self, profile: ToolProfile) -> tuple[str, ...]:
+        """The endpoints bound for a profile in the bindings the readers were taken from."""
+        return tuple(one.name for one in self._taken.endpoints if profile in one.profiles)
+
+    def _broker(self) -> Broker:
+        if self._made is None:
+            try:
+                self._made = self._make()
+            except OSError:
+                raise Refused(
+                    ErrorCode.INVALID_CONFIGURATION,
+                    "the context cannot be read: the log of tool calls cannot be opened, and "
+                    "nothing is read that is not on record",
+                ) from None
+        return self._made
+
+    async def call(
+        self,
+        caller: Caller,
+        tool: str,
+        arguments: Mapping[str, Any],
+        *,
+        endpoint: str | None = None,
+    ) -> Result:
+        self._steady()
+        broker = self._broker()
+        # The endpoint named, or any the router's own profile is bound to: as bound in them,
+        # and none other (one bound for it since is not of them).
+        pinned = tuple(
+            one
+            for one in self._taken.endpoints
+            if (one.name == endpoint if endpoint is not None else "router" in one.profiles)
+        )
+        result = await broker.call(caller, tool, arguments, endpoint=pinned)
+        self._steady()
+        return result

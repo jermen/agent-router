@@ -15,6 +15,7 @@ from types import MappingProxyType
 
 from ..basics import installed_directory as installed_directory
 from ..contracts import Contract, LocalBindings, ModelRegistry, TrustedPolicy
+from ..contracts.project import EndpointBinding
 from ..contracts.registry import ExclusionReason, ModelEntry
 from .documents import (
     ConfigError,
@@ -213,6 +214,83 @@ def cross_problems(
                     "which is bound to no workspace",
                 )
             )
+    problems += _reader_problems(trusted, bindings)
+    return problems
+
+
+def _never_read(bound: EndpointBinding, bindings: LocalBindings) -> str | None:
+    """Why an endpoint's credential is never read for the router's own calls, whatever the
+    machine holds (``credentials.resolve``), or ``None``. Nothing is looked up."""
+    # Here and not above: the resolver reads this module.
+    from .credentials import CredentialError, vault_parts
+
+    if bound.credential is None:
+        return None
+    scheme, _, rest = bound.credential.partition(":")
+    if scheme == "vault" and bindings.vault is not None:
+        try:
+            vault_parts(rest)
+        except CredentialError as error:
+            return f"is not used: its credential is not one a vault program is asked for: {error}"
+        return None
+    if scheme in ("env", "file"):
+        return None
+    if scheme == "native":
+        return "is not used: its credential is a native login, which the router never reads"
+    if scheme == "vault":
+        return "is not used: its credential is a vault: reference, and no vault program is bound"
+    return f"is not used: its credential is a {scheme}: reference, which the router cannot read"
+
+
+def _reader_problems(trusted: TrustedPolicy, bindings: LocalBindings) -> list[Problem]:
+    """Context readers that could not read: not held to the grant by the trusted policy's
+    rules, or on an endpoint the router's own profile cannot read them through (ADR 0028).
+    Found when the configuration is loaded, not at the first run that names an issue."""
+    if bindings.context is None:
+        return []
+    # Here and not above: the readers are the intake's and the broker's, which read this module.
+    from ..intake.context import Readers
+    from ..tools.rules import classification, split
+    from ..tools.surface import misbound
+
+    def unusable_for(tool: str, bound: EndpointBinding) -> str | None:
+        """Why a reader cannot be called on a router's endpoint, as the broker would find."""
+        wrong = misbound(bound)
+        if wrong is not None:
+            return f"is not used: {wrong}"
+        parts = split(tool)
+        if bound.server is not None and (parts is None or parts[0] != bound.server):
+            # A direct endpoint is one server, and serves that server's tools alone.
+            return f"is server '{bound.server}' alone, and serves no tool of another"
+        return _never_read(bound, bindings)
+
+    routers = [one for one in bindings.endpoints if "router" in one.profiles]
+    problems: list[Problem] = []
+    for index, reader in enumerate(bindings.context.jira):
+        bound = next((one for one in routers if one.name == reader.endpoint), None)
+        said = f"context reader '{reader.tool}': endpoint '{reader.endpoint}'"
+        why = "is not bound for the router" if bound is None else unusable_for(reader.tool, bound)
+        if why is not None:
+            problems.append(
+                Problem(BINDINGS_FILE, f"context/jira/{index}/endpoint", f"{said} {why}")
+            )
+    viking = bindings.context.openviking
+    # With no search, or no document to read, OpenViking is not asked (``Readers.check``).
+    searched = viking is not None and viking.resources > 0 and viking.searches > 0
+    for tool in (viking.search, viking.read) if viking is not None and searched else ():
+        if not any(unusable_for(tool, one) is None for one in routers):
+            problems.append(
+                Problem(
+                    BINDINGS_FILE,
+                    "context/openviking",
+                    f"context reader '{tool}': no endpoint bound for the router can serve it",
+                )
+            )
+    unusable = Readers.of(bindings.context).check(classification(trusted))
+    if unusable is not None:
+        problems.append(
+            Problem(BINDINGS_FILE, "context", f"context readers: {unusable} in the trusted policy")
+        )
     return problems
 
 

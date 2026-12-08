@@ -5,7 +5,8 @@ written into the person's working tree, uncommitted; the run branch stays in
 the run's own repository and nothing is handed to the person's repository.
 Amended by ADR 0025 (TCD-95): the planner asked again after a plan of readers
 is a router node of its own, `replan`, as a planner's dispatch
-(`contracts.run.REPLAN`).
+(`contracts.run.REPLAN`). Amended by ADR 0028 (TCD-102): the context is read
+by the readers the local bindings name, through the run's broker.
 
 ## Context
 
@@ -131,6 +132,16 @@ and the patch is against that commit.
 requirement, redacted as every context item is. A request that names a Jira
 issue is refused: it is not run without the context it asks for. Reading Jira
 and OpenViking through the broker in the supervisor is a follow-up.
+
+*Amended by ADR 0028 (TCD-102), 2026-12-07.* When the local bindings name
+context readers, the supervisor reads the context with them
+(`Executor._context`, `intake.context.assemble`), through a broker of the
+run's on the supervisor's tools (`Tools.broker`), as the router's own
+profile: the issue the request names, the issues it links to and the words
+name, and OpenViking's documents when its readers are named, each held to
+the grant and on record. Without readers it is the words alone, and a request
+that names an issue is refused, saying what to configure. A run cancelled
+while its context is read ends cancelled.
 
 ### The router's own questions are dispatches of the run
 
@@ -379,7 +390,7 @@ end: its own, or `uncertain`.
 
 | What | Ticket | Until then |
 | --- | --- | --- |
-| Context readers (Jira, OpenViking) through the broker in the supervisor | follow-up | The request's words only; a request that names an issue is refused |
+| Context readers (Jira, OpenViking) through the broker in the supervisor | Decided in ADR 0028 (TCD-102) | |
 | Restoring a run from the documents kept by version, after the operator changed them | follow-up | The run fails and says to submit it again |
 | Resuming a run's schedule after a restart | follow-up | Failed as interrupted; uncertain dispatches are not repeated |
 | Verifying at a child's start that its servers list the tools its task needs, and ending a child whose tools no longer stand (ADR 0014) | follow-up | A Claude Code child gets no MCP endpoint that needs a credential (T62); Codex reads its servers back |

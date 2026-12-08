@@ -10,9 +10,11 @@ projects:
 # The person's own sources, reached through the router alone (ADR 0026): no client is
 # handed them, and each call of a routed agent's goes through the run's broker.
 endpoints:
-# Her own gateway on this machine, which asks for no credential.
+# Her own gateway on this machine, which asks for no credential. The router's own profile
+# reads the issue a request names through it (ADR 0028).
 - name: own-gateway
   profiles:
+  - router
   - planner
   - reviewer
   - worker
@@ -44,3 +46,16 @@ state_dir: /home/alice/.local/state/agent-router
 vault:
   program: /home/alice/bin/vault-field
   timeout_seconds: 15
+# What the router reads a run's context with (ADR 0028): Jira on one site, through her
+# gateway, every project's issues; and OpenViking's read-only search and read.
+context:
+  jira:
+  - endpoint: own-gateway
+    tool: Atlassian__getJiraIssue
+    arguments:
+      cloudId: acme.atlassian.net
+    projects:
+    - '*'
+  openviking:
+    search: openviking__find
+    read: openviking__read

@@ -1,0 +1,12 @@
+{
+  "why": "An endpoint URL whose host cannot be read (an unclosed IPv6 bracket) is refused at load, not where it is first used.",
+  "base": "gateway.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/endpoints/0/url",
+      "value": "http://[::1:8180/mcp"
+    }
+  ],
+  "error": "cannot be read as a host and a port"
+}

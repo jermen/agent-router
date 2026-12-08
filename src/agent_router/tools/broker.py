@@ -127,6 +127,8 @@ class Result:
     #: What the server answered, cut to size. A server's words: data, not instructions.
     content: str | None = None
     truncated: bool = False
+    #: The call could not be put on record, and is not answered (``unavailable``).
+    unrecorded: bool = False
 
     def quoted(self) -> str:
         """The answer as a model is given it: marked as data, with where it is from.
@@ -288,9 +290,13 @@ class Broker:
         clock: Callable[[], datetime],
         timeout: float = 30.0,
         max_result_bytes: int = MAX_RESULT_BYTES,
+        admitted: Callable[[], str | None] | None = None,
     ) -> None:
         self._run_id = run_id
         self._terms = terms
+        #: Why a call is not made with what admission read for it, or ``None``: asked right
+        #: after that reading, in its thread (``Tools.broker``, ADR 0028).
+        self._admitted = admitted
         self._admission = admission
         self._audit = audit
         self._clock = clock
@@ -517,13 +523,14 @@ class Broker:
         tool: str,
         arguments: Mapping[str, Any],
         *,
-        endpoint: str | None = None,
+        endpoint: str | EndpointBinding | tuple[EndpointBinding, ...] | None = None,
     ) -> Result:
         """Decide a call, make it when it may be made, record it, and say what came of it.
 
         ``endpoint``: only that endpoint may serve the call (a source whose
-        names mean one thing on one site). A cancellation of the caller's own
-        is recorded and passed on.
+        names mean one thing on one site). Given as bindings, only those, and
+        each only while it is bound so: one bound otherwise since makes no call
+        (ADR 0028). A cancellation of the caller's own is recorded and passed on.
         """
         began = time.monotonic()
         at = self._clock()
@@ -588,6 +595,7 @@ class Broker:
                     if left
                     else "the call could not be recorded, so it is not answered",
                     unrecorded,
+                    unrecorded=True,
                 )
             return Result(outcome, message, written, content, truncated)
 
@@ -600,6 +608,7 @@ class Broker:
                 "unavailable",
                 "the call could not be recorded, so it is not made",
                 record("unavailable", None, None, False),
+                unrecorded=True,
             )
         if not terms.admitted:
             return await done(
@@ -669,13 +678,29 @@ class Broker:
         # One reading of what is bound and of every credential, for all of this call:
         # the value an endpoint was admitted with is the value the call is made with.
         seen = self.look(terms)
+        unfit = self._admitted() if self._admitted is not None else None
+        if unfit is not None:
+            # What was bound when the call was decided is not what its caller chose it with.
+            return await done("unavailable", unfit)
         failed: EndpointError | None = None
         chosen: EndpointBinding | None = None
         #: Another endpoint that serves the tool, or may: for a held read, which site's
         #: issue the key names would be the order of the bindings' choice.
         other: str | None = None
+        given_as = (endpoint,) if isinstance(endpoint, EndpointBinding) else endpoint
+        #: The bindings the call may be made through, as they were chosen, by name.
+        pinned = {one.name: one for one in given_as} if isinstance(given_as, tuple) else None
+        #: An endpoint asked for is bound otherwise than it was when it was chosen.
+        moved = False
         for binding in seen.bound(caller.profile):
-            if endpoint is not None and binding.name != endpoint:
+            if pinned is not None:
+                if binding.name not in pinned:
+                    continue
+                if binding != pinned[binding.name]:
+                    # What it was chosen with (a site's fixed arguments) is not this binding's.
+                    moved = True
+                    continue
+            elif endpoint is not None and binding.name != endpoint:
                 continue
             if chosen is not None and not (binding.server is None or binding.server == rule.server):
                 # It serves no tool of that server's: no other site of it either.
@@ -712,6 +737,10 @@ class Broker:
                 "Jira issue, and a key would name an issue on either: not made",
             )
         if chosen is None:
+            if moved:
+                return await done(
+                    "unavailable", "the endpoint is bound otherwise than when it was chosen"
+                )
             if failed is not None:
                 return await done(
                     failed.outcome, f"no endpoint of this profile could serve the tool: {failed}"
@@ -737,6 +766,7 @@ class Broker:
                 "unavailable",
                 "the call could not be recorded, so it is not made",
                 record("unavailable", chosen.name, None, False),
+                unrecorded=True,
             )
         except anyio.get_cancelled_exc_class():
             # Nothing left, and the write of the line above is over: say so after
