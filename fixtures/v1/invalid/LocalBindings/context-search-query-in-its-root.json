@@ -1,0 +1,12 @@
+{
+  "why": "A search whose words and root go in one argument would search with one of them only.",
+  "base": "laptop-own-sources.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/context/openviking/query",
+      "value": "target_uri"
+    }
+  ],
+  "error": "cannot take its query and root in one"
+}

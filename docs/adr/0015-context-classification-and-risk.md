@@ -1,6 +1,10 @@
 # ADR 0015: Context, classification and the risk of a run
 
-Status: accepted (TCD-67)
+Status: accepted (TCD-67). Amended by ADR 0028 (TCD-102): the supervisor
+reads the context with readers the local bindings name; a Jira reader is one
+site, and a key is read on the one that reads its project; every issue the
+request names is held to the grant as the one it names; the default search
+is OpenViking's `find`.
 
 ## Context
 
@@ -50,6 +54,27 @@ the same tool for two sites, and one key would then name two issues. It is
 chosen at the first Jira read, so a task that reads no Jira does not depend
 on it; with no endpoint, or more than one and none named, the context is
 refused.
+
+*Amended by ADR 0028 (TCD-102), 2026-12-07.* The readers are named in the
+local bindings (`LocalBindings.context`) and checked against the trusted
+policy's rules when the configuration is loaded. A Jira reader is one site
+(`JiraSite`): its tool, its endpoint, its fixed arguments and the Jira
+projects it reads. A key is read on the site that lists its project, or else
+on the one that reads every other, and never on another; the issues an issue
+links to are read on its site. Every issue the request names, as its key or
+in its words, is held as "The issue" below says: a project not granted
+(whatever the sources hold, a project below their ceiling included), one no
+site reads, or the broker's refusal refuses the request, with the broker's
+reason. The first of them is the request's issue, read with its
+comments and links; the others the words name are requirements of their
+own, as "What the person names" says. An answer for another key that the
+project was granted is `unavailable` under any grant. The request's words
+that are its keys alone ask no more than a key. The issue's summary is
+searched with only while its project is granted, checked at each search.
+What intake read is shown under the documents in force once it was read,
+and a question is handed over only under the terms it was shown under. OpenViking is searched
+with its `find` (`openviking__find`): its `search` is marked by its server as
+changing something, and is never offered.
 
 * **The request.** The person's words are the first item, `requirement`, and
   must fit the token budget, or the request is refused (`invalid_request`).

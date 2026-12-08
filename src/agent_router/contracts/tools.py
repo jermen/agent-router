@@ -69,6 +69,13 @@ ServerName = Annotated[
 ]
 #: A tool as its own server names it.
 ToolName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,128}$")]
+#: An argument of a call, by its name.
+ArgumentName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")]
+
+#: A tool by its one name across endpoints (``canonical``): its server, then its own name.
+CanonicalToolName = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}__[A-Za-z0-9_.-]{1,128}$")
+]
 
 #: What a call to a tool does.
 #:
@@ -96,9 +103,7 @@ class ArgumentScope(Contract):
     """
 
     kind: Literal["jira", "openviking"]
-    argument: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")] | None = (
-        None
-    )
+    argument: ArgumentName | None = None
 
 
 class ToolRule(Contract):

@@ -19,6 +19,7 @@ import posixpath
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Annotated, ClassVar, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
@@ -43,7 +44,15 @@ from .base import (
     unique,
 )
 from .identity import MAX_LINEAGE_DEPTH
-from .tools import RESERVED_SERVER, Effect, ServerName, ToolRule, classified_once
+from .tools import (
+    RESERVED_SERVER,
+    ArgumentName,
+    CanonicalToolName,
+    Effect,
+    ServerName,
+    ToolRule,
+    classified_once,
+)
 
 GitRemote = Annotated[
     str,
@@ -1174,6 +1183,17 @@ class EndpointBinding(Contract):
             self.transport != "stdio"
         ) != (self.url is not None):
             raise ValueError(f"endpoint '{self.name}': stdio takes a command, HTTP takes a URL")
+        if self.url is not None:
+            try:
+                # Its host and port, as every part of the router reads them.
+                parts = urlsplit(self.url)
+                parts.port  # noqa: B018
+            except ValueError:
+                parts = None
+            if parts is None or not parts.hostname:
+                raise ValueError(
+                    f"endpoint '{self.name}': its URL cannot be read as a host and a port"
+                )
         if self.server == RESERVED_SERVER:
             raise ValueError(
                 f"endpoint '{self.name}': the router's own server is bound for no profile"
@@ -1310,6 +1330,97 @@ class VaultBinding(Contract):
         return self
 
 
+class JiraReader(Contract):
+    """One Jira site the router reads the issues of a request from (ADR 0028).
+
+    ``tool`` is named as the trusted policy's rules name it, and is called on
+    ``endpoint`` alone, which is bound for the router's own profile. The key
+    is given in ``key``; ``arguments`` are given to every read as they are (the
+    site's ``cloudId``, say) and cannot name the key. ``projects`` are the Jira
+    projects whose issues are read on this site, or ``'*'`` for every project
+    no other reader lists: a key is asked of one site only.
+    """
+
+    endpoint: Slug
+    tool: CanonicalToolName
+    key: ArgumentName = "issueIdOrKey"
+    arguments: dict[ArgumentName, Annotated[str, StringConstraints(max_length=500)]] = Field(
+        default_factory=dict, max_length=16
+    )
+    projects: tuple[JiraProject, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _sound(self) -> Self:
+        _alone(f"context reader '{self.tool}': projects", self.projects)
+        if self.key in self.arguments:
+            raise ValueError(
+                f"context reader '{self.tool}': the fixed arguments of a Jira read cannot name "
+                "the issue"
+            )
+        return self
+
+
+class OpenVikingReader(Contract):
+    """How the router searches and reads OpenViking for a run's context (ADR 0015, ADR 0028).
+
+    ``search`` is called with ``query`` and, under a grant that lists roots,
+    with each root in ``root``; ``read`` with a found address in ``uri``.
+    OpenViking's ``search`` records a session and is marked by its server as
+    changing something, so the broker never offers it: ``find`` is the search.
+    """
+
+    search: CanonicalToolName = "openviking__find"
+    query: ArgumentName = "query"
+    root: ArgumentName = "target_uri"
+    read: CanonicalToolName = "openviking__read"
+    uri: ArgumentName = "uri"
+    #: At most this many searches are made, and documents read.
+    searches: int = Field(default=4, ge=0, le=16)
+    resources: int = Field(default=4, ge=0, le=16)
+
+    @model_validator(mode="after")
+    def _apart(self) -> OpenVikingReader:
+        if self.query == self.root:
+            # The root would be written over the words searched for, or they over it.
+            raise ValueError("context: OpenViking's search cannot take its query and root in one")
+        return self
+
+
+class ContextReaders(Contract):
+    """The tools the router reads a run's context with, on this machine (ADR 0028).
+
+    Each is held to the grant by the trusted policy's rules (``Readers.check``).
+    Absent from the bindings: a request that names an issue is refused.
+    """
+
+    jira: tuple[JiraReader, ...] = Field(min_length=1, max_length=8)
+    #: Absent: OpenViking is not read for a run's context.
+    openviking: OpenVikingReader | None = Field(default=None, exclude_if=absent)
+    #: At most this many issues besides the one the request names are read.
+    links: int = Field(default=8, ge=0, le=32)
+
+    @model_validator(mode="after")
+    def _one_site_per_project(self) -> Self:
+        held = shared_project(tuple(reader.projects for reader in self.jira))
+        if held is not None:
+            raise ValueError(
+                f"context: Jira project '{held}' is read by two readers, and a key is asked of "
+                "one site only"
+            )
+        return self
+
+
+def shared_project(sites: tuple[tuple[str, ...], ...]) -> str | None:
+    """A Jira project, or ``'*'``, that two sites' lists both name, if any (ADR 0028)."""
+    seen: set[str] = set()
+    for projects in sites:
+        for project in dict.fromkeys(projects):
+            if project in seen:
+                return project
+            seen.add(project)
+    return None
+
+
 class LocalBindings(VersionedContract):
     """Machine-local, never committed and never sent to a model."""
 
@@ -1331,6 +1442,9 @@ class LocalBindings(VersionedContract):
     #: The program that reads a ``vault:`` reference on this machine (ADR 0027). Absent: a
     #: ``vault:`` reference is not read here.
     vault: VaultBinding | None = Field(default=None, exclude_if=absent)
+    #: The tools the router reads a run's context with (ADR 0028). Absent: a request that
+    #: names an issue is refused.
+    context: ContextReaders | None = Field(default=None, exclude_if=absent)
 
     @model_validator(mode="after")
     def _sound(self) -> Self:

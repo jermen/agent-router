@@ -1,0 +1,12 @@
+{
+  "why": "A reader is named as the rules name it, <server>__<tool>; a bare tool is no rule's.",
+  "base": "laptop-own-sources.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/context/jira/0/tool",
+      "value": "getJiraIssue"
+    }
+  ],
+  "error": "String should match pattern"
+}

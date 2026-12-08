@@ -18,6 +18,7 @@ What this module is careful about:
 from __future__ import annotations
 
 import contextlib
+import copy
 import ipaddress
 import logging
 import os
@@ -143,12 +144,52 @@ def _holds(handler: logging.Handler, record: logging.LogRecord, held: list[Secre
 _UNSAID = _Unsaid()
 _HANDLE = logging.Handler.handle
 
+#: The MCP SDK's records that hold what an endpoint sent or was sent, whole, by their logger
+#: and how their message starts: a message as it came or went, or an error that quotes what
+#: failed to parse. A tool's answer is someone else's words (an issue, a document), logged
+#: before the broker has held it to anything (ADR 0028).
+_CARRYING: dict[str, tuple[str, ...]] = {
+    "mcp.client.sse": (
+        "Received server message:",
+        "Sending client message:",
+        "Error parsing server message",
+    ),
+    "mcp.client.streamable_http": (
+        "SSE message:",
+        "Sending client message:",
+        "Error parsing SSE message",
+        "Error parsing JSON response",
+    ),
+    "mcp.client.stdio": ("Failed to parse JSONRPC message from server",),
+    "client": ("Failed to validate notification",),
+}
+
+
+def _unquoted(record: logging.LogRecord) -> logging.LogRecord:
+    """A record of the SDK's that holds what an endpoint sent or was sent, as one that says
+    the event and withholds the words; any other record as it is."""
+    starts = _CARRYING.get(record.name)
+    if not starts:
+        return record
+    try:
+        message = record.getMessage()
+    except Exception:
+        message = str(record.msg)
+    start = next((one for one in starts if message.startswith(one)), None)
+    if start is None:
+        return record
+    said = copy.copy(record)
+    said.msg = f"{start.rstrip(':')}: withheld (what an endpoint sends or is sent is not logged)"
+    said.args = None
+    said.exc_info, said.exc_text, said.stack_info = None, None, None
+    return said
+
 
 def _handled(handler: logging.Handler, record: logging.LogRecord) -> bool:
-    return _UNSAID.handle(handler, record)
+    return _UNSAID.handle(handler, _unquoted(record))
 
 
-# Every handler, one there now or made later, by anyone (``_Unsaid``).
+# Every handler, one there now or made later, by anyone (``_Unsaid``, ``_unquoted``).
 logging.Handler.handle = _handled  # type: ignore[method-assign,assignment]
 
 
@@ -393,12 +434,11 @@ async def use[T](
                         # Where a client starts it too (``projection``): one program, one place.
                         cwd=binding.directory,
                     )
-                    if secret is not None:
-                        # What it writes to its standard error is read by nobody: it would go
-                        # to the router's own (the supervisor's log), with whatever it says of
-                        # its credential (ADR 0027).
-                        dropped = held.enter_context(open(os.devnull, "w"))  # noqa: SIM115
-                        server = stdio_client(server, errlog=dropped)
+                    # What it writes to its standard error is read by nobody: it would go to
+                    # the router's own (the supervisor's log), with whatever it says of its
+                    # credential (ADR 0027) or of what it was asked and answered (ADR 0028).
+                    dropped = held.enter_context(open(os.devnull, "w"))  # noqa: SIM115
+                    server = stdio_client(server, errlog=dropped)
                 elif binding.transport == "sse":
                     assert binding.url is not None
                     # The SDK makes this client itself and closes it.

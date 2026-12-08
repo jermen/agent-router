@@ -2928,6 +2928,233 @@ def test_config_check_shows_the_installation(
     assert GIVEN_AWAY in capsys.readouterr().err
 
 
+def _without_jira_read(trusted: dict[str, Any]) -> None:
+    trusted["tools"] = [rule for rule in trusted["tools"] if rule["tools"] != ["getJiraIssue"]]
+
+
+def _search_of_every_root(trusted: dict[str, Any]) -> None:
+    for rule in trusted["tools"]:
+        if "find" in rule["tools"]:
+            rule["scope"] = {"kind": "openviking"}
+
+
+@pytest.mark.parametrize(
+    ("document", "change", "said"),
+    [
+        (
+            BINDINGS_FILE,
+            lambda bindings: bindings["endpoints"][0].update(profiles=["planner", "worker"]),
+            "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+            "'own-gateway' is not bound for the router",
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: bindings["context"]["jira"][0].update(endpoint="elsewhere"),
+            "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+            "'elsewhere' is not bound for the router",
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: bindings["context"]["jira"][0].update(
+                tool="Atlassian__searchJiraIssuesUsingJql"
+            ),
+            "context: context readers: 'Atlassian__searchJiraIssuesUsingJql' is not held to the "
+            "jira grant by its argument 'issueIdOrKey' in the trusted policy",
+        ),
+        (
+            BINDINGS_FILE,
+            # Every site is checked at load, not only the first.
+            lambda bindings: bindings["context"]["jira"].append(
+                {
+                    "endpoint": "own-gateway",
+                    "tool": "Atlassian__searchJiraIssuesUsingJql",
+                    "arguments": {"cloudId": "other.atlassian.net"},
+                    "projects": ["OTHER"],
+                }
+            ),
+            "context: context readers: 'Atlassian__searchJiraIssuesUsingJql' is not held to the "
+            "jira grant by its argument 'issueIdOrKey' in the trusted policy",
+        ),
+        (
+            TRUSTED_POLICY_FILE,
+            _without_jira_read,
+            "context: context readers: 'Atlassian__getJiraIssue' is not classified as a read in "
+            "the trusted policy",
+        ),
+        (
+            TRUSTED_POLICY_FILE,
+            _search_of_every_root,
+            "context: context readers: 'openviking__find' is not held to the openviking grant by "
+            "its argument 'target_uri' in the trusted policy",
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: bindings["endpoints"][0].update(
+                url="http://127.0.0.1:8180/groups/tickets/mcp"
+            ),
+            "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+            "'own-gateway' is not used: it is a group endpoint of a gateway: its credential "
+            "reaches everything the gateway serves at the default endpoint, and a group can "
+            "show a tool under another name. Bind the gateway's default endpoint (/mcp)",
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: bindings["endpoints"][0].update(server="tickets"),
+            "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+            "'own-gateway' is server 'tickets' alone, and serves no tool of another",
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: [
+                one.update(profiles=["planner", "reviewer", "worker"])
+                for one in bindings["endpoints"]
+            ],
+            (
+                "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+                "'own-gateway' is not bound for the router",
+                "context/openviking: context reader 'openviking__find': no endpoint bound for "
+                "the router can serve it",
+                "context/openviking: context reader 'openviking__read': no endpoint bound for "
+                "the router can serve it",
+            ),
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: bindings["endpoints"][0].update(credential="native:alice-claude"),
+            "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+            "'own-gateway' is not used: its credential is a native login, which the router "
+            "never reads",
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: bindings["endpoints"][0].update(credential="keyring:alice/jira"),
+            "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+            "'own-gateway' is not used: its credential is a keyring: reference, which the "
+            "router cannot read",
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: [
+                bindings.pop("vault"),
+                bindings["endpoints"][0].update(credential="vault:kv/data/alice/jira#token"),
+            ],
+            (
+                "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+                "'own-gateway' is not used: its credential is a vault: reference, and no vault "
+                "program is bound",
+                "context/openviking: context reader 'openviking__find': no endpoint bound for "
+                "the router can serve it",
+                "context/openviking: context reader 'openviking__read': no endpoint bound for "
+                "the router can serve it",
+            ),
+        ),
+        (
+            BINDINGS_FILE,
+            lambda bindings: bindings["endpoints"][0].update(credential="vault:kv/review"),
+            "context/jira/0/endpoint: context reader 'Atlassian__getJiraIssue': endpoint "
+            "'own-gateway' is not used: its credential is not one a vault program is asked "
+            "for: a vault reference names its field: vault:<path>#<field>",
+        ),
+    ],
+    ids=[
+        "endpoint-not-the-router-s",
+        "endpoint-not-bound",
+        "a-search-for-a-read",
+        "a-search-for-a-read-on-a-second-site",
+        "read-not-classified",
+        "search-without-its-root",
+        "endpoint-a-gateway-s-group",
+        "endpoint-of-another-server",
+        "openviking-through-no-endpoint",
+        "credential-a-native-login",
+        "credential-of-a-store-never-read",
+        "credential-of-vault-with-no-program",
+        "credential-of-vault-without-its-field",
+    ],
+)
+def test_context_readers_that_cannot_read_are_refused_by_config_check(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    document: str,
+    change: Callable[[dict[str, Any]], None],
+    said: str | tuple[str, ...],
+) -> None:
+    """Readers the trusted policy does not hold to the grant, or on an endpoint the router's
+    own profile cannot read them through (not bound for it, one the broker never uses, a
+    direct endpoint of another server), make the configuration invalid: ``config check`` says
+    so, not the first run that names an issue (ADR 0028)."""
+    own = _install(tmp_path / "own", "laptop-own-sources.yaml", "alice")
+    own.rewrite(
+        TRUSTED_POLICY_FILE,
+        lambda trusted: trusted.update(_fixture("TrustedPolicy", "acme-every-source.yaml")),
+    )
+    assert cli.main(["config", "check", "--dir", str(own.directory)]) == 0
+    capsys.readouterr()
+    own.rewrite(document, change)
+    assert cli.main(["config", "check", "--dir", str(own.directory)]) == 1
+    lines = (said,) if isinstance(said, str) else said
+    assert capsys.readouterr().err.splitlines() == [f"FAIL {BINDINGS_FILE}: {one}" for one in lines]
+
+
+def test_openviking_readers_that_may_read_no_document_need_no_endpoint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With ``resources: 0`` nothing is searched or read (``Readers.check``): no endpoint is
+    asked for them either."""
+    own = _install(tmp_path / "own", "laptop-own-sources.yaml", "alice")
+    own.rewrite(
+        TRUSTED_POLICY_FILE,
+        lambda trusted: trusted.update(_fixture("TrustedPolicy", "acme-every-source.yaml")),
+    )
+
+    def unserved(bindings: dict[str, Any]) -> None:
+        # Jira through a direct endpoint, and OpenViking through none of the router's.
+        bindings["endpoints"][0].update(server="Atlassian")
+        bindings["endpoints"][1].update(profiles=["planner", "reviewer", "worker"])
+
+    own.rewrite(BINDINGS_FILE, unserved)
+    assert cli.main(["config", "check", "--dir", str(own.directory)]) == 1
+    capsys.readouterr()
+    # No document to read, or no search to find one with: nothing is asked of OpenViking.
+    for limit in ("resources", "searches"):
+        own.rewrite(
+            BINDINGS_FILE, lambda b, limit=limit: b["context"]["openviking"].update({limit: 0})
+        )
+        assert cli.main(["config", "check", "--dir", str(own.directory)]) == 0, capsys.readouterr()
+        own.rewrite(BINDINGS_FILE, lambda b, limit=limit: b["context"]["openviking"].pop(limit))
+        assert cli.main(["config", "check", "--dir", str(own.directory)]) == 1
+        capsys.readouterr()
+
+
+def test_an_endpoint_address_that_cannot_be_read_is_refused_at_load(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Refused by ``config check`` and by a reload, which keeps the configuration it had, rather
+    than raised where the address is first read."""
+    own = _install(tmp_path / "own", "laptop-own-sources.yaml", "alice")
+    own.rewrite(
+        TRUSTED_POLICY_FILE,
+        lambda trusted: trusted.update(_fixture("TrustedPolicy", "acme-every-source.yaml")),
+    )
+    store = own.store()
+    before = store.current
+    for url in (
+        "http://[::1:8180/mcp",
+        "http://127.0.0.1:99999/mcp",
+        # No host: nothing to connect to, whatever the port.
+        "https:///mcp",
+        "https://:443/mcp",
+    ):
+        own.rewrite(
+            BINDINGS_FILE, lambda bindings, url=url: bindings["endpoints"][0].update(url=url)
+        )
+        assert cli.main(["config", "check", "--dir", str(own.directory)]) == 1
+        assert "cannot be read as a host and a port" in capsys.readouterr().err
+        reload = store.reload()
+        assert not reload.applied and reload.problems
+        assert store.current is before
+
+
 def test_config_check_refuses_without_echoing_the_document(
     gateway: Installation, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -136,8 +136,11 @@ class Tools:
         *,
         secret: Callable[[EndpointBinding], Secret | None] = _secret,
         timeout: float = 30.0,
+        held: Callable[[], LocalBindings | None] | None = None,
     ) -> None:
         self._endpoints = endpoints
+        #: The bindings the last reading of the endpoints in this thread was of, when known.
+        self._held = held
         self._admission = Admission(endpoints, Inventories(clock), secret)
         self._made_audit = audit
         self._audit: Audit | None = None
@@ -178,6 +181,7 @@ class Tools:
             lambda: FileAudit(state_dir / AUDIT_FILE),
             clock,
             secret=reader(held),
+            held=held,
         )
 
     def reached(self, profile: ToolProfile) -> bool:
@@ -207,15 +211,34 @@ class Tools:
             found = terms()
             return replace(found, rules={}, admitted=False) if closed.is_set() else found
 
-        broker = Broker(
-            run_id=caller.run_id,
-            terms=now,
+        return Desk(self.broker(caller.run_id, now), caller, directory, wanted, closed=closed)
+
+    def broker(
+        self,
+        run_id: str,
+        terms: Callable[[], Terms],
+        held_to: Callable[[LocalBindings | None], str | None] | None = None,
+    ) -> Broker:
+        """A broker of a run's: this supervisor's admission and log of calls, the run's terms.
+
+        The router's own reads of a run's context are made through one (ADR 0028), as a
+        dispatch's calls are through its desk. Raises ``OSError`` when the log cannot be
+        opened: nothing is called that would not be on record. ``held_to``: why a call is not
+        made with the bindings its admission read (``None`` when they are not known), or
+        ``None``; asked of those very bindings, right after they were read.
+        """
+        held = self._held
+        return Broker(
+            run_id=run_id,
+            terms=terms,
             admission=self._admission,
             audit=self._log(),
             clock=self._clock,
             timeout=self._timeout,
+            admitted=(lambda: held_to(held() if held is not None else None))
+            if held_to is not None
+            else None,
         )
-        return Desk(broker, caller, directory, wanted, closed=closed)
 
 
 class Desk:

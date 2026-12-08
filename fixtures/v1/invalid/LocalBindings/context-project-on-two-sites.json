@@ -1,0 +1,18 @@
+{
+  "why": "A key is asked of one site only: two readers of one project would each name an issue by it.",
+  "base": "laptop-own-sources.yaml",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/context/jira/-",
+      "value": {
+        "endpoint": "own-gateway",
+        "tool": "Other__getJiraIssue",
+        "projects": [
+          "*"
+        ]
+      }
+    }
+  ],
+  "error": "is read by two readers"
+}

@@ -3,7 +3,9 @@
 Status: accepted (TCD-103). Amends ADR 0009 (`vault:` references have a store
 of the router's own: a program the local bindings name) and ADR 0026 (an
 endpoint the supervisor reads is bound with a reference the supervisor can
-resolve, not one of a front end's environment).
+resolve, not one of a front end's environment). Amended by ADR 0028
+(TCD-102): every stdio endpoint's standard error is dropped, not only a
+credentialed one's.
 
 ## Context
 
@@ -301,6 +303,13 @@ credential** has its standard error sent to `/dev/null`: it would otherwise
 go straight to the router's own, the supervisor's log, with whatever the
 server says there of its credential. One without a credential writes there
 as before.
+
+*Amended by ADR 0028 (TCD-102), 2026-12-07.* Every stdio endpoint, with a
+credential or without one, has its standard error sent to `/dev/null`: what a
+server says there of what it was asked and answered (the person's issues and
+documents) would otherwise reach the supervisor's log past every check of a
+log record. What the router says of an endpoint (that it failed, how long it
+took) is its own log record, and is kept.
 
 These hold for every scheme, not only `vault:`.
 

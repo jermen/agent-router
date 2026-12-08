@@ -48,6 +48,7 @@ from agent_router.evaluation import prompts
 from agent_router.intake import assess, classify, context, floors
 from agent_router.routing.route import Signals, Tokens
 from agent_router.tools import audit, rules
+from agent_router.tools import broker as broker_module
 from agent_router.tools.admission import Admission, Terms
 from agent_router.tools.broker import Broker
 from agent_router.tools.inventory import Inventories
@@ -65,9 +66,17 @@ READERS = [
         "scope": {"kind": "jira", "argument": "issueIdOrKey"},
     },
     {
+        # A second Jira site behind the same gateway (ADR 0028).
+        "capability": "read-repo",
+        "server": "beta",
+        "tools": ["getJiraIssue"],
+        "effect": "read",
+        "scope": {"kind": "jira", "argument": "issueIdOrKey"},
+    },
+    {
         "capability": "read-repo",
         "server": "openviking",
-        "tools": ["search"],
+        "tools": ["find"],
         "effect": "read",
         "scope": {"kind": "openviking", "argument": "target_uri"},
     },
@@ -116,10 +125,13 @@ class Sources:
     issues: dict[str, Any] = field(default_factory=dict)
     found: str = ""
     documents: dict[str, str] = field(default_factory=dict)
+    #: The issues of a second site, by their keys.
+    elsewhere: dict[str, Any] = field(default_factory=dict)
 
-    def jira(self) -> dict[str, Any]:
+    def jira(self, elsewhere: bool = False) -> dict[str, Any]:
         def get(arguments: dict[str, Any]) -> Any:
-            found = self.issues.get(arguments.get("issueIdOrKey"))
+            issues = self.elsewhere if elsewhere else self.issues
+            found = issues.get(arguments.get("issueIdOrKey"))
             if found is None:
                 return ValueError("Issue does not exist or you do not have permission to see it.")
             return found
@@ -133,7 +145,7 @@ class Sources:
         def read(arguments: dict[str, Any]) -> Any:
             return self.documents.get(arguments.get("uri"), ValueError("not found"))
 
-        return {"search": search, "read": read}
+        return {"find": search, "read": read}
 
 
 @dataclass
@@ -206,7 +218,13 @@ def bench(
     trusted = type(run.snapshot.trusted).parse(
         {**run.snapshot.trusted.model_dump(mode="json"), "tools": READERS}
     )
-    served = gateway({"jira": sources.jira(), "openviking": sources.openviking()})
+    served = gateway(
+        {
+            "jira": sources.jira(),
+            "beta": sources.jira(elsewhere=True),
+            "openviking": sources.openviking(),
+        }
+    )
     with http(served, "t-context") as url:
         endpoint = EndpointBinding.parse(
             {
@@ -493,7 +511,7 @@ def test_a_grant_of_every_root_is_searched_without_naming_one(tmp_path: Path) ->
         built = found.context(found.request())
         asked = found.asked
         records = found.audit.records
-    searched = [arguments for tool, arguments in asked if tool == "openviking__search"]
+    searched = [arguments for tool, arguments in asked if tool == "openviking__find"]
     assert searched and all(set(arguments) == {"query"} for arguments in searched)
     assert "jira-ops-1240" in {item.id for item in built.items}
     assert {record.outcome for record in records} == {"dispatched", "ok"}
@@ -555,14 +573,26 @@ def test_what_cannot_be_read_is_left_out_and_said_to_be(tmp_path: Path) -> None:
     with bench(tmp_path, sources) as found:
         request = found.request()
         built = found.context(request)
-        # Only the issue was asked for, and it is not there: nothing says what to do.
-        with pytest.raises(Refused) as refused:
-            found.context(found.request(task={"jira_key": "OPS-1240"}))
-        assert refused.value.code == ErrorCode.NOT_FOUND
+        # Only the issue was asked for, and it is not there: nothing says what to do. The key
+        # alone written as the words asks no more than the key.
+        for task in ({"jira_key": "OPS-1240"}, {"text": "OPS-1240"}, {"text": " OPS-1240? "}):
+            with pytest.raises(Refused) as refused:
+                found.context(found.request(task=task))
+            assert refused.value.code == ErrorCode.NOT_FOUND, task
+        # Words of their own beside it: the run goes on, from what is there.
+        asked = found.request(task={"text": "What is the status of OPS-1240?"})
+        worded = found.context(asked)
+        # Words that name no key are the request, whatever they look like.
+        for text in ("???", "\N{THUMBS UP SIGN}"):
+            alone = found.context(
+                found.request(task={"text": text}), readers=context.Readers(search=None)
+            )
+            assert [item.purpose for item in alone.items] == ["requirement"], text
     assert ("jira:OPS-1240", "unavailable") in {
         (one.source.uri, one.reason) for one in built.omitted
     }
     assert context.incomplete(built, request)
+    assert context.incomplete(worded, asked)
 
 
 def test_a_context_is_bounded_in_tokens_and_in_reads(tmp_path: Path) -> None:
@@ -1293,14 +1323,32 @@ def test_an_issue_is_a_requirement_only_when_its_answer_is_that_issue_whole(
 
 
 def test_an_issue_the_persons_words_name_is_part_of_what_is_asked(tmp_path: Path) -> None:
+    """Named in the words alone, the issue is the request's as a key would make it: read with
+    its comments and what it links to, whatever the read limit (ADR 0028). Another the words
+    name besides is a requirement of its own."""
     words = "Apply the requirements in OPS-1240."
     sources = ticket_sources()
+    sources.issues["OPS-77"] = issue("OPS-77", "Keep the rule names", "As OPS-1240 says.")
     with bench(tmp_path, sources) as found:
         request = found.request("execute-text.json", task={"text": words})
-        built = found.context(request)
+        built = found.context(request, readers=context.Readers(links=0, search=None))
+        keyed = found.context(
+            found.request("execute-text.json", task={"jira_key": "OPS-1240", "text": words}),
+            readers=context.Readers(links=0, search=None),
+        )
+        both = found.context(
+            found.request("execute-text.json", task={"text": words + " Keep OPS-77 too."}),
+            readers=context.Readers(search=None),
+        )
     named = next(item for item in built.items if item.source.uri == "jira:OPS-1240")
-    assert (named.id, named.purpose) == ("jira-named-ops-1240", "requirement")
+    assert (named.id, named.purpose) == ("jira-ops-1240", "requirement")
     assert named.digest in built.requirements(request)
+    assert [item.id for item in built.items] == [item.id for item in keyed.items]
+    assert {(one.source.uri, one.reason) for one in built.omitted} == {
+        (one.source.uri, one.reason) for one in keyed.omitted
+    }
+    other = next(item for item in both.items if item.source.uri == "jira:OPS-77")
+    assert (other.id, other.purpose) == ("jira-named-ops-77", "requirement")
     del sources.issues["OPS-1240"]
     with bench(tmp_path / "missing", sources) as found:
         request = found.request("execute-text.json", task={"text": words})
@@ -1341,7 +1389,7 @@ def test_a_search_is_asked_only_with_words_made_safe_and_reads_only_its_records(
         found.context(request, readers=context.Readers(resources=0))
         none = list(found.fake.calls)
         capped = found.context(request, readers=context.Readers(searches=0))
-    queries = [arguments["query"] for tool, arguments in asked if tool == "openviking__search"]
+    queries = [arguments["query"] for tool, arguments in asked if tool == "openviking__find"]
     assert queries and all("s3cr3t" not in q and "hunter22" not in q for q in queries)
     assert "token=[redacted]" in queries[0] and "password: [redacted]" in queries[0]
     reads = [arguments["uri"] for tool, arguments in asked if tool == "openviking__read"]
@@ -1361,15 +1409,48 @@ def test_readers_not_held_to_the_grant_by_their_rules_are_refused_before_a_call(
     with bench(tmp_path, ticket_sources()) as found:
         request = found.request()
         for readers in (
-            context.Readers(jira_key="key"),
-            context.Readers(jira="jira__searchJiraIssues"),
+            context.Readers(jira=(context.JiraSite(key="key"),)),
+            context.Readers(jira=(context.JiraSite(tool="jira__searchJiraIssues"),)),
             context.Readers(read_uri="path"),
-            context.Readers(jira_arguments={"issueIdOrKey": "SEC-9"}),
+            # The words searched for would be written over by the root, or it by them.
+            context.Readers(search_query="target_uri"),
+            context.Readers(jira=(context.JiraSite(arguments={"issueIdOrKey": "SEC-9"}),)),
+            # One project on two sites: a key would be asked of either.
+            context.Readers(jira=(context.JiraSite(), context.JiraSite(endpoint="context"))),
         ):
             with pytest.raises(Refused) as refused:
                 found.context(request, readers=readers)
             assert refused.value.code == ErrorCode.INVALID_CONFIGURATION, readers
         assert found.asked == []
+        # A request that names no issue reads no Jira, and does not depend on how it would.
+        plain = found.request("execute-text.json")
+        for readers in (
+            context.Readers(jira=(context.JiraSite(key="key"),), search=None),
+            context.Readers(jira=(context.JiraSite(tool="jira__searchJiraIssues"),), search=None),
+        ):
+            built = found.context(plain, readers=readers)
+            assert [item.source.kind for item in built.items] == ["user"], readers
+            assert found.asked == []
+            with pytest.raises(Refused):
+                found.context(found.request(), readers=readers)
+        # Nor on the rules of a search it may not make: none at all, or none it may read.
+        for readers in (
+            context.Readers(read_uri="path", searches=0),
+            context.Readers(read_uri="path", resources=0),
+        ):
+            built = found.context(plain, readers=readers)
+            assert [item.source.kind for item in built.items] == ["user"], readers
+        assert found.asked == []
+        # Nor on a site its issue is not read on.
+        elsewhere = context.Readers(
+            jira=(
+                context.JiraSite(projects=("OPS",)),
+                context.JiraSite(tool="jira__searchJiraIssues", projects=("OTHER",)),
+            ),
+            search=None,
+        )
+        built = found.context(found.request(), readers=elsewhere)
+        assert any(item.source.uri == "jira:OPS-1240" for item in built.items)
 
 
 def test_what_an_investigation_reported_joins_the_context_as_material(tmp_path: Path) -> None:
@@ -1698,6 +1779,22 @@ def test_a_project_narrower_than_its_sources_reads_none_of_them(tmp_path: Path) 
         (one.source.uri, one.reason) for one in narrow.omitted
     }
     assert narrow.eligibility.max_sensitivity == "public" and got.effective.risk == "high"
+    # Another project's issue is refused all the same, in a key or in the words.
+    for task in ({"jira_key": "SEC-9", "text": "Do it."}, {"text": "What is SEC-9 about?"}):
+        other = found.request(task=task)
+        with pytest.raises(Refused) as refused:
+            anyio.run(
+                lambda other=other: context.assemble(
+                    public,
+                    found.identity(other),
+                    other,
+                    broker=found.broker,
+                    use_mode=INTERACTIVE,
+                    clock=lambda: NOW,
+                )
+            )
+        assert refused.value.code == ErrorCode.PROJECT_NOT_AUTHORIZED, task
+    assert found.asked == []
     # Narrowed later: what was read from those sources is shown to nobody.
     gone = {item.id for item in context.withheld(public, built)}
     assert gone == {item.id for item in built.items if item.source.kind in ("jira", "openviking")}
@@ -1928,6 +2025,54 @@ def test_what_was_taken_out_of_the_words_is_neither_read_nor_named(tmp_path: Pat
     assert clean.endswith('"next": 1}')
 
 
+def test_a_key_is_read_on_the_one_site_that_reads_its_project(tmp_path: Path) -> None:
+    """On the site that lists its project, or else on the one that reads every other; the issues
+    it links to on its own site; never asked of another site in turn (ADR 0028)."""
+    sources = ticket_sources()
+    # The other site has issues of the same keys: other issues.
+    sources.elsewhere = {
+        key: issue(key, "THE OTHER SITE'S ISSUE", "Not this one.")
+        for key in ("OPS-1240", "OPS-1241", "SEC-9")
+    }
+    every = {"jira_projects": ["*"], "openviking_roots": ["*"]}
+    config = _fixture("ProjectConfig", "infra.yaml")
+    config["context"].update(every)
+    operations = context.JiraSite(endpoint="context", projects=("OPS",))
+    rest = context.JiraSite(tool="beta__getJiraIssue", endpoint="context", projects=("*",))
+    readers = context.Readers(jira=(rest, operations), search=None)
+    assert readers.site_of("OPS-7") is operations
+    assert readers.site_of("SEC-9") is rest
+    assert context.Readers(jira=(operations,)).site_of("SEC-9") is None
+    with bench(tmp_path, sources, grant=every, files={PROJECT_FILE: config}) as found:
+        built = found.context(found.request(), readers=readers)
+        asked = found.asked
+    read = [(tool, arguments["issueIdOrKey"]) for tool, arguments in asked if "Jira" in tool]
+    # SEC-9 is the other site's by the projects, and is read on its issue's site all the same.
+    assert read == [
+        ("jira__getJiraIssue", "OPS-1240"),
+        ("jira__getJiraIssue", "OPS-1241"),
+        ("jira__getJiraIssue", "SEC-9"),
+    ]
+    assert not [item for item in built.items if "OTHER SITE" in item.text]
+    assert {item.source.server for item in built.items if item.source.kind == "jira"} == {"jira"}
+    # The person names SEC-9 as well: it is read once, on its project's site, and the issue
+    # of that key OPS-1240 links to on its own site is said to be left out for it.
+    words = "Apply OPS-1240 and SEC-9."
+    with bench(tmp_path / "both", sources, grant=every, files={PROJECT_FILE: config}) as found:
+        named = found.context(found.request(task={"text": words}), readers=readers)
+        asked = found.asked
+    read = [(tool, arguments["issueIdOrKey"]) for tool, arguments in asked if "Jira" in tool]
+    assert read == [
+        ("jira__getJiraIssue", "OPS-1240"),
+        ("beta__getJiraIssue", "SEC-9"),
+        ("jira__getJiraIssue", "OPS-1241"),
+    ]
+    assert "OTHER SITE" in next(i.text for i in named.items if i.source.uri == "jira:SEC-9")
+    assert ("jira", "jira:SEC-9", "duplicate") in {
+        (one.source.server, one.source.uri, one.reason) for one in named.omitted
+    }
+
+
 def test_jira_is_read_through_one_endpoint(tmp_path: Path) -> None:
     with bench(tmp_path, ticket_sources()) as found:
         request = found.request()
@@ -1940,22 +2085,24 @@ def test_jira_is_read_through_one_endpoint(tmp_path: Path) -> None:
         with pytest.raises(Refused, match="more than one endpoint"):
             found.context(request)
         found.broker.bound = real  # type: ignore[method-assign]
-        for readers in (context.Readers(jira_endpoint="other"),):
-            with pytest.raises(Refused) as refused:
-                found.context(request, readers=readers)
-            assert refused.value.code == ErrorCode.INVALID_CONFIGURATION
+        other = context.Readers(jira=(context.JiraSite(endpoint="other"),))
+        with pytest.raises(Refused) as refused:
+            found.context(request, readers=other)
+        assert refused.value.code == ErrorCode.INVALID_CONFIGURATION
         assert found.asked == []
-        named = found.context(request, readers=context.Readers(jira_endpoint="context"))
+        named = found.context(
+            request, readers=context.Readers(jira=(context.JiraSite(endpoint="context"),))
+        )
     assert any(item.source.kind == "jira" for item in named.items)
-    assert context.Readers().site(("context",)) == "context"
+    assert context.JiraSite().through(("context",)) == "context"
     with pytest.raises(Refused, match="more than one endpoint"):
-        context.Readers().site(("context", "second-site"))
-    assert context.Readers(jira_endpoint="second-site").site(("context", "second-site")) == (
+        context.JiraSite().through(("context", "second-site"))
+    assert context.JiraSite(endpoint="second-site").through(("context", "second-site")) == (
         "second-site"
     )
     assert [item.source.kind for item in plain.items] == ["user"]
     with pytest.raises(Refused, match="no endpoint"):
-        context.Readers().site(())
+        context.JiraSite().through(())
 
 
 def test_a_question_is_bounded_as_it_is_handed_over(tmp_path: Path) -> None:
@@ -2003,6 +2150,112 @@ def test_a_source_labelled_above_the_project_between_two_reads_is_not_read(
     assert keys == ["OPS-1240"]
     assert "jira-link-ops-1241" not in {item.id for item in built.items}
     assert not any(item.source.kind == "openviking" for item in built.items)
+
+
+def test_an_issue_withdrawn_after_it_was_read_is_not_searched_with(tmp_path: Path) -> None:
+    """Its summary is the issue's: once its project is withdrawn, it goes nowhere, whatever
+    root the search would go to (ADR 0028)."""
+    with bench(tmp_path, ticket_sources()) as found:
+        request = found.request()
+        withdrawn = found.run.policy.model_copy(update={"jira_projects": ()})
+        terms = found.broker._terms
+
+        def later() -> Any:
+            now = terms()
+            return dataclasses.replace(now, policy=withdrawn) if found.fake.calls else now
+
+        found.broker._terms = later
+        found.context(request)
+        asked = found.asked
+    queries = [arguments["query"] for tool, arguments in asked if tool == "openviking__find"]
+    assert queries and all("port 22" not in query for query in queries)
+    assert all(request.task.text in query for query in queries)
+
+
+def test_an_issue_withdrawn_between_two_searches_is_not_searched_with_again(
+    tmp_path: Path,
+) -> None:
+    """Held at each search, as the policy is then: the root searched after its project was
+    withdrawn gets the person's words alone (ADR 0028)."""
+    two = ["viking://resources/acme/", "viking://resources/acme-runbooks/"]
+    roots = {"jira_projects": ["OPS"], "openviking_roots": two}
+    config = _fixture("ProjectConfig", "infra.yaml")
+    config["context"].update(roots)
+    with bench(tmp_path, ticket_sources(), grant=roots, files={PROJECT_FILE: config}) as found:
+        request = found.request()
+        withdrawn = found.run.policy.model_copy(update={"jira_projects": ()})
+        terms = found.broker._terms
+
+        def later() -> Any:
+            now = terms()
+            searched = any(tool == "openviking__find" for tool, _ in found.fake.calls)
+            return dataclasses.replace(now, policy=withdrawn) if searched else now
+
+        found.broker._terms = later
+        found.context(request, readers=context.Readers(links=0))
+        asked = found.asked
+        # The key alone: once it is withdrawn, nothing is left to search the next root with.
+        found.fake.calls.clear()
+        alone = found.context(
+            found.request(task={"jira_key": "OPS-1240"}), readers=context.Readers(links=0)
+        )
+        searched = [arguments for tool, arguments in found.asked if tool == "openviking__find"]
+    queries = [arguments["query"] for tool, arguments in asked if tool == "openviking__find"]
+    assert len(queries) == 2
+    assert "port 22" in queries[0] and "port 22" not in queries[1]
+    assert all(request.task.text in query for query in queries)
+    assert [one["target_uri"] for one in searched] == [two[0]]
+    assert (two[1], "not_authorized") in {(one.source.uri, one.reason) for one in alone.omitted}
+
+
+def test_a_read_that_cannot_be_put_on_record_refuses_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is read that is not on record: a log that cannot be written to refuses the run,
+    and is not taken for an issue that could not be read (ADR 0028). Before the call (nothing
+    is asked), once it was made (its answer is not used), or with no thread to write with."""
+
+    class Full:
+        """A log that cannot write its ``failing`` records (counted from 0), and writes the
+        rest."""
+
+        def __init__(self, failing: range) -> None:
+            self.failing = failing
+            self.written = 0
+
+        def record(self, record: Any) -> None:
+            self.written += 1
+            if self.written - 1 in self.failing:
+                raise OSError(28, "No space left on device")
+
+    def refused(found: Bench, request: Any) -> None:
+        with pytest.raises(Refused) as refusal:
+            found.context(request)
+        assert refusal.value.code == ErrorCode.INVALID_CONFIGURATION
+        assert "could not be put on record" in str(refusal.value)
+
+    with bench(tmp_path, ticket_sources()) as found:
+        found.broker._audit = Full(range(1000))
+        for request in (
+            found.request(),
+            found.request(task={"text": "What is the status of OPS-1240?"}),
+            found.request("execute-text.json"),
+        ):
+            refused(found, request)
+        assert found.asked == []
+        # Dispatched on record, and what came of it not; every later record could be written.
+        found.broker._audit = Full(range(1, 2))
+        refused(found, found.request())
+        assert [arguments.get("issueIdOrKey") for _, arguments in found.asked] == ["OPS-1240"]
+        found.fake.calls.clear()
+        found.broker._audit = audit.MemoryAudit()
+
+        def none() -> None:
+            raise OSError(11, "Resource temporarily unavailable")
+
+        monkeypatch.setattr(broker_module._SPARE, "ready", none)
+        refused(found, found.request())
+        assert found.asked == []
 
 
 def test_a_subject_is_shown_to_nobody_once_what_it_may_repeat_is_withdrawn(

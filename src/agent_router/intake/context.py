@@ -45,8 +45,10 @@ than what it holds. No source here says that its text is less sensitive, so
 none is treated as less. Which models may see the context follows from that
 label, before any model sees a word of it.
 
-Jira is read through one endpoint (``Readers.jira_endpoint``, or the only one
-the router is bound to): a key names one issue only on one site.
+Jira is read on sites (``JiraSite``), each through one endpoint, and a key on
+the one site that reads its project (ADR 0028): a key names one issue only on
+one site, and is never asked of another in turn. The issues an issue links to
+are read on its site.
 
 A plan or a diff the run made is admitted the same way before a classifier
 is shown it (``admit``): made safe, labelled, counted against what is left of
@@ -62,16 +64,24 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 
 from ..config.resolve import Refused, RunConfiguration
 from ..contracts import ErrorCode
 from ..contracts.base import UseMode, sensitivity_rank, text_digest
 from ..contracts.identity import RunIdentity
-from ..contracts.project import EVERY, source_allowed
+from ..contracts.project import (
+    EVERY,
+    ContextReaders,
+    ToolProfile,
+    listed,
+    shared_project,
+    source_allowed,
+)
 from ..contracts.redaction import redact, tokens
 from ..contracts.task import ContextItem, ContextSource, OmittedItem, TaskContext, TaskRequest
-from ..tools.broker import Broker, Caller, Result
+from ..tools.admission import Terms
+from ..tools.broker import Caller, Result
 from ..tools.rules import Classified
 
 #: How the broker's refusals are said of an item that was not read.
@@ -87,62 +97,37 @@ QUERY_CHARS = 500
 
 
 @dataclass(frozen=True)
-class Readers:
-    """Which tools read context, and how they are asked. The operator's, by the tools' rules.
+class JiraSite:
+    """One Jira site: the tool its issues are read with, how, and which projects it holds.
 
-    Each tool is named as the broker knows it (``<server>__<tool>``) and must
-    be classified by a read rule whose scope is of the source's kind and
-    names the very argument the reader selects with, so that every call is
-    held against the grant (``check``). ``jira_arguments`` are fixed arguments
-    of every Jira read (a site's ``cloudId``, say); they cannot name the key.
-    ``jira_endpoint`` is the one endpoint Jira is read through; it may be left
-    out only when the router is bound to one endpoint.
+    ``tool`` is named as the broker knows it (``<server>__<tool>``) and called
+    on ``endpoint`` alone, which may be left out only when the router is bound
+    to one endpoint. ``arguments`` are fixed arguments of every read (the
+    site's ``cloudId``, say); they cannot name the key. ``projects``: the Jira
+    projects whose issues are read here, or ``EVERY`` for those no other site
+    lists (ADR 0028).
     """
 
-    jira: str = "jira__getJiraIssue"
-    jira_endpoint: str | None = None
-    jira_key: str = "issueIdOrKey"
-    jira_arguments: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
-    search: str | None = "openviking__search"
-    search_query: str = "query"
-    search_root: str = "target_uri"
-    read: str = "openviking__read"
-    read_uri: str = "uri"
-    #: At most this many other issues are read, this many searches made and documents read.
-    links: int = 8
-    searches: int = 4
-    resources: int = 4
+    tool: str = "jira__getJiraIssue"
+    endpoint: str | None = None
+    key: str = "issueIdOrKey"
+    arguments: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    projects: tuple[str, ...] = (EVERY,)
 
-    def check(self, rules: Mapping[str, Classified]) -> str | None:
-        """Why these readers cannot be used under these tool rules, or ``None``."""
-        wanted = [(self.jira, "jira", self.jira_key)]
-        if self.search is not None and self.resources > 0:
-            wanted += [(self.search, "openviking", self.search_root)]
-            wanted += [(self.read, "openviking", self.read_uri)]
-        for tool, kind, argument in wanted:
-            rule = rules.get(tool)
-            if rule is None or rule.effect != "read":
-                return f"'{tool}' is not classified as a read"
-            if rule.scope is None or (rule.scope.kind, rule.scope.argument) != (kind, argument):
-                return f"'{tool}' is not held to the {kind} grant by its argument '{argument}'"
-        if self.jira_key in self.jira_arguments:
-            return "the fixed arguments of a Jira read cannot name the issue"
-        return None
-
-    def site(self, bound: tuple[str, ...]) -> str:
-        """The one endpoint Jira is read through, of those the router is bound to.
+    def through(self, bound: tuple[str, ...]) -> str:
+        """The one endpoint this site is read through, of those the router is bound to.
 
         Raises ``Refused`` when it is not one: two endpoints may serve the same
         tool for two sites, and the same key would then name two issues; with
         none, there is nothing to read Jira through.
         """
-        if self.jira_endpoint is not None:
-            if self.jira_endpoint not in bound:
+        if self.endpoint is not None:
+            if self.endpoint not in bound:
                 raise Refused(
                     ErrorCode.INVALID_CONFIGURATION,
-                    f"context readers: Jira endpoint '{self.jira_endpoint}' is not bound",
+                    f"context readers: Jira endpoint '{self.endpoint}' is not bound for the router",
                 )
-            return self.jira_endpoint
+            return self.endpoint
         if len(bound) > 1:
             raise Refused(
                 ErrorCode.INVALID_CONFIGURATION,
@@ -155,6 +140,113 @@ class Readers:
                 "context readers: the router is bound to no endpoint to read Jira through",
             )
         return bound[0]
+
+
+@dataclass(frozen=True)
+class Readers:
+    """Which tools read context, and how they are asked. The operator's, by the tools' rules.
+
+    Each tool is named as the broker knows it (``<server>__<tool>``) and must
+    be classified by a read rule whose scope is of the source's kind and
+    names the very argument the reader selects with, so that every call is
+    held against the grant (``check``). ``jira`` are the sites issues are read
+    on, each key on one of them (``site_of``). ``search`` ``None``: OpenViking
+    is not read.
+    """
+
+    jira: tuple[JiraSite, ...] = (JiraSite(),)
+    search: str | None = "openviking__find"
+    search_query: str = "query"
+    search_root: str = "target_uri"
+    read: str = "openviking__read"
+    read_uri: str = "uri"
+    #: At most this many other issues are read, this many searches made and documents read.
+    links: int = 8
+    searches: int = 4
+    resources: int = 4
+
+    @classmethod
+    def of(cls, named: ContextReaders) -> Readers:
+        """The readers the local bindings name (ADR 0028)."""
+        sites = tuple(
+            JiraSite(
+                tool=reader.tool,
+                endpoint=reader.endpoint,
+                key=reader.key,
+                arguments=MappingProxyType(dict(reader.arguments)),
+                projects=reader.projects,
+            )
+            for reader in named.jira
+        )
+        viking = named.openviking
+        if viking is None:
+            return cls(jira=sites, search=None, links=named.links, searches=0, resources=0)
+        return cls(
+            jira=sites,
+            search=viking.search,
+            search_query=viking.query,
+            search_root=viking.root,
+            read=viking.read,
+            read_uri=viking.uri,
+            links=named.links,
+            searches=viking.searches,
+            resources=viking.resources,
+        )
+
+    def check(
+        self, rules: Mapping[str, Classified], *, jira: Sequence[JiraSite] | None = None
+    ) -> str | None:
+        """Why these readers cannot be used under these tool rules, or ``None``.
+
+        ``jira``: the sites a context is read on, when not every one of them; a context
+        depends on the rules of no other (ADR 0028). OpenViking is asked of the rules when
+        it may be searched and read (``searches`` and ``resources`` above 0)."""
+        sites = self.jira if jira is None else jira
+        wanted = [(site.tool, "jira", site.key) for site in sites]
+        if self.search is not None and self.resources > 0 and self.searches > 0:
+            wanted += [(self.search, "openviking", self.search_root)]
+            wanted += [(self.read, "openviking", self.read_uri)]
+        for tool, kind, argument in wanted:
+            rule = rules.get(tool)
+            if rule is None or rule.effect != "read":
+                return f"'{tool}' is not classified as a read"
+            if rule.scope is None or (rule.scope.kind, rule.scope.argument) != (kind, argument):
+                return f"'{tool}' is not held to the {kind} grant by its argument '{argument}'"
+        if any(site.key in site.arguments for site in self.jira):
+            return "the fixed arguments of a Jira read cannot name the issue"
+        if self.search is not None and self.search_query == self.search_root:
+            return "OpenViking's search cannot take its query and root in one argument"
+        held = shared_project(tuple(site.projects for site in self.jira))
+        if held is not None:
+            return f"Jira project '{held}' is read on two sites, and a key is asked of one only"
+        return None
+
+    def site_of(self, key: str) -> JiraSite | None:
+        """The site a key's issue is read on: the one that lists its project, or else the one
+        that reads every other. ``None``: no site reads it, and it is read nowhere."""
+        project = key.split("-")[0]
+        listed = [site for site in self.jira if project in site.projects]
+        every = [site for site in self.jira if EVERY in site.projects]
+        found = listed or every
+        return found[0] if found else None
+
+
+class Reads(Protocol):
+    """What a context is read through: a run's broker (``tools.broker.Broker``), or the
+    supervisor's, which makes one at the first read (ADR 0028)."""
+
+    def terms(self) -> Terms: ...
+
+    def bound(self, profile: ToolProfile) -> tuple[str, ...]: ...
+
+    async def call(
+        self,
+        caller: Caller,
+        tool: str,
+        arguments: Mapping[str, Any],
+        *,
+        endpoint: str | None = None,
+    ) -> Result: ...
 
 
 class _Assembly:
@@ -253,7 +345,7 @@ async def assemble(
     identity: RunIdentity,
     request: TaskRequest,
     *,
-    broker: Broker,
+    broker: Reads,
     use_mode: UseMode,
     clock: Callable[[], datetime],
     readers: Readers | None = None,
@@ -263,28 +355,40 @@ async def assemble(
     Raises ``ValueError`` when the pin, the identity and the request are not
     of one run (``bound``). Raises ``Refused`` when the readers are not held to
     the grant by the tool rules in force, when the request names an issue the
-    project was not granted, or when what the person wrote does not fit the
-    budget on its own. A source that cannot be read is left out and said to be.
+    project was not granted, no site reads or the broker refuses to read, or
+    when what the person wrote does not fit the budget on its own. A source
+    that cannot be read is left out and said to be. No refusal says anything
+    the issue says (ADR 0028).
     """
     bound(run, identity, request)
     readers = readers or Readers()
-    unusable = readers.check(broker.terms().rules)
-    if unusable is not None:
-        raise Refused(ErrorCode.INVALID_CONFIGURATION, f"context readers: {unusable}")
     policy = run.policy
     found = _Assembly(run, run.definition.config.context.token_budget, clock)
     caller = Caller(identity.run_id, "router")
 
-    sites: list[str] = []
+    #: The endpoint of each site, by the site's identity in ``readers``.
+    through: dict[int, str] = {}
+
+    def recorded(result: Result) -> Result:
+        if result.unrecorded:
+            # Nothing is read that is not on record (ADR 0026, ADR 0028).
+            raise Refused(
+                ErrorCode.INVALID_CONFIGURATION,
+                "the context cannot be read: a read could not be put on record, and nothing "
+                "is read that is not on record",
+            )
+        return result
 
     async def ask(tool: str, arguments: Mapping[str, Any]) -> Result:
-        if tool != readers.jira:
-            return await broker.call(caller, tool, arguments)
-        # Chosen when Jira is first read, and only then: a task that reads no Jira does not
-        # depend on how it would be read. Every Jira read goes through that one endpoint.
-        if not sites:
-            sites.append(readers.site(broker.bound("router")))
-        return await broker.call(caller, tool, arguments, endpoint=sites[0])
+        return recorded(await broker.call(caller, tool, arguments))
+
+    async def ask_jira(site: JiraSite, key: str) -> Result:
+        # Chosen when the site is first read, and only then: a task that reads no Jira does
+        # not depend on how it would be read. Every read of a site goes through that one.
+        if id(site) not in through:
+            through[id(site)] = site.through(broker.bound("router"))
+        arguments = {**site.arguments, site.key: key}
+        return recorded(await broker.call(caller, site.tool, arguments, endpoint=through[id(site)]))
 
     text = request.task.text
     if text is not None:
@@ -297,64 +401,126 @@ async def assemble(
                 "the request does not fit the project's context budget on its own",
             )
 
-    key = request.task.jira_key
+    # The issues the request names: the one it names, then those its words name. The first
+    # is the request's issue, whichever way it was named: read with its comments and the
+    # issues it links to, and not counted against the read limit (ADR 0028).
+    named = list(named_issues(request))
+    key = named[0] if named else None
+    # Every issue the request names is held to the grant before anything is asked, whatever
+    # the sources hold: one of a project not granted is refused. Within the project's
+    # ceiling (above it nothing is read: ``ineligible_data``, below), so is one no site
+    # reads, rather than read nowhere silently or guessed at (ADR 0028).
+    for each in named:
+        project = each.split("-")[0]
+        if not listed(project, policy.jira_projects):
+            raise Refused(
+                ErrorCode.PROJECT_NOT_AUTHORIZED,
+                f"the request names an issue of Jira project {project}, which this project "
+                "was not granted",
+            )
+        if found.sources and readers.site_of(each) is None:
+            raise Refused(
+                ErrorCode.INVALID_CONFIGURATION,
+                f"the request names an issue of Jira project {project}, and no Jira reader "
+                "of this installation reads that project's issues",
+            )
+    if found.sources:
+        # A project whose ceiling is below what the sources hold reads none of them, and a
+        # request that names no issue reads no Jira: neither depends on those rules.
+        read_on = {id(site): site for site in map(readers.site_of, named) if site is not None}
+        unusable = readers.check(broker.terms().rules, jira=tuple(read_on.values()))
+        if unusable is not None:
+            raise Refused(ErrorCode.INVALID_CONFIGURATION, f"context readers: {unusable}")
     summary = ""
     linked: list[str] = []
+    home: JiraSite | None = None
+    #: Why the issue the request names is not in the context, when it is not.
+    missing = ""
     if key is not None:
         uri = f"jira:{key}"
-        # Sources above the project's ceiling are not read (``ineligible_data``, below);
-        # within it, an issue of a project not granted is refused before anything is asked.
-        if found.sources and not source_allowed(policy, "jira", uri):
-            raise Refused(
-                ErrorCode.PROJECT_NOT_AUTHORIZED,
-                "the request names an issue of a Jira project this project was not granted",
-            )
-        issue = await _issue(ask, readers, key) if found.sources else "ineligible_data"
-        if isinstance(issue, str) and issue in _REFUSED:
-            raise Refused(
-                ErrorCode.PROJECT_NOT_AUTHORIZED,
-                "the issue the request names is not this project's to read",
-            )
-        source = ContextSource(kind="jira", server=_server(readers.jira), uri=uri)
+        home = readers.site_of(key)
+        issue = (
+            await _issue(ask_jira, home, key)
+            if found.sources and home is not None
+            else "ineligible_data"
+        )
+        if isinstance(issue, _Refusal):
+            raise Refused(ErrorCode.PROJECT_NOT_AUTHORIZED, _refused(key, issue))
+        server = _server(home.tool) if home is not None else None
+        source = ContextSource(kind="jira", server=server, uri=uri)
         if isinstance(issue, _Issue):
             source = source.model_copy(update={"revision": issue.revision})
             if found.keep(f"jira-{_slug(key)}", "requirement", source, issue.text):
                 summary = redact(issue.summary)[0]
+            else:
+                missing = found.omitted[-1].reason
             _comments(found, source, key, issue)
             linked = list(issue.linked)
         else:
             found.left_out(source, issue)
-    # What the person names in their own words is part of what is asked: read by the
-    # grant or not at all, and missed when it cannot be read. Linked issues come after.
-    named = [other for other in dict.fromkeys(named_issues(request)) if other != key]
+            missing = issue
+    # The other issues the person names are part of what is asked: each read on the site
+    # that reads its project, and missed when it cannot be read. Linked issues come after,
+    # each on the site of the issue that links it, and one not granted is left out.
+    others = named[1:]
+    wanted: dict[str, JiraSite] = {}
+    for other in others:
+        site = readers.site_of(other)
+        if not found.sources or site is None:
+            found.left_out(ContextSource(kind="jira", uri=f"jira:{other}"), "ineligible_data")
+        else:
+            wanted[other] = site
+    if home is not None:
+        for other in linked:
+            if wanted.get(other, home) is not home:
+                # The person names that key, and it is read on its project's site: the issue
+                # this one links to by it is another site's, and one key is one read.
+                where = ContextSource(kind="jira", server=_server(home.tool), uri=f"jira:{other}")
+                found.left_out(where, "duplicate")
+            wanted.setdefault(other, home)
     asked = 0
-    for other in dict.fromkeys([*named, *linked]):
+    for other, site in wanted.items():
         if other == key:
             continue
-        required = other in named
-        source = ContextSource(kind="jira", server=_server(readers.jira), uri=f"jira:{other}")
-        if not found.sources:
-            found.left_out(source, "ineligible_data")
-        elif not source_allowed(policy, "jira", source.uri):
+        source = ContextSource(kind="jira", server=_server(site.tool), uri=f"jira:{other}")
+        if not source_allowed(policy, "jira", source.uri):
             found.left_out(source, "not_authorized")
         elif asked >= readers.links:
             found.left_out(source, "read_limit")
         else:
             asked += 1
-            await _linked(ask, readers, found, other, required=required)
+            await _linked(ask_jira, site, found, other, required=other in others)
 
     if readers.search is not None and found.sources:
         # Only words already made safe to show, and only those of the requirements kept.
         words = next((item.text for item in found.items if item.source.kind == "user"), "")
-        await _documents(ask, readers, found, query=" ".join(filter(None, (words, summary))))
 
-    if not any(item.purpose == "requirement" for item in found.items):
+        def query() -> str:
+            # The issue's summary goes into a search only while its project is granted, as
+            # the policy is at that search: once withdrawn, the person's words go alone,
+            # wherever the search would go (ADR 0028).
+            said = summary
+            if key is not None and not source_allowed(broker.terms().policy, "jira", f"jira:{key}"):
+                said = ""
+            return " ".join(filter(None, (words, said)))
+
+        await _documents(ask, readers, found, query=query)
+
+    # The person's words ask something of their own when they say more than the keys they
+    # name: "OPS-7" is the key alone, written as words.
+    says = not named or any(
+        item.source.kind == "user" and _says(_JIRA_KEY.sub(" ", item.text)) for item in found.items
+    )
+    if not any(
+        item.purpose == "requirement" and (item.source.kind != "user" or says)
+        for item in found.items
+    ):
         # Only an issue was asked for, and it could not be read or did not fit: nothing
         # says what the run is to do.
         raise Refused(
             ErrorCode.NOT_FOUND,
-            "the issue the request names could not be put in the context, and the request "
-            "says nothing else",
+            "the issue the request names could not be put in the context "
+            f"({missing}), and the request says nothing else",
         )
     return TaskContext(
         contract_version="1",
@@ -380,8 +546,8 @@ def words_only(
 ) -> TaskContext:
     """The context of a run that reads nothing: the person's words, made safe to show.
 
-    For an installation without context readers (no broker, or tool rules
-    that do not hold the readers to the grant). A request that names an issue,
+    For an installation without context readers (the local bindings name none,
+    or the supervisor has no tools). A request that names an issue,
     or words that name one, needs a reader: ``Refused``, never a context
     that leaves it out without saying so. Raises ``ValueError`` as ``assemble``.
     """
@@ -390,7 +556,8 @@ def words_only(
         raise Refused(
             ErrorCode.INVALID_CONFIGURATION,
             "the request names an issue, and this installation has no context readers to "
-            "read it with",
+            "read it with: name a Jira reader under `context` in the local bindings "
+            "(docs/configuration.md)",
         )
     text = request.task.text
     found = _Assembly(run, run.definition.config.context.token_budget, clock)
@@ -603,6 +770,20 @@ def reported(
 
 
 @dataclass(frozen=True)
+class _Refusal:
+    """The broker's refusal to read an issue: the outcome and why, in the router's own words."""
+
+    outcome: str
+    why: str
+
+
+def _refused(key: str, refusal: _Refusal) -> str:
+    """The refusal of a run whose request names an issue the broker refused to read: the key
+    the person gave and the broker's reason, nothing the issue says."""
+    return f"the request names {key}, which is not this project's to read: {refusal.why}"
+
+
+@dataclass(frozen=True)
 class _Issue:
     text: str
     summary: str
@@ -614,8 +795,9 @@ class _Issue:
     comments_missing: bool = False
 
 
-async def _issue(ask: Any, readers: Readers, key: str) -> _Issue | Any:
-    """An issue as it was read, or why it was not (an ``OmittedItem`` reason or a refusal).
+async def _issue(ask: Any, site: JiraSite, key: str) -> _Issue | _Refusal | Any:
+    """An issue as it was read on its site, or why it was not (an ``OmittedItem`` reason, or
+    the broker's refusal).
 
     Only an issue document that is this very issue counts: an answer that is
     no JSON object, names another issue or none, has no fields object, or has
@@ -623,9 +805,11 @@ async def _issue(ask: Any, readers: Readers, key: str) -> _Issue | Any:
     one the broker cut short is ``truncated``. A server's words never stand in
     for the issue.
     """
-    result = await ask(readers.jira, {**readers.jira_arguments, readers.jira_key: key})
+    result = await ask(site, key)
     if result.outcome != "ok" or result.content is None:
-        return str(result.outcome) if result.outcome in _REFUSED else "unavailable"
+        if result.outcome in _REFUSED:
+            return _Refusal(str(result.outcome), result.message)
+        return "unavailable"
     if result.truncated:
         return "truncated"
     try:
@@ -634,10 +818,11 @@ async def _issue(ask: Any, readers: Readers, key: str) -> _Issue | Any:
         return "unavailable"
     if not isinstance(document, dict):
         return "unavailable"
-    answered = document.get("key")
-    if answered != key:
-        # Moved, another issue, or none named: what is read is held to the grant by its key.
-        return "out_of_scope" if isinstance(answered, str) and answered else "unavailable"
+    if document.get("key") != key:
+        # Moved, another issue, or none named: not the issue asked, under any form of the
+        # grant. One of a project not granted was refused by the broker already, under a
+        # grant that lists projects; under '*' every project is granted (ADR 0028).
+        return "unavailable"
     fields = document.get("fields")
     if not isinstance(fields, dict):
         return "unavailable"
@@ -788,21 +973,27 @@ def _prose(value: Any) -> str:
 
 async def _linked(
     ask: Any,
-    readers: Readers,
+    site: JiraSite,
     found: _Assembly,
     key: str,
     *,
     required: bool,
 ) -> None:
-    """Another issue, held to the grant before it is asked for (by the caller).
+    """Another issue, on ``site``, held to the grant before it is asked for (by the caller).
 
     ``required``: the person's words name it, so it is a requirement; one only
     the issue links to is a reference.
     """
-    source = ContextSource(kind="jira", server=_server(readers.jira), uri=f"jira:{key}")
-    issue = await _issue(ask, readers, key)
+    source = ContextSource(kind="jira", server=_server(site.tool), uri=f"jira:{key}")
+    issue = await _issue(ask, site, key)
+    if isinstance(issue, _Refusal):
+        if required:
+            # The person asks about it: the broker's refusal is the owner's, and is said.
+            raise Refused(ErrorCode.PROJECT_NOT_AUTHORIZED, _refused(key, issue))
+        found.left_out(source, "not_authorized")
+        return
     if not isinstance(issue, _Issue):
-        found.left_out(source, "not_authorized" if issue in _REFUSED else issue)
+        found.left_out(source, issue)
         return
     source = source.model_copy(update={"revision": issue.revision})
     purpose = "requirement" if required else "reference"
@@ -841,16 +1032,19 @@ def _records(content: str) -> tuple[str, ...]:
     return tuple(found)
 
 
-async def _documents(ask: Any, readers: Readers, found: _Assembly, *, query: str) -> None:
+async def _documents(
+    ask: Any, readers: Readers, found: _Assembly, *, query: Callable[[], str]
+) -> None:
     """Documents and skills under the granted roots that the request is about.
 
     At most ``Readers.searches`` searches and ``Readers.resources`` reads; no
     search when no document may be read. A search or a document that comes
     back cut short is left out as ``truncated``: a part is not shown as the
-    whole, and a result list that was cut is said to be.
+    whole, and a result list that was cut is said to be. ``query`` is made for
+    each search, under the policy as it is then.
     """
     policy = found.run.policy
-    if not query.strip() or readers.search is None or readers.resources <= 0:
+    if not query().strip() or readers.search is None or readers.resources <= 0:
         return
     wanted: dict[str, None] = {}
     for place, root in enumerate(policy.openviking_roots):
@@ -862,7 +1056,12 @@ async def _documents(ask: Any, readers: Readers, found: _Assembly, *, query: str
         if place >= readers.searches:
             found.left_out(source, "read_limit")
             continue
-        asked = {readers.search_query: query[:QUERY_CHARS]}
+        words = query()
+        if not words.strip():
+            # What it would have been searched with is withdrawn, and the person said nothing.
+            found.left_out(source, "not_authorized")
+            continue
+        asked = {readers.search_query: words[:QUERY_CHARS]}
         if not every:
             asked[readers.search_root] = root
         result = await ask(readers.search, asked)

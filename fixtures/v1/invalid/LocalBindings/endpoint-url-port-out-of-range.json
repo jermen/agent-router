@@ -1,0 +1,12 @@
+{
+  "why": "An endpoint URL whose port is no port is refused at load, not where it is first used.",
+  "base": "gateway.yaml",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/endpoints/0/url",
+      "value": "http://127.0.0.1:99999/mcp"
+    }
+  ],
+  "error": "cannot be read as a host and a port"
+}
