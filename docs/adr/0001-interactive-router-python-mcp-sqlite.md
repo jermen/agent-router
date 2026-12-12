@@ -41,6 +41,10 @@ when the previous supervisor is gone, so "interrupted" is a fact and not a guess
 The new supervisor first terminates the child process groups the old one recorded,
 then reconciles (ADR 0004).
 
+*Amended by TCD-107, 2026-12-12.* Still only the lock's holder recovers, run by
+run (`Ledger.recover_run`). What a failing store does not let it end at its
+start, or later, it ends while it serves, as it still holds the lock (ADR 0029).
+
 **Language: Python 3.12 or newer.** The sibling project `tcd-agent` already wraps both
 native CLIs in Python, Pydantic gives schemas and validation from one definition, and
 the official MCP SDK is available. Nothing in the workload is CPU-bound in the router:

@@ -76,7 +76,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import anyio
 from pydantic import ValidationError
@@ -88,7 +88,7 @@ from ..config import CredentialError, Secret, resolve_credential
 from ..config import directory as directories
 from ..config.repository import GitDirectory
 from ..config.resolve import Configuration, Refused, RunConfiguration
-from ..contracts.api import ErrorCode, RunState
+from ..contracts.api import TERMINAL_STATES, ErrorCode, RunState
 from ..contracts.base import (
     WRITING_ROLES,
     CheckKind,
@@ -104,7 +104,7 @@ from ..contracts.evaluation import EvalRequest
 from ..contracts.evidence import ArtifactRef, GateEvidence, RevisionSubject
 from ..contracts.gate import decide, pin_blockers, redefined_checks, review_evidence
 from ..contracts.identity import Lineage, RunIdentity
-from ..contracts.lifecycle import LedgerError, LedgerRefused, ProbeResult
+from ..contracts.lifecycle import LedgerError, LedgerRefused, LedgerTakenOver, ProbeResult
 from ..contracts.lifecycle import _Run as Held
 from ..contracts.plan import ExecutionPlan, PlanNode
 from ..contracts.project import (
@@ -189,11 +189,30 @@ WORK_SECONDS = 1800.0
 QUESTION_SECONDS = 300.0
 #: How long a run's artifacts are kept.
 RETENTION = timedelta(days=30)
+#: The most of a path a refusal says (``Executor._refusal``), so that the reason keeps its room.
+PATH_CHARS = 120
 #: How many dispatches of one run run at once, at most, whatever the plan allows.
 WORKERS = 4
 #: How often a record the usage log did not take is written again before it is left to the run's
 #: end and the next start (``_logged``).
 TRIES = 3
+#: What comes again however often it is tried: records that do not read as what they are, and
+#: what the budget or the ledger refuses. Anything else is taken as a store that failed.
+_LASTING = (
+    BudgetError,
+    BudgetRefused,
+    LedgerError,
+    ValueError,
+    KeyError,
+    TypeError,
+)
+
+
+class _Unkept(Exception):  # noqa: N818 - said as what became of it
+    """A hand-over's result that a store that fails did not keep (``_offer``): the run is not
+    recovered without it, and is owed."""
+
+
 #: The most of a reader's report the steps after it are given, as the budget counts tokens.
 FOUND_TOKENS = 16_000
 #: The mark a cut finding ends with, inside ``FOUND_TOKENS``.
@@ -278,6 +297,9 @@ HANDOVER_DELIVERY = "handover/delivery"
 #: What came of the delivery, kept before its outcome is recorded: a restart ends the run with
 #: it, and never looks at the tree again for a write whose outcome is known.
 HANDOVER_DELIVERED = "handover/delivered"
+#: What the ledger said when it refused the run's result (``LedgerRefused``): its hand-over takes
+#: the same answers and is never offered after it, also by a later start (ADR 0029).
+HANDOVER_REFUSED = "handover/refused"
 #: The evidence of the run's checks, one note each (``evidence/<evidence_id>``): a run that
 #: is salvaged ends with it.
 EVIDENCE_NOTE = "evidence/"
@@ -374,6 +396,15 @@ class Executor:
         self._tools = tools
         #: The registry each run of this process pinned, for its account's end.
         self._registries: dict[str, ModelRegistry] = {}
+        #: The runs this process could not end, or start, when it stopped carrying them, and
+        #: which of the two it owes (``settle``).
+        self._owed: dict[str, Literal["start", "end"]] = {}
+        #: Runs whose start this process owed and found kept: started once more as a start
+        #: whose answer was lost (``_started``).
+        self._resumed: set[str] = set()
+        #: What the ledger said of a run's result it refused (``HANDOVER_REFUSED``).
+        self._refusals: dict[str, str] = {}
+        self._owing = threading.Lock()
         self._artifacts = Artifacts(state_dir)
         self._checks = CheckRunner(
             self._artifacts, sandbox=sandbox, clock=clock, retention=lambda now: now + RETENTION
@@ -388,11 +419,13 @@ class Executor:
     # --- the run ---------------------------------------------------------------------------------
 
     def execute(self, run_id: str, cancel: threading.Event) -> None:
-        """Carry a queued run out to its end. Every failure ends the run; nothing is raised."""
-        try:
-            state = self._ledger.start(run_id, self._clock())
-        except LedgerError as error:
-            log.warning("run %s could not be started: %s", run_id, error)
+        """Carry a queued run out to its end. Every failure ends the run, or leaves it owed its
+        end (``settle``) while the store does not let it end; nothing is raised."""
+        state = self._started(run_id)
+        if state is RunState.CANCELLING:
+            # This supervisor's start was kept, its answer lost, and the run cancelled since:
+            # nobody else ends it. It ends as a restart would end it: cancelled.
+            self._end_as_restarted(run_id, "the run was cancelled")
             return
         if state is not RunState.RUNNING:
             return
@@ -400,39 +433,347 @@ class Executor:
             self._execute(run_id, cancel)
         except Exception as error:  # noqa: BLE001 - the run ends whatever went wrong
             log.exception("run %s failed in the router", run_id)
-            failure = f"the router failed: {type(error).__name__}"
+            self._ended_after_failure(run_id, f"the router failed: {type(error).__name__}")
+
+    def _started(self, run_id: str) -> RunState | None:
+        """Start a queued run: the state the ledger then holds it in. A start the store failed
+        to answer is read back, as it may have been kept: a run the ledger holds running, or
+        cancelling, is this supervisor's, while this opening of the store holds it. Unknown
+        after ``TRIES``, the run is owed its start (``settle``), which queues it again; it is
+        then started as one whose answer was lost, and carried once if it was kept."""
+        with self._owing:
+            unanswered = run_id in self._resumed
+            self._resumed.discard(run_id)
+        for tried in range(1, TRIES + 1):
+            try:
+                return self._ledger.start(run_id, self._clock())
+            except LedgerError as error:
+                if not unanswered:
+                    log.warning("run %s could not be started: %s", run_id, error)
+                    return None
+                # Refused after a start that was not answered: that start may be the one kept.
+            except Exception as error:  # noqa: BLE001 - whatever the store's error, read back
+                log.error("run %s could not be started (try %d): %s", run_id, tried, error)
+                unanswered = True
+            try:
+                state = self._ledger.run(run_id).state
+                held = self._ledger.holds()
+            except Exception:  # noqa: BLE001 - started again, then read again
+                continue
+            if not held:
+                # Another opening of the store has taken it over: whatever started the run,
+                # it is that one's.
+                log.warning("run %s: another opening of the store holds it", run_id)
+                return None
+            if state is not RunState.ACCEPTED:
+                return state
+        self._owe(run_id, start=True)
+        return None
+
+    def _ended_after_failure(self, run_id: str, failure: str) -> None:
+        """End a run the router failed in: by its hand-over once its write into the working
+        tree had begun (``_ended_by_hand_over``), failed otherwise. Made again on a store that
+        fails, ``TRIES`` times; then ended as a restart would end it, or owed (``settle``)."""
+        for tried in range(1, TRIES + 1):
             try:
                 self._unresolved(run_id)
                 if not self._ended_by_hand_over(run_id, failure):
                     self._fail(run_id, "internal", failure)
-            except Exception:  # noqa: BLE001 - left to the next start's recovery
-                log.exception("run %s could not be ended; the next start recovers it", run_id)
+                return
+            except LedgerTakenOver as error:
+                log.warning("run %s is another opening's to end: %s", run_id, error)
+                return
+            except _Unkept:
+                self._owe(run_id)  # its hand-over's end was made ``TRIES`` times already
+                return
+            except _LASTING:
+                log.exception("run %s cannot be ended so", run_id)
+                break
+            except Exception:  # noqa: BLE001 - made again; what was recorded is not lost
+                log.exception("run %s could not be ended (try %d)", run_id, tried)
+        self._end_as_restarted(run_id, failure)
+
+    def _end_as_restarted(self, run_id: str, failure: str) -> None:
+        """End a run this supervisor stopped carrying as a restart would end it, then its
+        account; owed (``settle``) when that is not known, and another's when another opening
+        of the store has taken it over."""
+        try:
+            held = self._restarted(run_id, failure)
+        except LedgerTakenOver as error:
+            log.warning("run %s is another opening's to end: %s", run_id, error)
+            return
+        if held is None:
+            self._owe(run_id)
+            return
+        self._closed(run_id)
+
+    def _closed(self, run_id: str) -> None:
+        """The account of a run that ended as a restart would end it (``_reconciled``); one the
+        store does not let end is ended at the next start (``reconcile``)."""
+        try:
+            self._reconciled(run_id)
+        except Exception:  # noqa: BLE001 - the account is ended at the next start
+            log.exception("run %s: its budget could not be ended", run_id)
 
     def _ended_by_hand_over(self, run_id: str, failure: str) -> bool:
         """A run that failed once its patch's write into the working tree had begun ends as
         a restart ends it, with what was recorded of its hand-over (``_salvaged``): the
-        patch, its file, the gate's decision and the delivery. Whether it was ended so."""
-        try:
-            if ("write-working-tree", None) not in self._ledger.run(run_id).actions:
-                return False
-            body = self._ledger.read_note(run_id, HANDOVER)
-            if body is None:
-                return False
-            self._salvaged(run_id, json.loads(body), failure=failure)
-        except Exception:  # noqa: BLE001 - logged; the run is then failed
-            log.exception("run %s: its hand-over could not end it", run_id)
+        patch, its file, the gate's decision and the delivery. Whether it was ended so. A
+        record that cannot be read raises: the hand-over is not given up for a failed run."""
+        if ("write-working-tree", None) not in self._ledger.run(run_id).actions:
             return False
+        body = self._ledger.read_note(run_id, HANDOVER)
+        if body is None:
+            return False
+        self._salvaged(run_id, json.loads(body), failure=failure)
         return True
 
-    def _unresolved(self, run_id: str) -> None:
-        """Give every dispatch of the run without an end the end nobody can know: uncertain."""
+    def _restarted(
+        self, run_id: str, failure: str | None, *, refused: str | None = None
+    ) -> Held | None:
+        """End a run as a restart ends it (``salvage``).
+
+        Each dispatch without an end ends by its hold first (``_close``: one never
+        launched is given back). Then the run ends by its hand-over when one was
+        recorded (``_salvaged``), otherwise it is recovered (interrupted, nothing
+        dispatched again). The run as the ledger then holds it, ended; ``None``
+        when that is not known, which a store that fails leaves it: neither its
+        holds nor its hand-over are given up for it. A hand-over that is wrong
+        (its records do not read as one) is recovered without, as is a hold the
+        budget refuses to end for good.
+
+        ``refused``: the ledger refused the run's result, and would refuse its
+        hand-over's, which takes the same answers: the hand-over is not offered,
+        and the run is recovered, failed with where its work is and the refusal
+        (ADR 0029). It is remembered, and kept beside the run
+        (``HANDOVER_REFUSED``), for each later try. Raises ``LedgerTakenOver``
+        when another opening of the store holds the run.
+        """
+        try:
+            held = self._ledger.run(run_id)
+            if held.state in TERMINAL_STATES:
+                return held  # its end was kept, and its answer lost
+        except Exception:  # noqa: BLE001 - the ledger's recovery does not need it
+            log.exception("run %s could not be read to end it", run_id)
+        try:
+            self._unresolved(run_id, strict=True)
+        except LedgerTakenOver:
+            raise
+        except _LASTING:
+            # Ended all the same: what its dispatches held ends with its account (``_closed``).
+            log.exception("run %s: its dispatches cannot end by their holds", run_id)
+        except Exception:  # noqa: BLE001 - a store that fails: its holds are not given up: owed
+            log.exception("run %s: its dispatches could not end by their holds", run_id)
+            return None
+        with self._owing:
+            refused = refused or self._refusals.get(run_id)
+        body: str | None = None
+        for tried in range(1, TRIES + 1):
+            try:
+                if refused is None:
+                    refused = self._ledger.read_note(run_id, HANDOVER_REFUSED)
+                body = None if refused is not None else self._ledger.read_note(run_id, HANDOVER)
+                break
+            except LedgerTakenOver:
+                raise
+            except Exception:  # noqa: BLE001 - its hand-over is not given up for it: read again
+                log.exception("run %s: its hand-over could not be read (try %d)", run_id, tried)
+        else:
+            return None
+        if body is not None:
+            for tried in range(1, TRIES + 1):
+                try:
+                    self._salvaged(run_id, json.loads(body), failure=failure)
+                    break
+                except LedgerTakenOver:
+                    raise
+                except _Unkept:
+                    return None  # its end was made ``TRIES`` times already
+                except _LASTING:
+                    log.exception("run %s: its hand-over cannot end it", run_id)
+                    body = None  # recovered without it, as at a start
+                    break
+                except Exception:  # noqa: BLE001 - a store that fails: made again
+                    log.exception("run %s: its hand-over could not end it (try %d)", run_id, tried)
+            else:
+                return None  # the hand-over is not given up for a store that fails: owed
+        if body is not None:
+            # Ended by its hand-over: read back, and never offered again for a read that failed.
+            back = self._read_back(run_id)
+            if back is None or back.state in TERMINAL_STATES:
+                return back
+        try:
+            error = None if refused is None else self._refusal(run_id, refused)
+        except LedgerTakenOver:
+            raise
+        except Exception:  # noqa: BLE001 - where its work is is not given up for it: owed
+            log.exception("run %s: where its work is could not be read", run_id)
+            return None
+        try:
+            self._ledger.recover_run(run_id, self._clock(), _unprobed, error=error)
+        except LedgerTakenOver:
+            raise
+        except Exception:  # noqa: BLE001 - not known; owed
+            log.exception("run %s could not be recovered", run_id)
+            return None
+        back = self._read_back(run_id)
+        return back if back is not None and back.state in TERMINAL_STATES else None
+
+    def _read_back(self, run_id: str) -> Held | None:
+        """The run as the ledger holds it, read ``TRIES`` times; ``None`` when it cannot be."""
+        for tried in range(1, TRIES + 1):
+            try:
+                return self._ledger.run(run_id)
+            except Exception:  # noqa: BLE001 - read again
+                log.exception("run %s could not be read back (try %d)", run_id, tried)
+        return None
+
+    def _kept_refusal(self, run_id: str, refused: str) -> None:
+        """Remember what the ledger said of a result it refused, and keep it beside the run
+        (``HANDOVER_REFUSED``), so that no later try, nor a later start, offers its hand-over;
+        a store that fails leaves it remembered by this process only."""
+        with self._owing:
+            self._refusals[run_id] = refused
+        for tried in range(1, TRIES + 1):
+            try:
+                self._ledger.note(run_id, HANDOVER_REFUSED, refused)
+                return
+            except LedgerError as error:
+                # One kept before, with what the ledger said then, or a run that has ended.
+                log.warning("run %s: its refusal is not kept again: %s", run_id, error)
+                return
+            except Exception:  # noqa: BLE001 - written again
+                log.exception("run %s: its refusal could not be kept (try %d)", run_id, tried)
+
+    def _record(self, run_id: str, name: str) -> dict[str, Any]:
+        """A record beside the run read ``TRIES`` times (the last failure raises); one that does
+        not read as a record is none."""
+        body: str | None = None
+        for tried in range(1, TRIES + 1):
+            try:
+                body = self._ledger.read_note(run_id, name)
+                break
+            except LedgerTakenOver:
+                raise
+            except Exception:  # noqa: BLE001 - read again, then raised
+                if tried == TRIES:
+                    raise
+                log.exception(
+                    "run %s: its record %s could not be read (try %d)", run_id, name, tried
+                )
+        return _shaped(body)
+
+    def _refusal(self, run_id: str, refused: str) -> NormalizedError:
+        """Why a run whose result the ledger refused failed, and where its work is: the commit
+        and the patch file, each said as far as it was recorded. Paths are bounded, from the
+        router's state directory (``<state>/…``) when they are in it, so the reason keeps its
+        room. Raises when a record cannot be read: nothing is said without it."""
+        kept = self._record(run_id, HANDOVER)
+        message = "the ledger refused the run's result"
+        if isinstance(kept.get("head"), str) and kept["head"]:
+            repository = kept.get("repository") or self._state / "runs" / run_id / "git"
+            message += (
+                f"; its work is the commit {kept['head'][:64]} in the run's repository "
+                f"{self._bounded(repository)}"
+            )
+            file = self._record(run_id, HANDOVER_PATCH).get("file")
+            if isinstance(file, str) and file:
+                message += f"; the patch is {self._bounded(file)}"
+        said = "; the ledger said: "
+        message += said + refused[: 500 - len(message) - len(said)]
+        return NormalizedError(code="internal", message=message, retryable=False)
+
+    def _bounded(self, path: object) -> str:
+        """A path said in at most ``PATH_CHARS`` characters: from the router's state directory
+        when it is in it, otherwise its end, which names the run."""
+        text = os.fspath(path) if isinstance(path, (str, os.PathLike)) else str(path)
+        if Path(text).is_relative_to(self._state):
+            text = f"<state>/{Path(text).relative_to(self._state)}"
+        return text if len(text) <= PATH_CHARS else "…" + text[-(PATH_CHARS - 1) :]
+
+    def _owe(self, run_id: str, *, start: bool = False) -> None:
+        """Owe the run its end, or its start (``start``), which its end replaces."""
+        log.error(
+            "run %s could not be %s: it is once the store lets it",
+            run_id,
+            "started" if start else "ended",
+        )
+        with self._owing:
+            self._owed[run_id] = "start" if start else "end"
+
+    def owes(self) -> frozenset[str]:
+        """The runs this process could not end, or start, and has not since (``settle``)."""
+        with self._owing:
+            return frozenset(self._owed)
+
+    def settle(self, queue: Callable[[str], bool]) -> None:
+        """Settle what this process owes: each run it stopped carrying without its end, or
+        its start, recorded.
+
+        Called by the supervisor while it serves, so that a store that failed for a moment
+        does not leave a run running until the next start. A run owed its end is ended as a
+        restart would end it (``_restarted``), and then its account, as far as the store
+        lets it (``_closed``). A run owed its start, or never started, not ended and still
+        this opening's (``SqliteLedger.holds``), is queued again (``queue``) and started as
+        one whose answer was lost, carried once if that start was kept (``_started``); it is owed
+        until the supervisor takes it (``queue`` says so: not while a worker still holds
+        it). A run the ledger no longer has, or that another opening of the store has taken
+        over (``LedgerError``), is no longer this one's. A run not settled yet stays owed,
+        for the next call or the next start.
+        """
+        for run_id in sorted(self.owes()):
+            with self._owing:
+                kind = self._owed.get(run_id)
+            ended = False
+            try:
+                state = self._ledger.run(run_id).state
+                if state is RunState.ACCEPTED or (kind == "start" and state not in TERMINAL_STATES):
+                    if not self._ledger.holds():
+                        raise LedgerTakenOver(
+                            ErrorCode.INTERNAL, "another opening of the store has taken it over"
+                        )
+                    with self._owing:
+                        self._resumed.add(run_id)
+                    if not queue(run_id):
+                        with self._owing:
+                            self._resumed.discard(run_id)
+                        continue
+                elif state in TERMINAL_STATES:
+                    ended = True
+                elif self._restarted(run_id, "the run's end could not be recorded") is None:
+                    continue
+                else:
+                    ended = True
+            except LedgerError as error:
+                log.warning("run %s is not this supervisor's to settle: %s", run_id, error)
+            except Exception as error:  # noqa: BLE001 - owed still
+                log.warning("run %s could not be settled yet: %s", run_id, error)
+                continue
+            with self._owing:
+                self._owed.pop(run_id, None)
+            if ended:
+                self._closed(run_id)
+
+    def _unresolved(self, run_id: str, *, strict: bool = False) -> None:
+        """Give every dispatch of the run without an end the end its hold says (``_close``).
+        ``strict``: one that cannot be recorded raises, once each was tried: a store that
+        failed before what will fail again (``_LASTING``)."""
         try:
             records = tuple(self._ledger.run(run_id).agent_runs.values())
         except LedgerError:
+            if strict:
+                raise
             return
+        failed: list[Exception] = []
         for record in records:
             if record.state in ("queued", "running"):
-                self._close(run_id, record)
+                try:
+                    self._close(run_id, record, strict=strict)
+                except Exception as error:  # noqa: BLE001 - its siblings are ended all the same
+                    failed.append(error)
+        if failed:
+            # A takeover is lasting: the ledger's next write for the run says it again.
+            raise next((one for one in failed if not isinstance(one, _LASTING)), failed[0])
 
     def reconcile(self) -> None:
         """After the ledger's recovery: the budget of every ended run ends as the ledger says.
@@ -443,7 +784,15 @@ class Executor:
         A run a failing store does not let end is tried again a few times, then left
         to the next start; every other run is reconciled whatever it does.
         """
-        for run_id in self._ledger.ended():
+        for listed in range(1, TRIES + 1):
+            try:
+                ended = self._ledger.ended()
+                break
+            except Exception as error:  # noqa: BLE001 - read again; the start fails without it
+                if listed == TRIES:
+                    raise
+                log.warning("the ended runs could not be listed (try %d): %s", listed, error)
+        for run_id in ended:
             for tried in range(1, TRIES + 1):
                 try:
                     self._reconciled(run_id)
@@ -480,7 +829,8 @@ class Executor:
             self._budgets.finish(stored.identity, stored.result, registry, self._clock())
 
     def salvage(self) -> None:
-        """Before the ledger's recovery: runs a stopped supervisor left end by their records.
+        """At a start, before anything is served: each run a stopped supervisor left under way
+        ends as a restart ends it (``_restarted``).
 
         Every dispatch without a recorded end ends by its hold (``_close``): one
         never marked launched is given back, any other is uncertain. A run whose
@@ -488,25 +838,29 @@ class Executor:
         recorded of it: the commit, the patch and its file, what blocked the
         work, and the gate's decision with the risk it was made at when the gate
         had decided. A delivery that was under way is said as the working tree
-        shows it, path by path (``delivery.look``). Nothing is dispatched or
-        written again. Every other run is the ledger's recovery's.
+        shows it, path by path (``delivery.look``). Every other run is recovered
+        (``SqliteLedger.recover_run``: interrupted, or blocked on an action whose
+        outcome is not known). Nothing is dispatched or written again. A run that
+        a store that fails does not let end, ``TRIES`` times, is owed
+        (``settle``): its holds and its hand-over are not given up for it, and
+        the others end all the same.
         """
         for run_id in self._ledger.under_way():
-            self._unresolved(run_id)
-            body = self._ledger.read_note(run_id, HANDOVER)
-            if body is None:
-                continue
-            try:
-                self._salvaged(run_id, json.loads(body))
-            except Exception:  # noqa: BLE001 - left to the ledger's recovery
-                log.exception("run %s: its hand-over could not end it", run_id)
+            if self._restarted(run_id, None) is None:
+                self._owe(run_id)
 
     def _salvaged(self, run_id: str, kept: dict[str, Any], *, failure: str | None = None) -> None:
         identity = self._ledger.identity(run_id)
         head = str(kept["head"])
         repository = str(kept.get("repository") or self._state / "runs" / run_id / "git")
-        recorded = json.loads(self._ledger.read_note(run_id, HANDOVER_PATCH) or "null") or {}
-        patch = CandidatePatch.parse(recorded["patch"]) if recorded.get("patch") else None
+        receipt = self._ledger.read_note(run_id, HANDOVER_PATCH)
+        recorded = _shaped(receipt)
+        try:
+            patch = CandidatePatch.parse(recorded["patch"]) if recorded.get("patch") else None
+        except ValidationError:
+            recorded, patch = {}, None
+        # A record of the patch that does not read as one is no record; the rest is said.
+        unreadable = receipt is not None and not recorded
         file = recorded.get("file") if isinstance(recorded.get("file"), str) else None
         stored = self._ledger.run(run_id)
         gate = (
@@ -545,7 +899,20 @@ class Executor:
             said = f"{stopped} during the hand-over, before the gate decided; {where}"
         blockers = [Blocker(code="router_error", message=said[:500])]
         blockers += [Blocker.parse(one) for one in kept.get("blockers", ())]
-        blockers += _handed(recorded.get("problems", ()), head, repository, file)
+        problems = recorded.get("problems")
+        if isinstance(problems, list):
+            blockers += _handed(
+                [one for one in problems if isinstance(one, str)], head, repository, file
+            )
+        if unreadable:
+            blockers.append(
+                Blocker(
+                    code="router_error",
+                    message=f"the record of the hand-over's patch does not read as one; {where}"[
+                        :500
+                    ],
+                )
+            )
         if gate is not None:
             blockers += gate.blockers
         if delivery is not None and delivery.state != "applied":
@@ -578,6 +945,7 @@ class Executor:
             # A gate decision on record from before the stop is read by the rules it was made
             # under: an earlier version's split keeps its patch and delivery (ADR 0022).
             recorded=gate is not None,
+            salvaging=True,
             status="blocked",
             plan=ExecutionPlan.parse(kept["plan"]),
             investigation=ExecutionPlan.parse(kept["investigation"])
@@ -1663,16 +2031,25 @@ class Executor:
         *,
         status: str,
         recorded: bool = False,
+        salvaging: bool = False,
         **parts: Any,
     ) -> None:
         """End the run with this result. ``recorded``: its gate decision is on record from
         before a restart, and is read by the rules it was made under (``Ledger.finish``).
+        ``salvaging``: the result is the one of its hand-over (``_salvaged``), which is not
+        given up for a store that fails: not kept ``TRIES`` times, it raises ``_Unkept``; what
+        the ledger's rules refuse every time raises (``_LASTING``), and so does a takeover
+        (``LedgerTakenOver``).
 
         Never left running by a store that fails: reading the run, ending it and reading what
         was kept are made again together, ``TRIES`` times in all, with the same result (its
         plan, patch and answer) and the dispatches as the ledger then holds them; failing
-        that, it is recovered as a restart would recover it (interrupted, nothing dispatched
-        again), or left to the next start."""
+        that, it is ended as a restart would end it (``_restarted``): by its hand-over, with
+        the patch and the delivery, or recovered (interrupted, nothing dispatched again). A
+        result the ledger refuses is not offered again by its hand-over: the run is recovered,
+        failed with the refusal and where its work is. Failing that too, it is owed
+        (``settle``). A result the router made wrong is not made again: the run fails as one
+        (``execute``)."""
         if status == "completed" and parts.get("blockers"):
             status = "blocked"
         patch = parts.pop("patch", None)
@@ -1682,6 +2059,11 @@ class Executor:
         parts.pop("rejected", None)
         finished_at = self._clock()
         stored: Held | None = None
+        failure, built = "the ledger failed", False
+        refused: str | None = None
+        # What the last try ended with when it will come again (``_LASTING``): the ledger's own
+        # rules, or a result that does not hold with its records. Not a store that failed.
+        lasting: Exception | None = None
         for tried in range(1, TRIES + 1):
             try:
                 if tried > 1:
@@ -1689,31 +2071,58 @@ class Executor:
                 held = self._ledger.run(run_id)
             except Exception as error:  # noqa: BLE001 - whatever the store's error, read again
                 log.error("run %s could not be read to end it (try %d): %s", run_id, tried, error)
+                failure = f"the ledger failed: {type(error).__name__}"
+                lasting = error if isinstance(error, _LASTING) else None
                 continue
+            if held.state in TERMINAL_STATES:
+                stored = held  # its end was kept, and its answer lost: not offered again
+                break
+            first, built = not built, True
             try:
                 result = self._ended_with(
                     run_id, identity, held, status, recorded, finished_at, patch, file, parts
                 )
-            except ValidationError:
-                if tried == 1:
-                    raise  # the router's own mistake: the run fails as one (``run``)
+            except ValidationError as error:
+                if first:
+                    raise  # the router's own mistake: the run fails as one (``execute``)
                 log.exception("run %s: its result does not hold with its records", run_id)
+                lasting = error
                 continue
             try:
                 self._ledger.finish(run_id, result, self._clock(), recorded=recorded)
                 stored = self._ledger.run(run_id)
                 break
+            except LedgerTakenOver as error:
+                if salvaging:
+                    raise
+                log.warning("run %s is another opening's to end: %s", run_id, error)
+                return
             except LedgerRefused as error:
                 log.error("run %s cannot end with its result: %s", run_id, error)
+                failure, refused = "the ledger refused the run's end", str(error)
+                self._kept_refusal(run_id, refused)
                 break
             except Exception as error:  # noqa: BLE001 - whatever the store's error, ended again
                 log.error("run %s could not be finished (try %d): %s", run_id, tried, error)
+                failure = f"the ledger failed: {type(error).__name__}"
+                lasting = error if isinstance(error, _LASTING) else None
         if stored is None:
+            if salvaging and refused is None:
+                if lasting is not None:
+                    raise lasting  # a hand-over that cannot end it: recovered without it
+                # Not recovered without its hand-over for a store that fails: owed.
+                raise _Unkept(failure)
             try:
-                self._ledger.recover_run(run_id, self._clock(), _unprobed)
-                stored = self._ledger.run(run_id)
-            except Exception:  # noqa: BLE001 - left to the next start's recovery
-                log.exception("run %s could not be recovered", run_id)
+                stored = self._restarted(run_id, failure, refused=refused)
+            except LedgerTakenOver as error:
+                if salvaging:
+                    raise
+                log.warning("run %s is another opening's to end: %s", run_id, error)
+                return
+            if stored is None:
+                if salvaging:
+                    raise _Unkept(failure)
+                self._owe(run_id)
                 return
         if stored.result is None:
             return
@@ -2078,18 +2487,19 @@ class Executor:
 
         return ask
 
-    def _close(self, run_id: str, agent_run: AgentRun) -> None:
+    def _close(self, run_id: str, agent_run: AgentRun, *, strict: bool = False) -> None:
         """End a dispatch whose end was not recorded: unlaunched if the budget says so.
 
         A hold the budget never marked launched was never started; any other
         ends uncertain, which keeps what a paid one held. Whatever cannot be
-        recorded now is left to the run's end (``_offer``) and to recovery.
+        recorded now is left to the run's end (``_offer``) and to recovery, or raises
+        (``strict``).
         """
         try:
             try:
                 account = self._budgets.account(run_id)
             except NoAccount:
-                return  # never held: the ledger's recovery ends it as uncertain
+                return  # never held: the run's recovery ends it as uncertain
             hold = account.hold(agent_run.agent_run_id)
             if hold is None or hold.state != "open":
                 return
@@ -2098,6 +2508,8 @@ class Executor:
             )
             self._budgets.settle(run_id, ended, self._clock())
         except Exception:  # noqa: BLE001 - logged; the run's end tries again
+            if strict:
+                raise
             log.exception("run %s: dispatch %s has no end yet", run_id, agent_run.agent_run_id)
 
     def _adapter(self, entry: ModelEntry) -> Adapter | None:
@@ -3257,6 +3669,15 @@ def _contributors(recorded: Iterable[AgentRun]) -> dict[str, Contributor]:
                 roles=roles,  # type: ignore[arg-type]
             )
     return writers
+
+
+def _shaped(body: str | None) -> dict[str, Any]:
+    """A record beside a run as written (JSON of an object); one that is not is none."""
+    try:
+        found = json.loads(body) if body else None
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def _unprobed(*_: object) -> ProbeResult:

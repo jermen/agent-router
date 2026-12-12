@@ -66,8 +66,18 @@ class Reservation:
 class Budgets:
     """The spending accounts of an installation's runs, and their log."""
 
-    def __init__(self, store: UsageStore) -> None:
+    def __init__(self, store: UsageStore, clock: Callable[[], datetime] | None = None) -> None:
+        """``clock``: read again inside each write's transaction, once the store is this
+        writer's (``_dated``); without it a record is made when its caller says. It must not
+        read or write the store: it is read while the store is held."""
         self._store = store
+        self._clock = clock
+
+    def _dated(self, now: datetime) -> datetime:
+        """When a record made inside the store's transaction is dated: ``now``, or later as
+        the clock says then. A record that waited for the store is not dated before what a
+        reader saw while it waited (ADR 0029)."""
+        return now if self._clock is None else max(now, utc(self._clock()))
 
     @staticmethod
     def _event(account: Account, now: datetime, body: object) -> UsageEvent:
@@ -96,12 +106,16 @@ class Budgets:
 
         The step happens at ``now``, or at the time of the run's last record
         when that is later: the rule is told which, and its events carry it.
+        With a clock, it happens no earlier than the clock says inside the
+        step's transaction: a step that waited for the store is not dated before
+        what a reader saw while it waited, and a snapshot ``as_of`` a moment
+        that has passed stays as it was (``UsageStore.histories``).
         """
 
         moment = utc(now)
 
         def step(account: Account) -> Outcome:
-            at = max(moment, account.recorded_at)
+            at = self._dated(max(moment, account.recorded_at))
             bodies: list[object] = []
             if policy is not None:
                 rules.governed(account, policy)
@@ -191,7 +205,17 @@ class Budgets:
             max_agent_runs=account.max_agent_runs,
             max_parallel=account.max_parallel,
         )
-        kept = self._store.create(account, [self._event(account, now, accepted)])
+
+        def opening() -> tuple[Account, list[UsageEvent]]:
+            at = self._dated(now)
+            opened = (
+                account
+                if at == now
+                else rules.open_account(identity, policy, registry, request.budget, at)
+            )
+            return opened, [self._event(opened, at, accepted)]
+
+        kept = self._store.create(account.run_id, opening)
         if kept.admitted.model_dump(exclude={"at"}) != account.admitted.model_dump(exclude={"at"}):
             raise BudgetError("the run has an account, and it was accepted as something else")
         return kept
@@ -505,9 +529,13 @@ class Budgets:
             basis=basis,
         )
         self._store.append(
-            [
+            lambda: [
                 UsageEvent(
-                    contract_version="1", at=now, tenant=tenant, project=project, event=overhead
+                    contract_version="1",
+                    at=self._dated(now),
+                    tenant=tenant,
+                    project=project,
+                    event=overhead,
                 )
             ]
         )

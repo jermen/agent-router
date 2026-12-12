@@ -977,6 +977,55 @@ def test_the_command_line_reads_what_this_installation_recorded(
     assert _usage(capsys, gateway, "ticket", "OPS-1240")[1].splitlines()[0].endswith(": 0")
 
 
+def test_the_operators_write_off_that_waited_for_the_store_is_dated_when_it_was_made(
+    gateway: Installation, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write-off that waits for another writer (a locked database) is dated once the store is
+    its own, not when the command began: a snapshot of a moment that passed while it waited
+    stays as it was (ADR 0029)."""
+    import threading
+
+    from agent_router import cli
+
+    path = gateway.state / USAGE_FILE
+    store = SqliteUsageStore(path)
+    old = datetime.now(UTC) - timedelta(days=40)
+    budgets = Budgets(store)
+    policy = FALLBACK.policy()
+    budgets.open(FALLBACK.identity, FALLBACK.request, policy, FALLBACK.registry, old)
+    lost = _metered(1, state="failed", error="timeout")
+    budgets.reserve(RUN, lost, DispatchTerms(policy, FALLBACK.registry), old, **LIMITS)
+    budgets.launch(RUN, lost.agent_run_id, old)
+    budgets.settle(RUN, lost, old)
+    budgets.finish(FALLBACK.identity, blocked([lost]), FALLBACK.registry, old)
+    held, release = threading.Event(), threading.Event()
+    released: list[datetime] = []
+
+    def holding() -> None:
+        with SqliteUsageStore(path)._writing():
+            held.set()
+            release.wait(30)
+            released.append(datetime.now(UTC))
+
+    holder = threading.Thread(target=holding)
+    opened = cli._usage
+
+    def and_then_held(args: Any) -> Any:
+        """The store is opened; then another writer takes it, and lets it go a second on."""
+        found = opened(args)
+        holder.start()
+        assert held.wait(30)
+        threading.Timer(1.0, release.set).start()
+        return found
+
+    monkeypatch.setattr(cli, "_usage", and_then_held)
+    code, out, _ = _usage(capsys, gateway, "write-off", "--older-than-days", "30")
+    holder.join(30)
+    assert code == 0 and out.startswith("wrote off 1 open amount(s) of 1 run(s) ")
+    written = store.events(Scope("acme", frozenset({"infra"})), run_id=RUN)[-1]
+    assert written.event.kind == "charge_written_off" and written.at >= released[0]
+
+
 def test_the_command_line_keeps_open_money_until_the_operator_closes_it(
     gateway: Installation, capsys: pytest.CaptureFixture[str]
 ) -> None:

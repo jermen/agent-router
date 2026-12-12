@@ -6,7 +6,11 @@ capabilities of each role), ADR 0014 (a Claude Code child given the run's
 tools has `ToolSearch`), ADR 0016 (a planner is told the capabilities it may
 ask for; a plan turned down is recorded by reason; a dispatch's size counts
 its tools) and ADR 0026 (a child is handed the run's tools by name and loads a
-definition when it needs it).
+definition when it needs it). Amended by TCD-107: a run whose end the store
+does not keep ends as a restart would end it, by its hand-over, or is owed
+until it can; a result the ledger refuses fails the run with where its work
+is; a usage log record is dated inside its transaction, and a snapshot of a
+moment past waits for the writes under way.
 
 ## Context
 
@@ -101,7 +105,11 @@ it:
 * **A run that has ended** has its result: the ledger refuses the note of an
   answer it had not turned down by then (`LedgerRefused`), and the
   supervisor does not write it again or log it. The same note written again
-  changes nothing.
+  changes nothing. *Amended by TCD-107, 2026-12-12.* Another body for a note
+  that was kept is refused as well (`LedgerRefused`), not made again as a
+  store that failed. The name is reserved: no other writer of notes takes
+  it, the one of evidence (`keep_evidence`) and the notes a run is accepted
+  with (`submit`, before anything its acceptance calls) included.
 * **A write of the log that fails** is made again, three times, then at the
   run's end. The run's account does not end before the log has every answer
   turned down: the next start's `reconcile` makes the event, then ends the
@@ -122,8 +130,85 @@ the next start, and the supervisor raises nothing. A result that takes an
 answer the run noted as turned down is refused with that reason and not
 offered again. A result and the log say the same of each answer.
 
+*Amended by TCD-107, 2026-12-12.* A run is never left running for want of a
+moment's store, and never ends without its hand-over for one:
+
+* **Each dispatch without an end ends by its hold first**, however the run
+  ends: one never launched is given back, one launched is uncertain, as at a
+  start. Each hold is tried, whatever its siblings do. One a store that fails
+  does not let end leaves the run owed; one the budget refuses for good does
+  not, and ends with the run's account.
+* **Its end not kept at any try**, it ends as a restart would end it: by its
+  hand-over whenever one was recorded, with what was recorded of it, in the
+  order it was recorded: the commit (the hand-over itself), then the patch and
+  its file, then the gate's decision, then, once the write into the working
+  tree had begun, the delivery as the working tree shows it. What the store
+  said is its blocker. Without a hand-over it is recovered (interrupted,
+  nothing dispatched again). A hand-over whose records cannot be read, or
+  whose end the store does not keep, is made again, three times; then the run
+  is owed, never recovered without it. One the ledger's rules refuse, or that
+  is wrong, is recovered without it, as at a start; a record of the patch that
+  does not read as one is no record, and the run ends with the rest and says
+  so. A hand-over whose end was kept is not offered again for a read of the
+  run that failed after it.
+* **A result the ledger refuses** (it takes an answer the run noted as turned
+  down) is not offered again, nor is the run's hand-over, which takes the same
+  answers, by any later try or start: what the ledger said is kept beside the
+  run (`handover/refused`). The run is recovered, failed with where its work
+  is (the commit, the run's repository and the patch file, each said as far as
+  it was recorded, a path in the router's state directory from it as
+  `<state>/…`, and none longer than 120 characters) and the whole of what the
+  ledger said. Blocked on an action whose outcome is not known, it says the
+  same beside that. A record of where the work is that cannot be read is read
+  again, and the run is owed rather than ended without it. The notes stay with
+  the run.
+* **A run the router fails in** is ended as its failure (or by its
+  hand-over); a read that fails in doing so is made again, three times, the
+  read of its hand-over included, which is never given up for a failed run.
+  Then it ends as a restart would, with its account.
+* **A start the store does not answer** may have been kept: the run is read
+  back. One the ledger holds running is carried out, one it holds queued is
+  started again, and a refusal after a start not answered is read back too.
+  One it holds cancelling ends cancelled, as a restart would end it. Each is
+  this supervisor's only while this opening of the store holds it
+  (`SqliteLedger.holds`): one read back after another opening took the store
+  over is that one's, and is not carried. One whose read-back cannot tell is
+  owed its start, not its end.
+* **What none of these could settle is owed** (`Executor.settle`), its end or
+  its start. The supervisor settles it while it serves, about every ten
+  seconds. A run owed its end is ended as a restart would end it, with its
+  account. A run owed its start, not ended and still this opening's, is
+  queued again once the worker that could not start it has let it go, and
+  owed until then; it is started as one whose answer was lost, so a start that
+  was kept is carried out once. A run another opening of the store has taken
+  over (`LedgerTakenOver`) is that one's, and not owed.
+* **A start ends each run left under way by itself**, as a restart ends it,
+  instead of recovering them all at once (`Ledger.recover_run`): one a store
+  that fails does not let end, its holds and hand-over included, is owed, and
+  settled while the supervisor serves; the start goes on with the others. A
+  supervisor that stops leaves what it owes to the next start.
+* **A result the router made wrong** fails the run the first time it is made,
+  also after a read that failed; it is not recovered as interrupted.
+* **The list of ended runs** `reconcile` reads at a start is read again, three
+  times; the start fails without it.
+
+An answer's `decided_at` is an added field of the result and of the event: one
+kept or logged without it keeps its digest.
+
 The usage log's times stay the times it was written: they only go forward,
 and a snapshot `--as-of` a moment holds what was written by then (ADR 0010).
+*Amended by TCD-107, 2026-12-12.* "When it was written" is when its
+transaction had the store: a step of an account, the opening of one and a
+client's overhead are dated by the clock inside the transaction (`Budgets`
+with a clock, which the supervisor and the write-off give it), never before,
+so a record that waited for another writer is not dated before what a reader
+saw meanwhile. A snapshot of a moment past waits for the writes under way
+(`UsageStore.histories`). It reads the same whenever it is read again, for a
+clock that does not go back: one set back below a moment a snapshot was
+taken at can date a later record before it. The clock must not read the
+store, and a snapshot is not read inside a write of the same store file, through
+whichever store object: it would wait for that write, and is refused at once
+(`UsageStoreError`).
 What a late write knows of earlier moments is in its body:
 
 * An answer turned down says when it was (`decided_at`, in the note, the

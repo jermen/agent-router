@@ -9,14 +9,16 @@ is the only thing that says whether a socket that is there is still served,
 so its holder, and nobody else, removes a socket an earlier supervisor left.
 
 What a supervisor does when it starts, in order: it takes the lock, opens the
-store (which cuts off any earlier opening, ``SqliteStore.open``), reconciles
-what an earlier process left under way (``Ledger.recover``: a run that was
-running when its supervisor ended is failed as interrupted, and a dispatch
-whose end was not recorded is ``uncertain``: nothing is dispatched again
-silently), listens, and then takes the queue. The processes an earlier
-supervisor started are not looked for: each dispatch's client runs under a
-process supervisor of its own (``runtime.supervisor``) that ends everything
-it started when the router's end of its control pipe closes.
+store (which cuts off any earlier opening, ``SqliteStore.open``), ends what
+an earlier process left under way, run by run (``Executor.salvage``: a run
+whose hand-over was recorded ends with it, any other that was running is
+failed as interrupted, and a dispatch whose end was not recorded ends by its
+hold: nothing is dispatched again silently; one a failing store does not let
+end is owed, and settled while it serves), listens, and then takes the queue.
+The processes an earlier supervisor started are not looked for: each
+dispatch's client runs under a process supervisor of its own
+(``runtime.supervisor``) that ends everything it started when the router's
+end of its control pipe closes.
 
 It serves the one principal the installation binds to a local process, and
 only connections of its own user (``wire.Listener``). A submission is pinned
@@ -75,6 +77,8 @@ IDLE_S = 900.0
 RUNS = 2
 #: How long a front end waits for a supervisor it started to listen.
 STARTING_S = 15.0
+#: How often a supervisor tries again to end the runs it could not end (``Executor.settle``).
+SETTLE_S = 10.0
 
 
 def adapters(sandbox: Sandbox | None = None) -> Mapping[str, Callable[[], Adapter]]:
@@ -235,6 +239,18 @@ class Supervisor:
                 self._queue.append(run_id)
             self._lock.notify_all()
 
+    def _requeued(self, run_id: str) -> bool:
+        """Queue again a run whose start the executor owes (``Executor.settle``): whether it is
+        this supervisor's to start now. Not while a worker still holds it: the executor keeps
+        owing it until the worker has let it go."""
+        with self._lock:
+            if run_id in self._running:
+                return False
+            if run_id not in self._queue:
+                self._queue.append(run_id)
+            self._lock.notify_all()
+            return True
+
     def _cancelled(self, run_id: str) -> None:
         # A queued run the ledger cancelled is cancelled already: its start ends there.
         with self._lock:
@@ -300,7 +316,7 @@ class Supervisor:
 
         executor = Executor(
             ledger=ledger,
-            budgets=Recorded(file, ledger),
+            budgets=Recorded(file, ledger, clock=self._clock),
             configuration=configuration,
             state_dir=state,
             adapters=adapters(sandbox) if self._made is None else self._made(),
@@ -312,11 +328,11 @@ class Supervisor:
             tools=Tools.of_state(state, lambda: configuration.snapshot.bindings, self._clock),
         )
         # What an earlier supervisor left under way: a run whose hand-over was recorded ends with
-        # it, every other is recovered (interrupted, nothing dispatched again). What ended
+        # it, every other is recovered (interrupted, nothing dispatched again), run by run; one a
+        # failing store does not let end is owed, and settled while this one serves. What ended
         # before this supervisor: its budget ends as the ledger says, and what the runs left in
         # their directories goes (their clients ended with the process before).
         executor.salvage()
-        ledger.recover(self._clock(), lambda *_: "unknown")
         executor.reconcile()
         tidy(state / "runs", set(ledger.ended()))
         served = Served(
@@ -341,9 +357,15 @@ class Supervisor:
         for run_id in ledger.queued():
             self._accepted(run_id)
         workers: list[threading.Thread] = []
+        settled = time.monotonic()
         with wire.Listener(path, served, router=wire.identity(state)):
             log.info("supervisor of %s listening at %s", self._dir, path)
             while not self._stop.is_set():
+                if time.monotonic() - settled >= SETTLE_S:
+                    # A run the store did not let end is ended while this supervisor serves,
+                    # not at its next start.
+                    executor.settle(self._requeued)
+                    settled = time.monotonic()
                 with self._lock:
                     while self._queue and len(self._running) < self._runs:
                         run_id = self._queue.pop(0)

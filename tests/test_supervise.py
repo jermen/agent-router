@@ -104,6 +104,113 @@ def test_an_idle_supervisor_ends_and_takes_its_socket_away(tmp_path: Path) -> No
     assert not wire.socket_of(here.directory).exists()
 
 
+def test_a_supervisor_settles_what_it_owes_while_it_serves_and_dates_steps_by_its_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While it serves, a supervisor ends the runs it could not end and queues again those it
+    could not start (``Executor.settle``), not only at its next start; and its budgets date a
+    step by its clock inside the step's transaction (``Recorded``)."""
+    from agent_router.ledger.executor import Executor
+
+    queues: list[object] = []
+    clocks: list[object] = []
+    recorded = supervise.Recorded
+
+    class Watched(recorded):  # type: ignore[misc, valid-type]
+        def __init__(self, *arguments: object, clock: object = None) -> None:
+            clocks.append(clock)
+            super().__init__(*arguments, clock=clock)
+
+    monkeypatch.setattr(supervise, "SETTLE_S", 0.0)
+    monkeypatch.setattr(Executor, "settle", lambda self, queue: queues.append(queue))
+    monkeypatch.setattr(supervise, "Recorded", Watched)
+    here = machine(tmp_path)
+    serving = Supervisor(here.directory, idle=0.5, made=lambda: {"claude-code": ClaudeCode})
+    assert serving.run() == 0
+    assert queues and all(queue == serving._requeued for queue in queues)
+    assert clocks == [serving._clock]
+
+
+def test_a_run_owed_its_start_is_queued_again_once_its_worker_let_it_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose start the executor owes is the supervisor's to start again only once the
+    worker that could not start it has let it go: settled while that worker still holds it,
+    it stays owed, and the next settlement queues it (``Executor.settle``)."""
+    from agent_router.budget.store import UsageStoreError
+    from agent_router.ledger.store import SqliteLedger
+
+    start = SqliteLedger.start
+
+    def unanswered(self: SqliteLedger, run_id: str, now: object) -> object:
+        raise UsageStoreError("disk I/O error")
+
+    here = machine(tmp_path)
+    serving = Supervisor(here.directory, idle=0.5, made=lambda: {"claude-code": ClaudeCode})
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    monkeypatch.setattr(SqliteLedger, "start", unanswered)
+    serving._running[submitted.run_id] = threading.Event()  # its worker, still holding it
+    here.run(submitted.run_id)
+    monkeypatch.setattr(SqliteLedger, "start", start)
+    assert here.executor.owes() == {submitted.run_id}
+    here.executor.settle(serving._requeued)
+    assert here.executor.owes() == {submitted.run_id} and serving._queue == []
+    del serving._running[submitted.run_id]  # the worker let it go
+    here.executor.settle(serving._requeued)
+    assert here.executor.owes() == frozenset() and serving._queue == [submitted.run_id]
+
+
+def test_a_run_its_start_could_not_end_ends_by_its_hand_over_while_it_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A supervisor's start ends each run left under way by itself (``Executor.salvage``),
+    never all at once: one whose hand-over the store does not let it read is not recovered
+    as interrupted, and ends by its hand-over while the supervisor serves (ADR 0029)."""
+    from test_executor import _Stopped
+
+    from agent_router.budget.store import UsageStoreError
+    from agent_router.ledger import executor as executing
+    from agent_router.ledger.executor import HANDOVER
+    from agent_router.ledger.store import SqliteLedger
+
+    finish, read_note = SqliteLedger.finish, SqliteLedger.read_note
+    stopping = [True]
+    failed: list[str] = []
+
+    def stopped(self: SqliteLedger, *arguments: object, **options: object) -> object:
+        if stopping[0]:
+            raise _Stopped
+        return finish(self, *arguments, **options)  # type: ignore[arg-type]
+
+    def unread(self: SqliteLedger, run_id: str, name: str) -> str | None:
+        if not stopping[0] and name == HANDOVER and len(failed) < executing.TRIES:
+            failed.append(name)
+            raise UsageStoreError("database is locked")
+        return read_note(self, run_id, name)
+
+    monkeypatch.setattr(SqliteLedger, "finish", stopped)
+    monkeypatch.setattr(SqliteLedger, "read_note", unread)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    stopping[0] = False
+    serving = Supervisor(here.directory, idle=300, made=lambda: {"claude-code": ClaudeCode})
+    thread = threading.Thread(target=serving.run, daemon=True)
+    thread.start()
+    try:
+        _until(lambda: wire.socket_of(here.directory).is_socket(), 15)
+        assert len(failed) == executing.TRIES
+        _until(lambda: here.ledger.run(submitted.run_id).state in TERMINAL_STATES)
+    finally:
+        serving.stop()
+        thread.join(timeout=30)
+    # Read as kept: the supervisor's opening took the store over from this machine's.
+    result = here.ledger.run(submitted.run_id).result
+    assert result is not None and result.status == "blocked" and result.delivery is not None
+    assert result.delivery.state == "applied"
+
+
 def test_a_run_under_way_is_cancelled_through_the_socket(
     running: tuple[Machine, Supervisor],
 ) -> None:

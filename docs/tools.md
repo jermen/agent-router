@@ -649,7 +649,8 @@ against your rules.
 What Codex says of a generated configuration was read from Codex `0.172.0`
 itself (`AGENT_ROUTER_LIVE_CODEX=/path/to/codex pytest
 tests/test_codex_live.py`): only its `mcp list --json` and
-`mcp get <name> --json`, with a home of its own. That Codex starts a program
+`mcp get <name> --json`, with a home of its own. The same tests pass with
+`0.173.0` and `0.174.0` (TCD-107). That Codex starts a program
 in the directory its entry names was read from its listing and its
 documentation and not seen. Of the endpoints handed to a client whole
 (section 6), no Claude Code or Codex session was started with a generated

@@ -787,7 +787,11 @@ def _usage_write_off(args: argparse.Namespace) -> int:
     now = datetime.now(UTC)
     before = now - timedelta(days=args.older_than_days)
     try:
-        closed = [] if store is None else Budgets(store).close_out(scope, before, caller, now)
+        closed = (
+            []
+            if store is None
+            else Budgets(store, lambda: datetime.now(UTC)).close_out(scope, before, caller, now)
+        )
     except (UsageStoreError, BudgetError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
@@ -1151,7 +1155,7 @@ def _client_status(args: argparse.Namespace) -> int:
                 elif refused is not None:
                     # Whoever wrote it: a client that refuses the entry starts no server.
                     stale = True
-                    more = f"; NOT USABLE ({refused}): {client} refuses the entry"
+                    more = f"; NOT USABLE ({refused}): {entries.refusal(refused, client)}"
                 elif ended is not None:
                     # The client takes the entry, and the program it starts ends at once.
                     stale = True

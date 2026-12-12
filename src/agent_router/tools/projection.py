@@ -50,7 +50,11 @@ no SSE transport: an endpoint bound over SSE is left out for it and named.
 how each is run (``codex mcp list --json``), and says of one server alone
 which of its tools it keeps from its model (``codex mcp get <name>
 --json``): ``codex_listing`` reads both into descriptors, and a project's
-settings laid over an entry show there. For Claude Code ``2.1.335`` no such
+settings laid over an entry show there. ``0.174.0`` lists one more setting
+of a URL server, the variables it hands the program that makes the server's
+headers (``http_headers_helper_env_vars``), as ``[]`` where there are none:
+a setting that says nothing is read as not there, and one that says anything
+names the server in ``more`` (TCD-107). For Claude Code ``2.1.335`` no such
 listing is known: its ``mcp list`` does not show the servers of
 ``--mcp-config``. ``described`` reads a document in either client's own
 format, which is enough to say that a file is still the one that was written
@@ -296,7 +300,7 @@ def described(client: NativeClient, document: object) -> dict[str, Descriptor]:
     return found
 
 
-#: What Codex ``0.172.0`` says of a server beside how it is reached.
+#: What Codex ``0.172.0`` to ``0.174.0`` say of a server beside how it is reached.
 _CODEX_SAYS = frozenset(
     {
         "name",
@@ -340,16 +344,21 @@ def codex_listing(listing: object, got: object) -> dict[str, Descriptor]:
     and stripped of the tools a task was told it has is not the server that
     was given either.
 
-    Read as Codex ``0.172.0`` writes them: a list of servers, each with a
-    name, whether it is enabled and a ``transport`` of type ``stdio`` or
-    ``streamable_http``. What Codex lays over an entry from a project it
-    trusts is in what it lists. Anything it says of a server beyond what
-    that release was seen to say, a restriction of its tools, and a way of
-    authenticating other than the one the entry names (a login Codex holds
-    for the address), is named in ``more``: it is then not the server that
-    was given. Raises ``ProjectionError`` for a listing in another form, or
-    one with a server nothing was got for: a client that cannot be read is
-    not known to run only what it was given.
+    Read as Codex ``0.172.0`` to ``0.174.0`` write them: a list of servers,
+    each with a name, whether it is enabled and a ``transport`` of type
+    ``stdio`` or ``streamable_http``. What Codex lays over an entry from a
+    project it trusts is in what it lists. Anything it says of a server
+    beyond what those releases were seen to say, a restriction of its tools,
+    and a way of authenticating other than the one the entry names (a login
+    Codex holds for the address), is named in ``more``: it is then not the
+    server that was given. So is a program that makes a URL server's headers
+    (``http_headers_helper``, which the listing shows as ``"<redacted>"``)
+    and the variables it is handed (``http_headers_helper_env_vars``,
+    ``0.174.0``): what the server is sent is then that program's. A setting
+    with nothing in it (``null``, ``[]``) is one that is not there. Raises
+    ``ProjectionError`` for a listing in another form, or one with a server
+    nothing was got for: a client that cannot be read is not known to run
+    only what it was given.
 
     The two answers are of one configuration only when they agree. Whatever
     both say of a server (how it is reached, whether it is enabled, its time

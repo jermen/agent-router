@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta, timezone
@@ -1803,6 +1804,156 @@ def test_a_late_bill_does_not_stop_the_other_amounts_from_being_closed(
     assert bench.budgets.close_out(ACME, later, OWNER, later) == []
     # A run that ended after the moment asked for is not closed, also when it is asked by id.
     assert store.ended(ACME, NOW) == [] and store.ended(ACME, later) == [RUN]
+
+
+def _ended_at_will(path: Path) -> Bench:
+    """A run on a SQLite file, whose dispatch was settled and whose end is yet to come."""
+    bench = Bench(SqliteUsageStore(path))
+    lost = _metered(1, node="a", state="failed", error="timeout")
+    bench.reserve(lost)
+    bench.settle(lost)
+    return bench
+
+
+def test_a_step_that_waited_for_the_store_does_not_change_a_snapshot_of_a_moment_past(
+    tmp_path: Path,
+) -> None:
+    """A step that waits for another writer's transaction (a locked database) is dated by the
+    clock once the store is its own: not before what a reader saw while it waited. A snapshot
+    ``as_of`` a moment that passed while it waited is the same after it (ADR 0029)."""
+    path = tmp_path / USAGE_FILE
+    bench = _ended_at_will(path)
+    cut = NOW + timedelta(hours=1)
+    seen = SqliteUsageStore(path).histories(ACME, as_of=cut)
+    times = [NOW + timedelta(minutes=6)]
+    late = Budgets(SqliteUsageStore(path), clock=lambda: times[0])
+    held, release = threading.Event(), threading.Event()
+
+    def holding() -> None:
+        with SqliteUsageStore(path)._writing():
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=holding)
+    holder.start()
+    assert held.wait(30)
+    writer = threading.Thread(
+        target=late.finish,
+        args=(bench.identity, bench.result(), FALLBACK.registry, NOW + timedelta(minutes=5)),
+    )
+    writer.start()
+    writer.join(timeout=0.5)  # waiting for the store
+    assert writer.is_alive()
+    times[0] = cut + timedelta(minutes=1)
+    release.set()
+    holder.join(30)
+    writer.join(30)
+    account = late.account(RUN)
+    assert account.ended is not None and account.ended.at == cut + timedelta(minutes=1)
+    assert account.ended.event.finished_at == NOW + timedelta(minutes=5)
+    assert SqliteUsageStore(path).histories(ACME, as_of=cut) == seen
+
+
+def test_a_snapshot_of_a_moment_past_waits_for_the_write_under_way(tmp_path: Path) -> None:
+    """A step whose transaction began before a snapshot is read is in it whole: the snapshot
+    waits for it, and reads the same whenever it is read again (ADR 0029)."""
+    path = tmp_path / USAGE_FILE
+    bench = _ended_at_will(path)
+    cut = NOW + timedelta(hours=1)
+    inside, go = threading.Event(), threading.Event()
+
+    def pausing() -> datetime:
+        inside.set()
+        go.wait(30)
+        return NOW + timedelta(minutes=6)
+
+    writing = Budgets(SqliteUsageStore(path), clock=pausing)
+    # Opened before the write begins: opening a store waits for the writes under way itself.
+    reading = SqliteUsageStore(path)
+    writer = threading.Thread(
+        target=writing.finish,
+        args=(bench.identity, bench.result(), FALLBACK.registry, NOW + timedelta(minutes=5)),
+    )
+    writer.start()
+    assert inside.wait(30)
+    read: list[list[UsageEvent]] = []
+    reader = threading.Thread(target=lambda: read.append(reading.histories(ACME, as_of=cut)))
+    reader.start()
+    reader.join(timeout=1.0)  # waiting for the write
+    go.set()
+    writer.join(30)
+    reader.join(30)
+    [snapshot] = read
+    assert "run_finished" in [line.event.kind for line in snapshot]
+    assert SqliteUsageStore(path).histories(ACME, as_of=cut) == snapshot
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+@pytest.mark.parametrize("written", ["run_accepted", "client_overhead"])
+def test_a_record_of_no_step_that_waited_for_the_store_is_dated_once_it_has_it(
+    tmp_path: Path, kind: str, written: str
+) -> None:
+    """An account opened, and a client's overhead, are dated by the clock once the store is
+    the writer's, as a step is: not before what a reader saw while they waited (ADR 0029)."""
+    path = tmp_path / USAGE_FILE
+    store: UsageStore = MemoryUsageStore() if kind == "memory" else SqliteUsageStore(path)
+    cut = NOW + timedelta(hours=1)
+    times = [NOW + timedelta(minutes=6)]
+    late = Budgets(store, clock=lambda: times[0])
+    held, release = threading.Event(), threading.Event()
+
+    def holding() -> None:
+        if isinstance(store, MemoryUsageStore):
+            with store._lock:
+                held.set()
+                release.wait(30)
+        else:
+            with SqliteUsageStore(path)._writing():
+                held.set()
+                release.wait(30)
+
+    def writing() -> None:
+        if written == "run_accepted":
+            late.open(
+                FALLBACK.identity, FALLBACK.request, FALLBACK.policy(), FALLBACK.registry, NOW
+            )
+        else:
+            late.observe_client(
+                "acme",
+                "infra",
+                FALLBACK.request.client,
+                NOW,
+                basis="measured",
+                installed_context_tokens=1200,
+            )
+
+    holder = threading.Thread(target=holding)
+    holder.start()
+    assert held.wait(30)
+    writer = threading.Thread(target=writing)
+    writer.start()
+    writer.join(timeout=0.5)  # waiting for the store
+    assert writer.is_alive()
+    times[0] = cut + timedelta(minutes=1)
+    release.set()
+    holder.join(30)
+    writer.join(30)
+    [line] = [one for one in store.events(ACME) if one.event.kind == written]
+    assert line.at == cut + timedelta(minutes=1)
+    assert [one for one in store.histories(ACME, as_of=cut) if one.event.kind == written] == []
+
+
+def test_a_snapshot_is_not_read_inside_a_write_of_its_own_store(tmp_path: Path) -> None:
+    """It would wait for the write it is read in, which waits for it: it is refused at once,
+    also through another store object of the same file."""
+    store = SqliteUsageStore(tmp_path / USAGE_FILE)
+    other = SqliteUsageStore(tmp_path / USAGE_FILE)
+    for reader in (store, other):
+        began = time.monotonic()
+        with store.transaction(), pytest.raises(UsageStoreError, match="inside a write"):
+            reader.histories(ACME, as_of=NOW)
+        assert time.monotonic() - began < 5
+    assert store.histories(ACME, as_of=NOW) == other.histories(ACME, as_of=NOW) == []
 
 
 # --- the store ------------------------------------------------------------------------------------

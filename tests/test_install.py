@@ -1483,6 +1483,12 @@ def test_a_front_end_started_with_words_it_refuses_is_one_that_serves_nothing(
 NO_TIME = "is not a time Codex can wait for (seconds, zero or more)"
 NO_MILLISECONDS = "is not a whole number of milliseconds, zero or more"
 NO_HELPER = "http_headers_helper is not a command (a text that is not empty)"
+#: Said as what Codex refuses from 0.174.0 on: 0.173.0 ignores the variables.
+NO_NAMES = "http_headers_helper_env_vars is not a list of names, from Codex 0.174.0 on"
+NO_HELPER_FOR_NAMES = (
+    "http_headers_helper_env_vars needs a url and an http_headers_helper that is a whole path, "
+    "from Codex 0.174.0 on"
+)
 
 
 def test_what_codex_refuses_in_an_entry_is_what_status_refuses(
@@ -1493,6 +1499,7 @@ def test_what_codex_refuses_in_an_entry_is_what_status_refuses(
     Checked against that program: the forms it reads, and the ones it does not.
     """
     url = {"url": "https://mcp.example.com/mcp"}
+    helped = {**url, "http_headers_helper": "/usr/local/bin/headers"}
     for entry, why in (
         ({"args": ["mcp", "serve"]}, "it names neither a command nor a url"),
         ({**WANTED, **url}, "it names a command and a url"),
@@ -1572,6 +1579,23 @@ def test_what_codex_refuses_in_an_entry_is_what_status_refuses(
         ({**url, "http_headers_helper": ["a"]}, NO_HELPER),
         ({**url, "http_headers_helper": ""}, NO_HELPER),
         ({**url, "http_headers_helper": " "}, NO_HELPER),
+        # Codex 0.174.0 hands the helper the variables named beside it, and refuses
+        # names it cannot hand and names without a helper by its whole path.
+        ({**helped, "http_headers_helper_env_vars": ["A", "b-1", "1 B"]}, None),
+        ({**helped, "http_headers_helper_env_vars": []}, None),
+        ({**url, "http_headers_helper_env_vars": []}, None),
+        ({**WANTED, "http_headers_helper_env_vars": []}, None),
+        ({**helped, "http_headers_helper_env_vars": "A"}, NO_NAMES),
+        ({**helped, "http_headers_helper_env_vars": [7]}, NO_NAMES),
+        ({**helped, "http_headers_helper_env_vars": [""]}, NO_NAMES),
+        ({**helped, "http_headers_helper_env_vars": ["A=B"]}, NO_NAMES),
+        ({**helped, "http_headers_helper_env_vars": ["A\0B"]}, NO_NAMES),
+        ({**url, "http_headers_helper_env_vars": ["A"]}, NO_HELPER_FOR_NAMES),
+        (
+            {**url, "http_headers_helper": "headers", "http_headers_helper_env_vars": ["A"]},
+            NO_HELPER_FOR_NAMES,
+        ),
+        ({**WANTED, "http_headers_helper_env_vars": ["A"]}, NO_HELPER_FOR_NAMES),
         ({**WANTED, "enabled_tools": "x"}, "enabled_tools is not a list of words"),
         ({**WANTED, "disabled_tools": [7]}, "disabled_tools is not a list of words"),
         # Codex goes by the command or the url. A type is a key it does not read.
@@ -1641,11 +1665,15 @@ def test_what_codex_refuses_in_an_entry_is_what_status_refuses(
     for toml, why in (
         (f'{at}\nhttp_headers_helper = {{ a = "b" }}', NO_HELPER),
         (f"{at}\nhttp_headers_helper = 7", NO_HELPER),
+        (f'{at}\nhttp_headers_helper_env_vars = ["A"]', NO_HELPER_FOR_NAMES),
         ('command = "agent-router"\ntool_timeout_sec = -1', f"tool_timeout_sec {NO_TIME}"),
     ):
         (home / ".codex/config.toml").write_text(f"[mcp_servers.agent-router]\n{toml}\n")
         status, out, err = ran(capsys, "status", "--project", str(root), "--client", "codex")
         assert status == 2 and f"NOT USABLE ({why}): codex refuses the entry" in out, toml
+        # A rule of a later release is said as its, on the verdict too: 0.173.0 takes it.
+        since = " from 0.174.0 on" if why == NO_HELPER_FOR_NAMES else ""
+        assert f"NOT USABLE ({why}): codex refuses the entry{since}\n" in out, toml
     (home / ".codex/config.toml").write_text(
         f'[mcp_servers.agent-router]\n{at}\nhttp_headers_helper = "helper"\n'
     )
