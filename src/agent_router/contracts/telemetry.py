@@ -62,7 +62,7 @@ from .base import (
     unique,
 )
 from .identity import MAX_LINEAGE_DEPTH
-from .result import BlockerCode, CostSummary
+from .result import BlockerCode, CostSummary, RejectionReason, counted
 from .run import ErrorCode as DispatchError
 
 #: How a model's use is paid for, as the pinned registry says.
@@ -451,6 +451,36 @@ class DispatchSettled(Contract):
         return self
 
 
+class AnswerRejected(Contract):
+    """The router did not take a dispatch's answer, and why, in its own codes (ADR 0029).
+
+    Of a dispatch that was settled: the answer is the model's, the decision the
+    router's. Nothing of what the answer says is here: a planner's node IDs,
+    titles and capability names are its own words, and only how many there were
+    is recorded.
+    """
+
+    kind: Literal["answer_rejected"]
+    agent_run_id: AgentRunId
+    role: Role
+    model: Slug
+    reason: RejectionReason
+    #: How many nodes the answer proposed; 0 when it is no plan.
+    nodes: int = Field(ge=0, le=64)
+    #: How many of them the reason is about; 0 when it is about the answer as a whole.
+    at_fault: int = Field(ge=0, le=64)
+    #: How many capabilities its nodes ask for that the policy does not give their roles.
+    capabilities: int = Field(ge=0, default=0)
+    #: When the router turned it down. The event's own time is when the log recorded it,
+    #: which is later when a write failed and was made again (ADR 0029).
+    decided_at: Timestamp | None = None
+
+    @model_validator(mode="after")
+    def _counted(self) -> Self:
+        counted(self.reason, self.nodes, self.at_fault, self.capabilities)
+        return self
+
+
 class ChargeReconciled(Contract):
     """A charge became known after its dispatch ended. The run's result is not rewritten."""
 
@@ -565,8 +595,12 @@ class RunFinished(Contract):
     unresolved_usd: UsdSum
     ceiling_usd: Usd
     duration_ms: int = Field(ge=0)
+    #: When the run ended, as its result says (ADR 0029). The event's own time is when the
+    #: log recorded it, which a later start makes later when the run's account could not end
+    #: with it; a cutoff by age is by this. Records written before it have none.
+    finished_at: Timestamp | None = None
 
-    added_fields: ClassVar[frozenset[str]] = frozenset({"answered"})
+    added_fields: ClassVar[frozenset[str]] = frozenset({"answered", "finished_at"})
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -648,6 +682,7 @@ class UsageEvent(VersionedContract):
         | DispatchRefused
         | DispatchLaunched
         | DispatchSettled
+        | AnswerRejected
         | ChargeReconciled
         | ChargeWrittenOff
         | CeilingRaised

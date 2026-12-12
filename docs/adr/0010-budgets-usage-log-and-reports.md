@@ -1,6 +1,9 @@
 # ADR 0010: Budgets, the usage log and what is reported
 
-Status: accepted (TCD-73)
+Status: accepted (TCD-73). Amended by ADR 0029 (TCD-106): an `answer_rejected`
+event records an answer the router did not take, by its reason and counts, and
+a run's account ends only once the log has each, and a cutoff by age goes by
+when a run ended, however late its end was written.
 
 ## Context
 
@@ -321,7 +324,7 @@ applies it can be the ledger's database.
 ### The usage log
 
 Every step leaves a `UsageEvent`: when, tenant, project, run, and one of
-twelve bodies (`contracts.telemetry`).
+thirteen bodies (`contracts.telemetry`; twelve before ADR 0029).
 
 | Event | Says |
 | --- | --- |
@@ -331,6 +334,7 @@ twelve bodies (`contracts.telemetry`).
 | `dispatch_refused` | Why the budget had no place for it, and the versions it was decided under |
 | `dispatch_launched` | That the dispatch is about to be started |
 | `dispatch_settled` | State and error code, whether it had been launched, latency, tokens as reported, the number of work products, the reported cost and its basis, how it was counted, whether the model that answered was the one requested, the runtime's version, what the runtime said about its quota |
+| `answer_rejected` | *Amended by ADR 0029 (TCD-106), 2026-12-12.* That the router did not take a settled dispatch's answer: the dispatch, its role and model, the router's reason code, how many nodes the answer proposed, how many of them the reason is about, how many capabilities they asked for that the policy does not give, and when it was turned down. Nothing the answer said |
 | `charge_reconciled` | A charge that became known later, and what it replaces |
 | `charge_written_off` | An open amount the operator closed, and who did |
 | `ceiling_raised`, `budget_restricted` | Who or which policy changed the bounds |
@@ -493,6 +497,13 @@ would settle the bill by accident. Such a run goes when its charge is recorded
 or when the operator closes it (`agent-router usage write-off
 --older-than-days N`), and the command says how many it kept. The metric
 totals stay. The router deletes nothing on its own in the MVP.
+
+*Amended by ADR 0029 (TCD-106), 2026-12-12.* A run ended when its result says.
+The `run_finished` event carries that moment (`finished_at`, added) beside its
+own time, which is when the log was written. Pruning, `close_out` and the
+write-off of what is open select by it, never later than the event. A run whose
+end is written days later, by the next start's `reconcile`, therefore counts as
+ended when it did, and the log's times still only go forward.
 
 Which amounts are open is decided in the transaction that closes them, run by
 run and amount by amount. A bill that arrives while the command runs stands as

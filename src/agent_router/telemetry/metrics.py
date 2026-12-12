@@ -91,6 +91,9 @@ HELP: Mapping[str, str] = {
     "agent_router_rework_total": "Repeated attempts of plan nodes: retry, revision or fallback.",
     "agent_router_dispatches_total": "Dispatches given a place in the budget, by kind.",
     "agent_router_dispatch_refusals_total": "Dispatches the budget had no place for, by reason.",
+    "agent_router_answers_rejected_total": (
+        "Answers of dispatches the router did not take, by reason (ADR 0029)."
+    ),
     "agent_router_dispatches_launched_total": (
         "Dispatches recorded as launched. A hold is given back only without this."
     ),
@@ -186,6 +189,13 @@ def samples(usage: UsageEvent) -> Iterator[Sample]:
     elif event.kind == "dispatch_launched":
         yield add(
             "agent_router_dispatches_launched_total", model=event.model, role=event.role.value
+        )
+    elif event.kind == "answer_rejected":
+        yield add(
+            "agent_router_answers_rejected_total",
+            model=event.model,
+            role=event.role.value,
+            reason=event.reason,
         )
     elif event.kind == "dispatch_settled":
         dispatch = event.dispatch

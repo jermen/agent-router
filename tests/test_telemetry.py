@@ -682,7 +682,7 @@ def test_an_event_has_no_field_that_could_hold_text() -> None:
     text = f"Rotate the key {KEY} before the deploy."
     examples = _examples()
     kinds = {json.loads(example.read_text())["event"]["kind"] for example in examples}
-    assert len(examples) >= 21 and len(kinds) == 12
+    assert len(examples) >= 21 and len(kinds) == 13
     places = 0
     for example in examples:
         document = json.loads(example.read_text())
@@ -715,6 +715,7 @@ NAMED_BY = {
     "DispatchRef.account": "registry (an alias, never a credential)",
     "DispatchRefused.model": "registry",
     "DispatchLaunched.model": "registry",
+    "AnswerRejected.model": "registry",
     "ChargeReconciled.model": "registry",
     "ChargeWrittenOff.model": "registry",
     "ModelCost.model": "registry",

@@ -1,0 +1,15 @@
+{
+  "why": "An answer turned down is recorded by the router's reason and counts, never the planner's words (ADR 0029).",
+  "base": "answer-rejected.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/event/capability",
+      "value": "aws-waf-write"
+    }
+  ],
+  "error": [
+    "capability",
+    "Extra inputs are not permitted"
+  ]
+}

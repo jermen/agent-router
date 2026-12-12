@@ -487,7 +487,17 @@ and is not used.
 * **No child is handed them.** A dispatch gets one MCP server, `tools`: a
   small relay the client starts, which talks to the run's broker over a
   socket of that dispatch alone. The child holds no address and no token.
-  Its tools are `mcp__tools__<server>__<tool>`.
+  Its tools are `mcp__tools__<server>__<tool>`. Neither client hands its
+  model a tool's definition until the model searches for it (ADR 0029), and
+  what each shows before that differs:
+  * **Claude Code** shows the name of each tool, with the definition of its
+    `ToolSearch`. A rule of many tools costs a dispatch their names.
+  * **Codex** shows one entry for the server `tools`: its namespace and what
+    the router tells it of the server. Tool names come only from a search, so
+    the entry costs the same for one tool or many.
+
+  A dispatch's size counts what its client's first request grows by, as
+  sent, so a model too small for it is passed over before it starts.
 * **Only reads, and only yours.** A tool is given only when a rule of yours
   classifies it as a `read` the profile holds. Everything else the gateway
   serves (comments, transitions, messages, changes in Zabbix or at a

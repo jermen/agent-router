@@ -4,7 +4,9 @@ Status: accepted (TCD-64). Amended by ADR 0026 (TCD-97): a dispatch given
 tools gets one MCP server, the relay to the run's broker, which a subscription
 run is given beside its login too; a Claude Code run with it starts without
 `--safe-mode`, which starts no MCP server, and its first event must list no
-skill or command.
+skill or command. Amended by ADR 0029 (TCD-106): a Claude Code run given the
+run's tools has `ToolSearch` and `ENABLE_TOOL_SEARCH=true`, and its first
+event must name `ToolSearch`.
 
 ## Context
 
@@ -165,7 +167,11 @@ policy allows.
   ADR 0012, or the relay of ADR 0026), `--tools Read,Glob,Grep` in mode
   `dontAsk` for a reader and with
   `Edit,Write` in mode `acceptEdits` for a writer, which the client keeps to
-  the working directory. **No child has a shell**: the client does not keep a
+  the working directory. *Amended by ADR 0029 (TCD-106), 2026-12-12.* A run
+  given the run's tools has `ToolSearch` as well, and every run
+  `ENABLE_TOOL_SEARCH=true`: without `ToolSearch` the client sends every
+  tool's definition with every request (2.1.346). A run given them whose
+  first event does not name `ToolSearch` is ended (`policy_denied`). **No child has a shell**: the client does not keep a
   shell to a directory, and that is a sandbox's to do (TCD-69). The first
   event (`system/init`) says which tools, servers and mode the client really
   has, and which key signs its requests (`apiKeySource`: `none` for a login,

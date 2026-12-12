@@ -49,9 +49,11 @@ INSTRUCTIONS: dict[EvalRole, str] = {
     "planner": (
         f"{_COMMON} Plan the work as a small graph of nodes. Give every node that changes "
         "files the narrowest write scope that covers what it has to change, and name the "
-        "checks that must pass, by the names the repository's pipeline gives its jobs. When "
-        "the task cannot be done safely from what you are given, plan only how to find out, "
-        "with a node of the role investigator, and change nothing."
+        "checks that must pass, by the names the repository's pipeline gives its jobs. A node "
+        "asks only for capabilities that 'capabilities' lists for its role, and for none when "
+        "it lists none: a capability is not a tool, and a node is given its role's tools "
+        "whatever it asks for. When the task cannot be done safely from what you are given, "
+        "plan only how to find out, with a node of the role investigator, and change nothing."
     ),
     "implementer": (
         f"{_COMMON} Make the change the task asks for, and no other. Answer with every file "

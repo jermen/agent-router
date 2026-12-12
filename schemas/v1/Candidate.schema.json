@@ -1098,6 +1098,7 @@
       "properties": {
         "capabilities": {
           "default": [],
+          "description": "Only capabilities the task's 'capabilities' lists for the node's role, and none when it lists none for it. A capability is not a tool: a node is given its role's tools whatever it asks for.",
           "items": {
             "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
             "type": "string"

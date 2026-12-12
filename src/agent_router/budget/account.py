@@ -52,7 +52,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal, Self
+from typing import ClassVar, Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -71,16 +71,18 @@ from ..contracts.base import (
     VersionedContract,
     accepted_part,
     unique,
+    utc,
 )
 from ..contracts.dispatch import DispatchTerms
 from ..contracts.identity import Principal, RunIdentity
 from ..contracts.project import Budget, EffectivePolicy
 from ..contracts.registry import CostModel, ModelEntry, ModelRegistry
-from ..contracts.result import Blocker, CostSummary, TaskResult
+from ..contracts.result import Blocker, CostSummary, RejectionReason, TaskResult
 from ..contracts.run import AgentRun
 from ..contracts.task import BudgetHint
 from ..contracts.telemetry import (
     MAX_DISPATCH_TOKENS,
+    AnswerRejected,
     BudgetRestricted,
     CeilingRaised,
     ChargeReconciled,
@@ -149,6 +151,10 @@ class Hold(Contract):
     reconciled: bool = False
     #: The operator closed what was still open: no charge is waited for any more.
     written_off: bool = False
+    #: The router did not take the dispatch's answer: why, as the usage log was told (ADR 0029).
+    rejected: AnswerRejected | None = None
+
+    added_fields: ClassVar[frozenset[str]] = frozenset({"rejected"})
 
     @model_validator(mode="after")
     def _sound(self) -> Self:
@@ -180,6 +186,10 @@ class Hold(Contract):
             raise ValueError("a reconciled charge is a measured one")
         if self.written_off and self.state not in ("unresolved", "estimated"):
             raise ValueError("only an unresolved or estimated amount is written off")
+        if self.rejected is not None and (self.state == "open" or not self.launched):
+            raise ValueError("only the answer of a dispatch that ran and ended is turned down")
+        if self.rejected is not None and self.rejected.agent_run_id != self.agent_run_id:
+            raise ValueError("a hold says only why its own dispatch's answer was turned down")
         return self
 
     @property
@@ -791,6 +801,51 @@ def launch(account: Account, agent_run_id: str) -> tuple[Account, DispatchLaunch
     )
 
 
+def reject(
+    account: Account,
+    agent_run: AgentRun,
+    reason: RejectionReason,
+    *,
+    nodes: int = 0,
+    at_fault: int = 0,
+    capabilities: int = 0,
+    decided_at: datetime | None = None,
+) -> tuple[Account, AnswerRejected | None]:
+    """Record that the router did not take a dispatch's answer, and why (ADR 0029).
+
+    ``agent_run`` is the record the dispatch was settled with, as it answered:
+    one that did not succeed gave no answer to turn down. The role and the model
+    are the hold's. ``None`` for the event: an answer is turned down once, and
+    was before, for this reason and with these counts; for another, or on an
+    account that has ended, it raises ``BudgetError``.
+    """
+    hold = _held(account, agent_run.agent_run_id)
+    # An open hold has no record yet.
+    if hold.record != agent_run.content_digest():
+        raise BudgetError("only the answer of a dispatch settled with this record is turned down")
+    if agent_run.state != "succeeded" or not hold.launched:
+        raise BudgetError("a dispatch that did not succeed gave no answer to turn down")
+    dispatch = hold.terms.dispatch
+    made = AnswerRejected(
+        kind="answer_rejected",
+        agent_run_id=agent_run.agent_run_id,
+        role=dispatch.role,
+        model=dispatch.model,
+        reason=reason,
+        nodes=nodes,
+        at_fault=at_fault,
+        capabilities=capabilities,
+        decided_at=decided_at,
+    )
+    if hold.rejected is not None:
+        if hold.rejected != made:
+            raise BudgetError("the answer was turned down for another reason")
+        return account, None
+    if account.ended is not None:
+        raise BudgetError("the run has ended")
+    return _with_hold(account, hold, rejected=made), made
+
+
 def settle(
     account: Account,
     agent_run: AgentRun,
@@ -1013,7 +1068,7 @@ def write_off_open(
     alone; a run that has not ended, or ended later, is not touched. The
     events are the closings that were made, one for each amount.
     """
-    if account.ended is None or account.ended.at >= before:
+    if account.ended is None or ended_at(account.ended) >= before:
         return account, ()
     closed: list[ChargeWrittenOff] = []
     for hold in account.holds:
@@ -1103,7 +1158,15 @@ def finished(
         unresolved_usd=account.unresolved,
         ceiling_usd=account.ceiling_usd,
         duration_ms=max(int(elapsed * 1000), 0),
+        finished_at=result.finished_at,
     )
+
+
+def ended_at(ended: Ended) -> datetime:
+    """When a run ended: as its result says, or, for a record without it, when its end was
+    recorded; never after that (ADR 0029). Pruning and writing off by age go by it."""
+    finished = ended.event.finished_at
+    return ended.at if finished is None else min(utc(finished), ended.at)
 
 
 def finish(

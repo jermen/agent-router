@@ -79,6 +79,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import anyio
+from pydantic import ValidationError
 
 from .. import review as reviewing
 from ..budget.account import BudgetError, BudgetRefused, NoAccount
@@ -103,7 +104,8 @@ from ..contracts.evaluation import EvalRequest
 from ..contracts.evidence import ArtifactRef, GateEvidence, RevisionSubject
 from ..contracts.gate import decide, pin_blockers, redefined_checks, review_evidence
 from ..contracts.identity import Lineage, RunIdentity
-from ..contracts.lifecycle import LedgerError, ProbeResult
+from ..contracts.lifecycle import LedgerError, LedgerRefused, ProbeResult
+from ..contracts.lifecycle import _Run as Held
 from ..contracts.plan import ExecutionPlan, PlanNode
 from ..contracts.project import (
     CHILD_PROFILES,
@@ -130,6 +132,7 @@ from ..contracts.result import (
     ExternalAction,
     GateDecision,
     PatchResult,
+    RejectedAnswer,
     TaskResult,
 )
 from ..contracts.review import ReviewOpinion, ReviewResult
@@ -164,7 +167,15 @@ from ..validation.runner import Runner as CheckRunner
 from ..validation.runner import evidence_id
 from .artifacts import ArtifactError, Artifacts, digest
 from .delivery import deliver, look
-from .store import REPOSITORY_NOTE, REVIEW_NOTE, WORKTREE_NOTE, Artifact, Recorded, SqliteLedger
+from .store import (
+    REJECTED_NOTE,
+    REPOSITORY_NOTE,
+    REVIEW_NOTE,
+    WORKTREE_NOTE,
+    Artifact,
+    Recorded,
+    SqliteLedger,
+)
 from .workspaces import Change, Conflict, Lease, WorkspaceError, Workspaces
 from .workspaces import Refused as Unkept
 
@@ -180,6 +191,9 @@ QUESTION_SECONDS = 300.0
 RETENTION = timedelta(days=30)
 #: How many dispatches of one run run at once, at most, whatever the plan allows.
 WORKERS = 4
+#: How often a record the usage log did not take is written again before it is left to the run's
+#: end and the next start (``_logged``).
+TRIES = 3
 #: The most of a reader's report the steps after it are given, as the budget counts tokens.
 FOUND_TOKENS = 16_000
 #: The mark a cut finding ends with, inside ``FOUND_TOKENS``.
@@ -313,6 +327,10 @@ class _Run:
     exhausted: set[str] = field(default_factory=set)
     #: The terms the questions of the router's step in hand were shown under (``_Shown``).
     shown: _Shown | None = None
+    #: The record of the last dispatch of each of the router's own nodes that answered, as it
+    #: was settled: an answer the router does not take is recorded against it (ADR 0029).
+    answered: dict[str, AgentRun] = field(default_factory=dict)
+    #: Each answer the router did not take, and why, for the result (ADR 0029).
 
     @property
     def run_id(self) -> str:
@@ -382,10 +400,13 @@ class Executor:
             self._execute(run_id, cancel)
         except Exception as error:  # noqa: BLE001 - the run ends whatever went wrong
             log.exception("run %s failed in the router", run_id)
-            self._unresolved(run_id)
             failure = f"the router failed: {type(error).__name__}"
-            if not self._ended_by_hand_over(run_id, failure):
-                self._fail(run_id, "internal", failure)
+            try:
+                self._unresolved(run_id)
+                if not self._ended_by_hand_over(run_id, failure):
+                    self._fail(run_id, "internal", failure)
+            except Exception:  # noqa: BLE001 - left to the next start's recovery
+                log.exception("run %s could not be ended; the next start recovers it", run_id)
 
     def _ended_by_hand_over(self, run_id: str, failure: str) -> bool:
         """A run that failed once its patch's write into the working tree had begun ends as
@@ -419,27 +440,44 @@ class Executor:
         A dispatch the ledger recorded as uncertain keeps what it held when it
         was paid by use (a charge may still come), and the account ends with
         the run's stored result. Idempotent: a supervisor does it whenever it starts.
+        A run a failing store does not let end is tried again a few times, then left
+        to the next start; every other run is reconciled whatever it does.
         """
         for run_id in self._ledger.ended():
-            try:
-                account = self._budgets.account(run_id)
-            except BudgetError:
-                continue
-            if account.ended is not None:
-                continue
-            try:
-                stored = self._ledger.run(run_id)
-                for hold in account.holds:
-                    record = stored.agent_runs.get(hold.agent_run_id)
-                    if hold.state == "open" and record is not None:
-                        if record.state in ("queued", "running"):
-                            record = _uncertain(record)
-                        self._budgets.settle_recorded(run_id, record, self._clock())
-                registry = self._registry(stored.identity)
-                if stored.result is not None and registry is not None:
-                    self._budgets.finish(stored.identity, stored.result, registry, self._clock())
-            except (BudgetError, LedgerError, ValueError) as error:
-                log.warning("run %s: its budget could not be ended: %s", run_id, error)
+            for tried in range(1, TRIES + 1):
+                try:
+                    self._reconciled(run_id)
+                    break
+                except (BudgetError, LedgerError, ValueError) as error:
+                    log.warning("run %s: its budget could not be ended: %s", run_id, error)
+                    break
+                except Exception as error:  # noqa: BLE001 - again, then at the next start
+                    log.warning(
+                        "run %s: its budget could not be ended (try %d): %s", run_id, tried, error
+                    )
+
+    def _reconciled(self, run_id: str) -> None:
+        """``reconcile`` of one run."""
+        try:
+            account = self._budgets.account(run_id)
+        except BudgetError:
+            return
+        if account.ended is not None:
+            return
+        stored = self._ledger.run(run_id)
+        for hold in account.holds:
+            record = stored.agent_runs.get(hold.agent_run_id)
+            if hold.state == "open" and record is not None:
+                if record.state in ("queued", "running"):
+                    record = _uncertain(record)
+                self._budgets.settle_recorded(run_id, record, self._clock())
+        registry = self._registry(stored.identity)
+        if (
+            stored.result is not None
+            and registry is not None
+            and self._logged(run_id, stored.result.rejected, stored.agent_runs)
+        ):
+            self._budgets.finish(stored.identity, stored.result, registry, self._clock())
 
     def salvage(self) -> None:
         """Before the ledger's recovery: runs a stopped supervisor left end by their records.
@@ -787,6 +825,7 @@ class Executor:
             seen=self._seen(run),
             purse=self._purse(run, work=identity.mode != "plan"),
             places=self._places(run),
+            turned_down=self._turned_down(run, "plan"),
         )
         risk = planned.assessment or assessment
         if identity.mode == "plan" or planned.plan is None or planned.blockers:
@@ -1064,6 +1103,7 @@ class Executor:
             places=self._places(run),
             investigation=plan,
             reached=risk,
+            turned_down=self._turned_down(run, REPLAN),
         )
         if second.unchanged:
             # The reports answer the request: nothing is to be changed.
@@ -1504,12 +1544,105 @@ class Executor:
 
     # --- the end ---------------------------------------------------------------------------
 
+    def _turned_down(self, run: _Run, node: str) -> planning.TurnedDown:
+        """Records each answer of the node's planner the router did not take, and why: beside
+        the run, then in the usage log and the run's progress, in the router's words alone
+        (ADR 0029). The run's result says it from beside the run, recovered or not. A record
+        the usage log does not take is made again (``_logged``), and planning goes on; one
+        that cannot be kept beside the run ends it."""
+
+        def record(model: str, rejection: planning.Rejection) -> None:
+            answered = run.answered.pop(node, None)
+            if answered is None or answered.model.registry_id != model:
+                # No settled answer of that model to name: nothing a record could be of.
+                log.warning("run %s: %s's answer is not recorded as turned down", run.run_id, model)
+                return
+            decided = self._clock()
+            rejected = RejectedAnswer(
+                agent_run_id=answered.agent_run_id,
+                role=answered.role,
+                model=model,
+                reason=rejection.reason,
+                nodes=rejection.nodes,
+                at_fault=rejection.at_fault,
+                capabilities=rejection.capabilities,
+                decided_at=decided,
+            )
+            kept = rejected.model_dump_json()
+            said = f"the plan of {model} was not taken: {rejection.why}"[:500]
+            for tried in range(1, TRIES + 1):
+                try:
+                    # The note and what ``task status`` says of it, together (``turned_down``).
+                    self._ledger.turned_down(
+                        run.run_id,
+                        f"{REJECTED_NOTE}{answered.agent_run_id}",
+                        kept,
+                        decided,
+                        "planning",
+                        said,
+                    )
+                    break
+                except LedgerRefused:
+                    raise  # the run has ended: nothing more of it is recorded
+                except Exception:  # noqa: BLE001 - whatever the store's error, written again
+                    if tried == TRIES:
+                        raise
+            self._logged(run.run_id, (rejected,), {answered.agent_run_id: answered})
+
+        return record
+
+    def _logged(
+        self,
+        run_id: str,
+        answers: Sequence[RejectedAnswer],
+        records: Mapping[str, AgentRun],
+    ) -> bool:
+        """That the usage log holds an event of each answer turned down (ADR 0029), written
+        again a few times when it does not: once per dispatch whatever the tries
+        (``Budgets.reject``). ``False`` when one is still not there: the run's account is then
+        not ended, and the next start makes it again (``reconcile``). The event is recorded
+        when it is written, and says when the answer was turned down (``decided_at``)."""
+        logged = True
+        for answer in answers:
+            record = records.get(answer.agent_run_id)
+            if record is None:
+                logged = False
+                continue
+            for tried in range(1, TRIES + 1):
+                try:
+                    self._budgets.reject(
+                        run_id,
+                        record,
+                        answer.reason,
+                        self._clock(),
+                        nodes=answer.nodes,
+                        at_fault=answer.at_fault,
+                        capabilities=answer.capabilities,
+                        decided_at=answer.decided_at,
+                    )
+                    break
+                except Exception:  # noqa: BLE001 - written again, then left to the next start
+                    if tried == TRIES:
+                        log.exception(
+                            "run %s: the rejection of %s is not in the usage log yet",
+                            run_id,
+                            answer.agent_run_id,
+                        )
+                        logged = False
+        return logged
+
     def _say(self, run: _Run, phase: str, message: str) -> None:
         with contextlib.suppress(LedgerError):
             self._ledger.progress(run.run_id, self._clock(), phase, message[:500])
 
     def _fail(self, run_id: str, code: str, message: str) -> None:
-        identity = self._ledger.identity(run_id)
+        for tried in range(1, TRIES + 1):
+            try:
+                identity = self._ledger.identity(run_id)
+                break
+            except Exception:  # noqa: BLE001 - whatever the store's error, read again
+                if tried == TRIES:
+                    raise
         self._offer(
             run_id,
             identity,
@@ -1533,20 +1666,92 @@ class Executor:
         **parts: Any,
     ) -> None:
         """End the run with this result. ``recorded``: its gate decision is on record from
-        before a restart, and is read by the rules it was made under (``Ledger.finish``)."""
-        held = self._ledger.run(run_id)
+        before a restart, and is read by the rules it was made under (``Ledger.finish``).
+
+        Never left running by a store that fails: reading the run, ending it and reading what
+        was kept are made again together, ``TRIES`` times in all, with the same result (its
+        plan, patch and answer) and the dispatches as the ledger then holds them; failing
+        that, it is recovered as a restart would recover it (interrupted, nothing dispatched
+        again), or left to the next start."""
+        if status == "completed" and parts.get("blockers"):
+            status = "blocked"
+        patch = parts.pop("patch", None)
+        file = parts.pop("patch_file", None)
+        # What the run turned down is not the supervisor's to say: the ledger puts in what was
+        # kept beside the run, in the transaction that ends it (``Ledger.finish``, ADR 0029).
+        parts.pop("rejected", None)
+        finished_at = self._clock()
+        stored: Held | None = None
+        for tried in range(1, TRIES + 1):
+            try:
+                if tried > 1:
+                    self._unresolved(run_id)
+                held = self._ledger.run(run_id)
+            except Exception as error:  # noqa: BLE001 - whatever the store's error, read again
+                log.error("run %s could not be read to end it (try %d): %s", run_id, tried, error)
+                continue
+            try:
+                result = self._ended_with(
+                    run_id, identity, held, status, recorded, finished_at, patch, file, parts
+                )
+            except ValidationError:
+                if tried == 1:
+                    raise  # the router's own mistake: the run fails as one (``run``)
+                log.exception("run %s: its result does not hold with its records", run_id)
+                continue
+            try:
+                self._ledger.finish(run_id, result, self._clock(), recorded=recorded)
+                stored = self._ledger.run(run_id)
+                break
+            except LedgerRefused as error:
+                log.error("run %s cannot end with its result: %s", run_id, error)
+                break
+            except Exception as error:  # noqa: BLE001 - whatever the store's error, ended again
+                log.error("run %s could not be finished (try %d): %s", run_id, tried, error)
+        if stored is None:
+            try:
+                self._ledger.recover_run(run_id, self._clock(), _unprobed)
+                stored = self._ledger.run(run_id)
+            except Exception:  # noqa: BLE001 - left to the next start's recovery
+                log.exception("run %s could not be recovered", run_id)
+                return
+        if stored.result is None:
+            return
+        # The account ends with the result the ledger kept, which may be an earlier one; and
+        # only once the usage log has what it turned down, or nothing could make it again.
+        registry = self._registry(identity)
+        if registry is None:
+            return
+        if not self._logged(run_id, stored.result.rejected, stored.agent_runs):
+            return
+        try:
+            self._budgets.finish(identity, stored.result, registry, self._clock())
+        except NoAccount:
+            pass
+        except Exception as error:  # noqa: BLE001 - the account is ended at the next start
+            log.error("run %s: its budget could not be ended: %s", run_id, error)
+
+    def _ended_with(
+        self,
+        run_id: str,
+        identity: RunIdentity,
+        held: Held,
+        status: str,
+        recorded: bool,
+        finished_at: datetime,
+        patch: Any,
+        file: Any,
+        parts: Mapping[str, Any],
+    ) -> TaskResult:
+        """The result a run is offered to end with, of its dispatches and external actions as
+        the ledger holds them (``held``); the ledger checks them again."""
         dispatched = tuple(held.agent_runs.values())
-        # The run's external actions as the ledger recorded them; the ledger checks them again.
         actions = tuple(
             ExternalAction(key=key, revision=revision, state=state)
             for (key, revision), state in held.actions.items()
             if state != "pending"
         )
-        if status == "completed" and parts.get("blockers"):
-            status = "blocked"
-        patch = parts.pop("patch", None)
-        file = parts.pop("patch_file", None)
-        result = TaskResult.model_validate(
+        return TaskResult.model_validate(
             {
                 "contract_version": "1",
                 "run_id": run_id,
@@ -1556,7 +1761,7 @@ class Executor:
                 "agent_runs": dispatched,
                 "cost": CostSummary.of(dispatched),
                 "deployed": False,
-                "finished_at": self._clock(),
+                "finished_at": finished_at,
                 "external_actions": actions,
                 "patch": None
                 if patch is None
@@ -1565,46 +1770,6 @@ class Executor:
             },
             context={RECORDED: recorded},
         )
-        try:
-            self._ledger.finish(run_id, result, self._clock(), recorded=recorded)
-            stored = self._ledger.run(run_id)
-        except LedgerError as error:
-            # Never left running: what has no end ends now, and the run ends again; failing
-            # that, it is recovered as a restart would (interrupted, nothing dispatched again).
-            log.error("run %s could not be finished: %s", run_id, error)
-            self._unresolved(run_id)
-            try:
-                dispatched = tuple(self._ledger.run(run_id).agent_runs.values())
-                again = {
-                    **result.model_dump(mode="json"),
-                    "agent_runs": [one.model_dump(mode="json") for one in dispatched],
-                    "cost": CostSummary.of(dispatched).model_dump(mode="json"),
-                }
-                result = TaskResult.recorded(again) if recorded else TaskResult.parse(again)
-                self._ledger.finish(run_id, result, self._clock(), recorded=recorded)
-            except Exception:  # noqa: BLE001 - logged, then recovered
-                log.exception("run %s could not be finished again; it is recovered", run_id)
-                try:
-                    self._ledger.recover_run(run_id, self._clock(), _unprobed)
-                except Exception:  # noqa: BLE001 - left to the next start's recovery
-                    log.exception("run %s could not be recovered", run_id)
-                    return
-            try:
-                stored = self._ledger.run(run_id)
-            except LedgerError:
-                return
-        if stored.result is None:
-            return
-        # The account ends with the result the ledger kept, which may be an earlier one.
-        registry = self._registry(identity)
-        if registry is None:
-            return
-        try:
-            self._budgets.finish(identity, stored.result, registry, self._clock())
-        except NoAccount:
-            pass
-        except BudgetError as error:
-            log.error("run %s: its budget could not be ended: %s", run_id, error)
 
     def _registry(self, identity: RunIdentity) -> ModelRegistry | None:
         """The registry a run pinned, as its account was opened with: kept with the run.
@@ -1770,12 +1935,14 @@ class Executor:
                 )
 
             # Sized to the model asked, as a routed dispatch is, and the question as it is
-            # handed held to what that lets it read, every byte a token. A model it is too
-            # large for is passed over before anything is numbered or held for it.
+            # handed held to what that lets it read, every byte a token, with what its client
+            # is handed for the run's tools (ADR 0029). A model they are too large for is
+            # passed over before anything is numbered or held for it.
             sized = routing.sized(
                 routing.limits(terms, model), self._tokens.input, self._tokens.output
             )
-            if sized is None or classify.handed(question) > sized.input:
+            reads = classify.handed(question) + routing.tools_handed(terms, entry, role)
+            if sized is None or reads > sized.input:
                 log.warning("run %s: %s not asked: the question does not fit it", run.run_id, model)
                 return classify.UNFIT
             # As the bindings are now, not as they were when it was chosen: known before
@@ -1906,6 +2073,7 @@ class Executor:
                 if outcome.run.state != "failed":
                     return unknown(f"ended {outcome.run.state}")
                 return None
+            run.answered[node] = outcome.run
             return answer_document(outcome.answer)
 
         return ask
@@ -2083,21 +2251,20 @@ class Executor:
         if tools is None or profile not in CHILD_PROFILES or entry.runtime_adapter not in TABLES:
             return None
         policy = refreshed.policy
-        today = refreshed.today.trusted if refreshed.today is not None else None
-        rules = tool_rules.in_force(refreshed.snapshot.trusted, today)
-        if not tools.reached(profile) or not tool_rules.granted(
-            rules, policy, profile, through=True
-        ):
-            return None
-        if sensitivity_rank(policy.source_sensitivity) > sensitivity_rank(policy.max_sensitivity):
+        # The tools the dispatch's size counted (``RunConfiguration.tools``, ADR 0029): with
+        # none counted, none is given, whatever the bindings say by now; and never one that
+        # was not counted, though the operator gives it back while the dispatch runs.
+        counted = frozenset(refreshed.terms.given(task.run.role))
+        if not counted or not tools.reached(profile):
             return None
 
+        def terms() -> ToolTerms:
+            now = self._tool_terms(run, policy)
+            kept = {name: rule for name, rule in now.rules.items() if name in counted}
+            return replace(now, rules=kept)
+
         place = desk_place(task.scratch)
-        return tools.desk(
-            Caller(run.run_id, profile, task.run.agent_run_id),
-            lambda: self._tool_terms(run, policy),
-            place,
-        )
+        return tools.desk(Caller(run.run_id, profile, task.run.agent_run_id), terms, place)
 
 
 class _Runner:
@@ -2458,15 +2625,19 @@ class _Runner:
                         retryable=True,
                     ),
                 )
-            if tokens(prompt.text) > sized.input:
-                # Every byte may be a token: more than the dispatch may read on this model.
+            # Every byte may be a token, of the prompt and of what the client is handed for the
+            # run's tools (ADR 0029): more than the dispatch may read on this model.
+            reads = tokens(prompt.text) + routing.tools_handed(
+                refreshed.terms, entry, attempt.run.role
+            )
+            if reads > sized.input:
                 return _unstarted(
                     attempt.run,
                     began,
                     _error(
                         "policy_denied",
-                        f"the step's prompt ({tokens(prompt.text)} tokens at most) is more than "
-                        f"'{entry.id}' is held to read ({sized.input}); it is not started",
+                        f"the step's prompt and its tools ({reads} tokens at most) are more "
+                        f"than '{entry.id}' is held to read ({sized.input}); it is not started",
                     ),
                 )
             outcome = executor._dispatch(

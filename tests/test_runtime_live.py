@@ -149,19 +149,31 @@ def test_claude_code_reads_the_person_s_sources_through_the_run_s_broker(
     if box is not None and box.ready(tmp_path / "probe") is not None:
         pytest.skip("no box can be made here")
     seat = clients.seat(Path(CLAUDE), "claude-sonnet")
-    call = {"call": ["mcp__tools__jira__getJiraIssue", {"issueIdOrKey": "OPS-7"}]}
+    name = "mcp__tools__jira__getJiraIssue"
+    # The model is shown the tool's name, and loads its definition by searching (ADR 0029).
+    search = {"call": ["ToolSearch", {"query": f"select:{name}"}]}
+    call = {"call": [name, {"issueIdOrKey": "OPS-7"}]}
     with person_s_sources(tmp_path, "reviewer") as (made, fake, log):
         task = clients.task(tmp_path, seat, tools=made.projection("claude-code", "reviewer"))
-        with model_apis.messages(call, {"say": "Read it."}) as api:
+        with model_apis.messages(search, call, {"say": "Read it."}) as api:
             outcome = claude_code.ClaudeCode(api_base=api.url, sandbox=box).execute(seat, task)
     assert outcome.run.state == "succeeded", outcome.run.error
     assert [one for one in fake.calls if one[0] != "search_tools"] == [
         ("jira__getJiraIssue", {"issueIdOrKey": "OPS-7"})
     ]
     assert [record.outcome for record in log.records] == ["dispatched", "ok"]
-    # The model was shown the run's tools by their own names, and got the answer as data.
-    asked = [one for one in api.requests if one["path"].startswith("/v1/messages")]
-    assert "mcp__tools__jira__getJiraIssue" in asked[0]["tools"]
+    # The model was shown the run's tools by their own names, and their definitions only once
+    # it searched: it got the answer as data.
+    posted = [one for one in api.requests if one["method"] == "POST"]
+    asked = [
+        (one, body)
+        for one, body in zip(posted, api.bodies, strict=True)
+        if one["path"].startswith("/v1/messages") and "count_tokens" not in one["path"]
+    ]
+    first, sent = asked[0]
+    assert "ToolSearch" in first["tools"] and name not in first["tools"]
+    assert name.encode() in sent
+    assert name in asked[-1][0]["tools"]
     assert api.said("b41d")
 
 
@@ -324,3 +336,54 @@ def test_codex_says_soon_what_its_api_said(tmp_path: Path, sandboxed: bool) -> N
     run = outcome.run
     assert (run.state, run.error and run.error.code) == ("failed", "auth_failed"), run.error
     assert len([one for one in api.requests if one["method"] == "POST"]) <= 8
+
+
+# --- what a client is handed for the run's tools (ADR 0029) --------------------------------------
+
+
+def _first_request(api: Any, client: str) -> dict[str, Any]:
+    """The body of a client's first request for a turn of its model."""
+    posts = [one for one in api.requests if one["method"] == "POST"]
+    for said, raw in zip(posts, api.bodies, strict=True):
+        if client == "codex" and "/responses" in said["path"]:
+            return dict(json.loads(raw))
+        if client == "claude-code" and "messages" in said["path"] and "count" not in said["path"]:
+            return dict(json.loads(raw))
+    raise AssertionError("the client asked its model nothing")
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_what_a_client_is_handed_for_the_run_s_tools_is_no_more_than_is_counted(
+    tmp_path: Path, client: str, request: pytest.FixtureRequest
+) -> None:
+    """A client's first request with one of the run's tools against one without: what it grew
+    by, as sent, is no more than ``handed`` counts (ADR 0029). Claude Code's model is shown the
+    tool's name; Codex's only the run's server and its instructions."""
+    from agent_router.tools.handed import handed
+
+    if client == "claude-code" and not CLAUDE:
+        pytest.skip("no claude was given (AGENT_ROUTER_LIVE_CLAUDE)")
+    if client == "codex" and not (CODEX and request.getfixturevalue("sandboxed")):
+        pytest.skip("no codex was given, or its sandbox does not start here")
+    seat = clients.seat(Path(CLAUDE if client == "claude-code" else CODEX), "claude-sonnet")
+    if client == "codex":
+        seat = clients.seat(Path(CODEX), "gpt-codex")
+    sent = []
+    with person_s_sources(tmp_path, "reviewer") as (made, _, _):
+        for number, given in ((1, None), (2, made.projection(client, "reviewer"))):
+            task = clients.task(tmp_path, seat, number=number, tools=given)
+            stand_in = model_apis.messages if client == "claude-code" else model_apis.responses
+            with stand_in({"say": "done"}) as api:
+                if client == "claude-code":
+                    adapter: Any = claude_code.ClaudeCode(api_base=api.url)
+                else:
+                    adapter = codex.Codex(api_base=api.url + "/v1")
+                outcome = adapter.execute(seat, task)
+            assert outcome.run.state == "succeeded", outcome.run.error
+            sent.append(_first_request(api, client))
+    without, given_one = (
+        len(json.dumps(one, separators=(",", ":"), ensure_ascii=False).encode()) for one in sent
+    )
+    grown = given_one - without
+    assert 0 < grown <= handed(client, ["jira__getJiraIssue"]), grown
+    assert ("jira__getJiraIssue" in json.dumps(sent[1])) is (client == "claude-code")

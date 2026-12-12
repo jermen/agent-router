@@ -315,6 +315,10 @@ as, and how they ended. `metrics` prints totals in the Prometheus text format,
 for a scrape or a node exporter's textfile collector. `report` compares models
 within a kind of work, or kinds of work by outcome, with measured, estimated
 and unresolved amounts in columns of their own; `--json` prints every column.
+A report counts, by reason, the answers the router did not take
+(`answers_rejected`, ADR 0029): a planner's plan that asked for a capability
+its role is not given, one that was no plan, and the like. `task status` and
+the run's result say the same of each, and nothing the answer said.
 `ticket` is a summary that can be posted to the ticket: it holds run ids,
 statuses, counts, models and amounts, and nothing the ticket or a model said.
 `log` prints the events as JSON lines.

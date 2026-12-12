@@ -127,7 +127,15 @@ homes); `runtime check` is the question about the clients.
   relay's directory and its Python read-only). Such a Claude Code run starts
   without `--safe-mode`, which would start no MCP server at all; its first
   event must list no skill and no command, or the run fails with
-  `policy_denied`.
+  `policy_denied`. It is given `ToolSearch` too, and loads a tool's definition
+  when its model searches for it: without it the client sends every
+  definition with every request, which can be hundreds of kilobytes. Its first
+  event must name `ToolSearch` (ADR 0029). Codex loads them so by itself.
+* What a client is handed for its tools before it reads anything (Claude
+  Code: each tool's name, Codex: one line for the server) is counted in the
+  dispatch's size with its question or prompt, every byte a token. A model
+  whose window leaves less than that to read is passed over before anything
+  is held for it or started (ADR 0029).
 * A run ends when every process it started has ended: at its end, at its
   timeout or when it is cancelled. What it was given (its prompt, its
   configuration, its homes) is removed then.

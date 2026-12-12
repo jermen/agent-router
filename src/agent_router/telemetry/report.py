@@ -123,6 +123,8 @@ class RunRow:
     fallbacks: int = 0
     #: Dispatches the budget had no place for, by reason.
     refusals: dict[str, int] = field(default_factory=dict)
+    #: Answers the router did not take, by reason (ADR 0029).
+    rejections: dict[str, int] = field(default_factory=dict)
     reviews: int = 0
     independent_approvals: int = 0
     findings_blocker: int = 0
@@ -170,6 +172,7 @@ class RunRow:
             "revisions": self.revisions,
             "fallbacks": self.fallbacks,
             "budget_refusals": dict(sorted(self.refusals.items())),
+            "answers_rejected": dict(sorted(self.rejections.items())),
             "reviews": self.reviews,
             "independent_approvals": self.independent_approvals,
             "findings_blocker": self.findings_blocker,
@@ -211,6 +214,8 @@ def runs(events: Iterable[UsageEvent]) -> list[RunRow]:
                 row.task_class = event.task_class
         elif event.kind == "dispatch_refused":
             row.refusals[event.reason] = row.refusals.get(event.reason, 0) + 1
+        elif event.kind == "answer_rejected":
+            row.rejections[event.reason] = row.rejections.get(event.reason, 0) + 1
         elif event.kind == "dispatch_settled":
             row.money.settle(event)
             if event.runtime_version is not None:
@@ -267,6 +272,8 @@ class Outcomes:
     human_approval_required: int = 0
     #: Dispatches the budget had no place for.
     budget_refusals: int = 0
+    #: Answers the router did not take, by reason.
+    rejections: dict[str, int] = field(default_factory=dict)
     blockers: dict[str, int] = field(default_factory=dict)
     money: Money = field(default_factory=Money)
     #: The money of the accepted tasks alone: what accepted work cost.
@@ -287,6 +294,8 @@ class Outcomes:
         self.checks_failed += row.checks_failed
         self.human_approval_required += 1 if row.human_approval_required else 0
         self.budget_refusals += sum(row.refusals.values())
+        for reason, count in row.rejections.items():
+            self.rejections[reason] = self.rejections.get(reason, 0) + count
         for code in row.blockers:
             self.blockers[code] = self.blockers.get(code, 0) + 1
         self.money.add(row.money)
@@ -310,6 +319,7 @@ class Outcomes:
             "checks_failed": self.checks_failed,
             "human_approval_required": self.human_approval_required,
             "budget_refusals": self.budget_refusals,
+            "answers_rejected": dict(sorted(self.rejections.items())),
             "blockers": dict(sorted(self.blockers.items())),
             **self.money.as_dict(),
             "of_accepted_tasks": self.accepted_money.as_dict(),

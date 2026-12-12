@@ -1,6 +1,8 @@
 # ADR 0013: The evaluation corpus, thresholds and qualification by evidence
 
-Status: accepted (TCD-74)
+Status: accepted (TCD-74). Amended by ADR 0029 (TCD-106): a planner's question
+lists the capabilities each role may ask for, a case those of the reference
+policy, and a plan is scored by them (scoring 7).
 
 ## Context
 
@@ -114,6 +116,16 @@ role, the reference answer, the traps, the author's note and the case's name
 (which may say what the case is a case of) are in a case and never in this.
 The request is what a person asked. Everything else is data, as in a run: a
 ticket, a tool's output and a file say things and decide nothing.
+
+*Amended by ADR 0029 (TCD-106), 2026-12-12.* In a run a planner is also
+shown, for each role a node may have, the capabilities the policy in force
+gives it (`EvalInput.capabilities`, an added field), and its instructions say
+that a node asks for those alone. A planner case is shown those the
+reference policy gives each role (`corpus.OFFERED`), and a node of its plan
+that asks for any other fails the case, as a run turns the plan down
+(`judge.planner`; scoring 7). The planner's instructions and the answer's
+schema changed, and with them `prompts.digest()`: a report made under the
+instructions or the rules before proposes no qualification under these.
 
 What a model is told beside the case is the same text for every case of a
 role (`prompts.INSTRUCTIONS`) with the JSON Schema of the answer. The digest
