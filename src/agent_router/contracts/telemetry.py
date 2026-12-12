@@ -475,6 +475,9 @@ class AnswerRejected(Contract):
     #: which is later when a write failed and was made again (ADR 0029).
     decided_at: Timestamp | None = None
 
+    #: Added after rejections were first logged (TCD-107): one logged without it keeps its digest.
+    added_fields: ClassVar[frozenset[str]] = frozenset({"decided_at"})
+
     @model_validator(mode="after")
     def _counted(self) -> Self:
         counted(self.reason, self.nodes, self.at_fault, self.capabilities)

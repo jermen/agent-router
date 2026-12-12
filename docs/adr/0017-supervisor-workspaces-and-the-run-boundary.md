@@ -74,6 +74,13 @@ start for them. In order, it:
    listens at `wire.make_room` of the installation, and queues the runs the
    ledger has queued.
 
+*Amended by TCD-107, 2026-12-12.* Step 3 ends each run under way by itself
+(`Executor.salvage`, `Ledger.recover_run`), no longer by one `Ledger.recover`
+of all of them. A run whose holds or hand-over a failing store does not let
+it end is owed rather than failed as `interrupted`. The supervisor ends it
+while it serves (`Executor.settle`), and the start goes on with the others
+(ADR 0029).
+
 The operator's documents are read again before every submission is pinned
 and before every refresh of a run (`ConfigStore.reload`, one at a time): a
 restriction the operator makes reaches the runs under way at their next step.

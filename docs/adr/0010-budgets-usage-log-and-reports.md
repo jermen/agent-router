@@ -3,7 +3,8 @@
 Status: accepted (TCD-73). Amended by ADR 0029 (TCD-106): an `answer_rejected`
 event records an answer the router did not take, by its reason and counts, and
 a run's account ends only once the log has each, and a cutoff by age goes by
-when a run ended, however late its end was written.
+when a run ended, however late its end was written. Amended by TCD-107: a
+snapshot of a moment past reads the same whenever it is read.
 
 ## Context
 
@@ -433,7 +434,14 @@ What was recorded before a moment is the beginning of a run's history, in the
 order it was written, up to its first record at or after that moment. A
 snapshot therefore holds the predecessor of everything it shows: no bill
 without its settlement and no amount below zero, also for a log that some
-earlier writer dated out of order.
+earlier writer dated out of order. *Amended by TCD-107, 2026-12-12.* A
+snapshot of a moment that has passed reads the same whenever it is read: it
+waits for the writes under way, and a record (a step of an account, the
+opening of one, a client's overhead) is dated by the clock inside its
+transaction, so one that waited for the store is dated after the snapshots
+taken while it waited (ADR 0029). This assumes a clock that does not go back:
+one set back below a moment a snapshot was taken at can date a later record
+before it.
 
 Two facts about a run's end are kept apart. Its status is how it ended for the
 person. The gate's decision is about the patch. A patch the gate accepted is

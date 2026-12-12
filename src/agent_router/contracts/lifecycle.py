@@ -100,6 +100,11 @@ class LedgerRefused(LedgerError):
     and the same write is not made again (ADR 0029)."""
 
 
+class LedgerTakenOver(LedgerRefused):
+    """Another opening of the store has taken it over: this one writes nothing more, and what
+    it carried is the other's to end (ADR 0029)."""
+
+
 @dataclass(frozen=True)
 class Caller:
     """The authenticated caller of one operation.
@@ -158,6 +163,9 @@ class Ledger(Protocol):
         self, run_id: str, key: ActionKey, outcome: ProbeResult, revision: str | None = None
     ) -> ActionState: ...
     def recover(self, now: datetime, probe: Probe) -> None: ...
+    def recover_run(
+        self, run_id: str, now: datetime, probe: Probe, *, error: NormalizedError | None = None
+    ) -> None: ...
 
 
 class LedgerStore(Protocol):
@@ -165,7 +173,8 @@ class LedgerStore(Protocol):
 
     ``open`` is what a starting supervisor does: it takes over the state and is
     from then on its only writer. Whatever an earlier process held in memory is
-    gone. ``Ledger.recover`` runs once after ``open``, before anything is served.
+    gone. ``Ledger.recover`` runs once after ``open``, before anything is served,
+    or ``Ledger.recover_run`` for each run under way.
     """
 
     def open(self) -> Ledger: ...
@@ -625,32 +634,50 @@ class ReferenceLedger:
         action is resolved by asking the external system; no answer is not proof
         that nothing happened, so such a run is blocked for a human.
         """
-        for run_id, run in self._state.runs.items():
-            if run.state in TERMINAL_STATES or run.state is RunState.ACCEPTED:
-                continue
-            for (key, revision), state in run.actions.items():
-                if state == "pending":
-                    run.actions[key, revision] = _PROBED[probe(run_id, key, revision)]
-            for agent_run_id, agent_run in run.agent_runs.items():
-                if agent_run.state in _OPEN:
-                    # Its process is gone. Whether it changed or charged anything
-                    # is not known, and the record says exactly that.
-                    run.agent_runs[agent_run_id] = AgentRun.parse(
-                        {
-                            **agent_run.model_dump(mode="json"),
-                            "state": "uncertain",
-                            "error": _INTERRUPTED.model_dump(mode="json"),
-                            "finished_at": now.isoformat(),
-                        }
-                    )
-            self._progress(run, now, "recovery", "reconciled after restart")
-            if "uncertain" in run.actions.values():
-                stored = self._own_result(run, "blocked", now, blockers=(_UNCERTAIN,))
-            elif run.state is RunState.CANCELLING:
-                stored = self._own_result(run, "cancelled", now)
-            else:
-                stored = self._own_result(run, "failed", now, error=_INTERRUPTED)
-            self._terminate(run, stored, now)
+        for run in self._state.runs.values():
+            self._recovered(run, now, probe)
+
+    def recover_run(
+        self, run_id: str, now: datetime, probe: Probe, *, error: NormalizedError | None = None
+    ) -> None:
+        """Recover one run as ``recover`` would. ``error``: why it ended, when the supervisor
+        knows better than that it was interrupted (ADR 0029): a run that fails is failed with
+        it, and a run blocked on an action whose outcome is not known says it beside."""
+        run = self._state.runs.get(run_id)
+        if run is None:
+            raise LedgerError(ErrorCode.NOT_FOUND, "no such run")
+        self._recovered(run, now, probe, error)
+
+    def _recovered(
+        self, run: _Run, now: datetime, probe: Probe, error: NormalizedError | None = None
+    ) -> None:
+        if run.state in TERMINAL_STATES or run.state is RunState.ACCEPTED:
+            return
+        run_id = run.identity.run_id
+        for (key, revision), state in run.actions.items():
+            if state == "pending":
+                run.actions[key, revision] = _PROBED[probe(run_id, key, revision)]
+        for agent_run_id, agent_run in run.agent_runs.items():
+            if agent_run.state in _OPEN:
+                # Its process is gone. Whether it changed or charged anything
+                # is not known, and the record says exactly that.
+                run.agent_runs[agent_run_id] = AgentRun.parse(
+                    {
+                        **agent_run.model_dump(mode="json"),
+                        "state": "uncertain",
+                        "error": _INTERRUPTED.model_dump(mode="json"),
+                        "finished_at": now.isoformat(),
+                    }
+                )
+        self._progress(run, now, "recovery", "reconciled after restart")
+        if "uncertain" in run.actions.values():
+            said = () if error is None else (Blocker(code="router_error", message=error.message),)
+            stored = self._own_result(run, "blocked", now, blockers=(_UNCERTAIN, *said))
+        elif run.state is RunState.CANCELLING:
+            stored = self._own_result(run, "cancelled", now)
+        else:
+            stored = self._own_result(run, "failed", now, error=error or _INTERRUPTED)
+        self._terminate(run, stored, now)
 
     # --- helpers -----------------------------------------------------------------------------
 

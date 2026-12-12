@@ -63,14 +63,21 @@ class Outcome:
 
 
 Step = Callable[[Account], Outcome]
+#: A new account and its first events, made once the store is the writer's (``create``).
+Opening = Callable[[], tuple[Account, Sequence[UsageEvent]]]
+#: Events of no account's step, made once the store is the writer's (``append``).
+Made = Sequence[UsageEvent] | Callable[[], Sequence[UsageEvent]]
 
 
 class UsageStore(Protocol):
-    def create(self, account: Account, events: Sequence[UsageEvent]) -> Account:
+    def create(self, run_id: str, opening: Opening) -> Account:
         """Keep a new account with its first events, or return the one the run already has.
 
         A run has one account for as long as its records are kept. Opening it
-        again, after a restart for instance, resets nothing.
+        again, after a restart for instance, resets nothing. ``opening`` makes
+        them inside the transaction that keeps them, as a step is made
+        (``change``): what it reads of the clock is read once the store is this
+        writer's.
         """
         ...
 
@@ -78,7 +85,9 @@ class UsageStore(Protocol):
         """Apply a step to an account and record its events, as one transaction."""
         ...
 
-    def append(self, events: Sequence[UsageEvent]) -> None: ...
+    def append(self, events: Made) -> None:
+        """Record events of no account's step; made inside the transaction when a callable."""
+        ...
 
     def account(self, run_id: str) -> Account | None: ...
 
@@ -114,6 +123,12 @@ class UsageStore(Protocol):
         the first record at or after ``as_of``, so whatever an included record
         builds on is included too. Events of no run (a client's overhead) are
         chosen by their own time.
+
+        A snapshot ``as_of`` a moment that has passed is the same whenever it is
+        read: it waits for the writes under way, and a record is dated no earlier
+        than its transaction began (``Budgets`` with a clock that does not go
+        back). It is not read inside a write of the same store, which it would
+        wait for (``UsageStoreError``).
         """
         ...
 
@@ -209,6 +224,14 @@ def _cohort(
 _Series = tuple[Decimal, str | None]
 
 
+def _opened(run_id: str, opening: Opening) -> tuple[Account, Sequence[UsageEvent]]:
+    """The account ``opening`` makes, which is the run's."""
+    account, events = opening()
+    if account.run_id != run_id or any(event.run_id != run_id for event in events):
+        raise UsageStoreError("an account is opened with the events of its own run")
+    return account, events
+
+
 class MemoryUsageStore:
     """A store for one process: tests and synthetic runs.
 
@@ -243,11 +266,12 @@ class MemoryUsageStore:
             else:
                 self._series[key] = value
 
-    def create(self, account: Account, events: Sequence[UsageEvent]) -> Account:
+    def create(self, run_id: str, opening: Opening) -> Account:
         with self._lock:
-            known = self._accounts.get(account.run_id)
+            known = self._accounts.get(run_id)
             if known is not None:
                 return known
+            account, events = _opened(run_id, opening)
             staged = self._staged(events)
             self._accounts[account.run_id] = account
             self._publish(events, staged)
@@ -264,9 +288,10 @@ class MemoryUsageStore:
             self._publish(outcome.events, staged)
             return outcome
 
-    def append(self, events: Sequence[UsageEvent]) -> None:
+    def append(self, events: Made) -> None:
         with self._lock:
-            self._publish(events, self._staged(events))
+            made = events() if callable(events) else events
+            self._publish(made, self._staged(made))
 
     def series(self, scope: Scope) -> list[tuple[str, Labels, Decimal]]:
         with self._lock:
@@ -425,6 +450,18 @@ _SCHEMA = (
     "CREATE TABLE holder (one INTEGER PRIMARY KEY CHECK (one = 1), generation INTEGER NOT NULL)",
     "INSERT INTO holder (one, generation) VALUES (1, 0)",
 )
+
+
+#: The files each thread is writing, whichever store object it writes them through: a snapshot of
+#: one is not read inside its write (``histories``).
+_WRITTEN = threading.local()
+
+
+def _written() -> set[str]:
+    found: set[str] | None = getattr(_WRITTEN, "files", None)
+    if found is None:
+        found = _WRITTEN.files = set()
+    return found
 
 
 class SqliteUsageStore:
@@ -600,6 +637,8 @@ class SqliteUsageStore:
         with self._open() as db:
             db.execute("BEGIN IMMEDIATE")
             self._active.db = db
+            file = os.path.realpath(self._path)
+            _written().add(file)
             try:
                 yield db
             except BaseException:
@@ -607,6 +646,7 @@ class SqliteUsageStore:
                 raise
             finally:
                 self._active.db = None
+                _written().discard(file)
             db.execute("COMMIT")
 
     @contextlib.contextmanager
@@ -674,11 +714,12 @@ class SqliteUsageStore:
         row = db.execute("SELECT state FROM accounts WHERE run_id = ?", (run_id,)).fetchone()
         return None if row is None else Account.parse(row[0])
 
-    def create(self, account: Account, events: Sequence[UsageEvent]) -> Account:
+    def create(self, run_id: str, opening: Opening) -> Account:
         with self._writing() as db:
-            known = self._account(db, account.run_id)
+            known = self._account(db, run_id)
             if known is not None:
                 return known
+            account, events = _opened(run_id, opening)
             db.execute(
                 "INSERT INTO accounts (run_id, tenant, project, state) VALUES (?, ?, ?, ?)",
                 (account.run_id, account.tenant, account.project, account.canonical_json()),
@@ -699,9 +740,9 @@ class SqliteUsageStore:
             self._record(db, outcome.events)
             return outcome
 
-    def append(self, events: Sequence[UsageEvent]) -> None:
+    def append(self, events: Made) -> None:
         with self._writing() as db:
-            self._record(db, events)
+            self._record(db, events() if callable(events) else events)
 
     def account(self, run_id: str) -> Account | None:
         with self._open() as db:
@@ -748,6 +789,15 @@ class SqliteUsageStore:
     ) -> list[UsageEvent]:
         clauses, values = self._scoped(scope)
         query = f"SELECT body FROM events WHERE {' AND '.join(clauses)} ORDER BY seq"  # noqa: S608
+        if as_of is not None:
+            if os.path.realpath(self._path) in _written():
+                # It would wait for the write this thread is in, through this object or another
+                # of the same file, which waits for it.
+                raise UsageStoreError("a snapshot is not read inside a write of the same store")
+            # A snapshot waits for the writes under way: each that began before it is read
+            # whole, and each that begins after is dated after it (``Budgets._dated``).
+            with self._writing():
+                pass
         with self._open() as db:
             visible = [UsageEvent.parse(body) for (body,) in db.execute(query, values)]
         return _cohort(visible, since, until, as_of)

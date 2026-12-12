@@ -4,7 +4,9 @@ Status: accepted (TCD-66). Amended by ADR 0026 (TCD-97): the person's own
 sources are bound through the router (`through_router`), never handed to a
 client and judged tool by tool; a child is given its reads, scoped ones
 included, through the run's broker, which holds each call against the grant;
-a grant may give every Jira project and OpenViking root (`'*'`).
+a grant may give every Jira project and OpenViking root (`'*'`). Amended by
+TCD-107: Codex `0.174.0` lists one more setting of a URL server, read as any
+other; a program that makes a server's headers is a difference.
 
 ## Context
 
@@ -396,7 +398,16 @@ cannot enforce anything on the program that reads it:
   listing leaves out. `projection.codex_listing` reads both into
   descriptors. A restriction of tools is named as a difference, and so is
   any setting this release was not seen to print, whether it is on or off:
-  what an unknown setting means off is not known either. **The two answers
+  what an unknown setting means off is not known either. *Amended by
+  TCD-107, 2026-12-12.* A setting printed with nothing in it (`null`, an
+  empty text, list or table) is one that is not there, as it was read
+  from the start. Codex `0.174.0` prints one more of a URL server,
+  `http_headers_helper_env_vars`: the variables Codex hands the program
+  that makes the server's headers (`http_headers_helper`, which `0.172.0`
+  already printed, as `"<redacted>"` when there is one). Each entry the
+  router writes has `[]` there and is read as it was given. A helper, and
+  variables handed to one, are differences: the router sets neither, and
+  what the server is sent is then that program's. **The two answers
   are one description only when they agree**: each command answers for the
   configuration as it is when it is asked, so whatever both say of a server
   (how it is reached, whether it is enabled, its time limits) has to be said
@@ -903,7 +914,8 @@ what their servers list: `tools check` names every tool no rule classifies.
   about a document; several writers of one audit file; the answers the
   pinned `gridctl validate` gave about 2,548 requirements; what Codex
   `0.172.0` printed for a projected configuration, as a listing and server by
-  server, and two such answers that do not agree; a resolver that fails in
+  server, and `0.174.0`'s listing of it (TCD-107), and two such answers that
+  do not agree; a resolver that fails in
   each way; a run that is not admitted; an audit file whose lock another
   writer holds, in this process and after a fork, and one named by a path
   from a directory its process has left; and a task that is cancelled while
@@ -945,6 +957,11 @@ what their servers list: `tools check` names every tool no rule classifies.
   variables) and each shows in the listing, on which `release` refuses; and
   a restriction of a server's tools does not show in the listing and does
   show when the server is asked about alone, on which `release` refuses too.
+  *Amended by TCD-107, 2026-12-12.* The same tests pass against `0.173.0`
+  and `0.174.0`. Each release's listing of the configuration is one the
+  ordinary suite reads (`test_projection.CODEX_LISTINGS`), and a helper
+  laid over an entry is listed as `"<redacted>"`, not by its path, and
+  `release` refuses on it.
 * **Not checked**: any gateway a person actually runs, any real Jira,
   OpenViking, Grafana, Zabbix or repository server, and OAuth or API-key
   gateway auth. The reference rules were not held against a live server's

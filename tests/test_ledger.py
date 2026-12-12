@@ -127,14 +127,76 @@ def test_a_refused_place_records_no_dispatch(tmp_path: Path) -> None:
 
 
 def test_a_new_opening_takes_the_store_over(tmp_path: Path) -> None:
+    from agent_router.contracts.lifecycle import LedgerTakenOver
+
     store = _store(tmp_path)
     old = store.open()
     run_id = old.submit(CALLER, FALLBACK.request, NOW).run_id
+    assert old.holds()
     new = store.open()
-    with pytest.raises(LedgerError, match="taken it over"):
+    # The old one says so before it writes, and its writes are refused as what they are.
+    assert not old.holds() and new.holds()
+    with pytest.raises(LedgerTakenOver, match="taken it over"):
         old.start(run_id, NOW)
     assert new.start(run_id, NOW).value == "running"
     assert new.queued() == ()
+
+
+def test_no_run_is_accepted_with_the_note_of_an_answer_turned_down(tmp_path: Path) -> None:
+    """The name of an answer turned down is ``turned_down``'s alone, also among the notes a run
+    is accepted with: refused before the run is made, and before what accepting it calls."""
+    from agent_router.ledger.store import REJECTED_NOTE
+
+    ledger = _store(tmp_path).open()
+    called: list[int] = []
+    with pytest.raises(LedgerError, match="kept with its word"):
+        ledger.submit(
+            CALLER,
+            FALLBACK.request,
+            NOW,
+            notes={f"{REJECTED_NOTE}arun_{'0' * 32}": "{}"},
+            accepted=lambda: called.append(1),
+        )
+    assert called == [] and ledger.queued() == ()
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["interrupted", "an-action-unknown"])
+def test_a_run_recovered_alone_says_why_and_no_other_run_does(
+    tmp_path: Path, pending: bool
+) -> None:
+    """``recover_run`` recovers one run, with the error the supervisor knows of it: a run that
+    fails is failed with it, and one blocked on an action whose outcome is not known says it
+    beside. Recovering every run (``recover``) takes no error, and says of each that it was
+    interrupted; the reference ledger is the same (ADR 0029)."""
+    from agent_router.contracts.lifecycle import Ledger
+    from agent_router.contracts.run import NormalizedError
+
+    store = _store(tmp_path)
+    ledger: Ledger = store.open()
+    first = ledger.submit(CALLER, FALLBACK.request, NOW).run_id
+    other = FALLBACK.request.model_copy(update={"idempotency_key": "key-other"})
+    second = ledger.submit(CALLER, other, NOW).run_id
+    for run_id in (first, second):
+        ledger.start(run_id, NOW)
+    if pending:
+        ledger.begin_action(first, "push-run-branch", "a" * 40)
+    why = NormalizedError(code="internal", message="the ledger refused it; here", retryable=False)
+    ledger.recover_run(first, NOW, lambda *_: "unknown", error=why)
+    assert ledger.status(CALLER, second, NOW).state == "running"
+    result = ledger.result(CALLER, first, NOW)
+    if pending:
+        assert result.status == "blocked" and result.error is None
+        assert [one.code for one in result.blockers] == [
+            "uncertain_external_action",
+            "router_error",
+        ]
+        assert result.blockers[1].message == why.message
+    else:
+        assert result.status == "failed" and result.error == why
+    ledger.recover(NOW, lambda *_: "unknown")
+    ended = ledger.result(CALLER, second, NOW)
+    assert ended.status == "failed" and ended.error is not None
+    assert ended.error.code == "interrupted"
 
 
 def test_what_the_supervisor_keeps_beside_a_run(tmp_path: Path) -> None:

@@ -367,6 +367,31 @@ CODEX_SAYS: list[dict[str, Any]] = [
         "auth_status": "bearer_token",
     },
 ]
+#: And what Codex 0.174.0 printed for the same: a server at an address also says the
+#: variables it hands the program that makes its headers, none here. 0.173.0 printed
+#: ``CODEX_SAYS``.
+CODEX_SAYS_174: list[dict[str, Any]] = [
+    *CODEX_SAYS[:2],
+    {
+        "name": "reviewer-tools",
+        "enabled": True,
+        "disabled_reason": None,
+        "transport": {
+            "type": "streamable_http",
+            "url": "http://127.0.0.1:8182/mcp",
+            "bearer_token_env_var": "AGENT_ROUTER_MCP_REVIEWER_TOOLS",
+            "http_headers": None,
+            "env_http_headers": None,
+            "http_headers_helper_env_vars": [],
+            "http_headers_helper": None,
+        },
+        "startup_timeout_sec": None,
+        "tool_timeout_sec": None,
+        "auth_status": "bearer_token",
+    },
+]
+#: Each listing of the configuration the suite reads, by the releases that printed it.
+CODEX_LISTINGS = {"0.172.0, 0.173.0": CODEX_SAYS, "0.174.0": CODEX_SAYS_174}
 CODEX_GIVEN = {
     "mcp_servers": {
         "reviewer-tools": {
@@ -555,6 +580,48 @@ def test_what_codex_says_of_its_servers_is_held_against_what_it_was_given() -> N
     ):
         with pytest.raises(ProjectionError, match="not said in a form that is read here"):
             projection.codex_listing(unread, CODEX_GETS)
+
+
+@pytest.mark.parametrize("listing", CODEX_LISTINGS.values(), ids=CODEX_LISTINGS.keys())
+def test_what_each_release_of_codex_lists_is_read_as_what_it_was_given(
+    listing: list[dict[str, Any]],
+) -> None:
+    """A setting a later release lists with nothing in it is a setting that is not there."""
+    made = Projected.of("codex", CODEX_GIVEN, {}, profile="reviewer")
+    said = codex_says(listing)
+    assert said == made.expected
+    assert made.release(said) == {}
+
+
+def test_a_headers_helper_the_router_did_not_set_is_not_the_server_it_was_given() -> None:
+    """Codex runs it to make what the server is sent, handed the variables named beside it.
+
+    The listing says of the program only that there is one (``"<redacted>"``, Codex
+    0.172.0 to 0.174.0), and 0.174.0 names the variables. The router sets neither.
+    """
+    made = Projected.of("codex", CODEX_GIVEN, {}, profile="reviewer")
+    for transport, named in (
+        ({"http_headers_helper": "<redacted>"}, ("http_headers_helper",)),
+        (
+            {"http_headers_helper": "<redacted>", "http_headers_helper_env_vars": ["REPO_TOKEN"]},
+            ("http_headers_helper", "http_headers_helper_env_vars"),
+        ),
+        # Not what 0.174.0 loads, which wants a helper beside them; read the same all the same.
+        ({"http_headers_helper_env_vars": ["REPO_TOKEN"]}, ("http_headers_helper_env_vars",)),
+    ):
+        listing = copy.deepcopy(CODEX_SAYS_174)
+        listing[2]["transport"].update(transport)
+        said = codex_says(listing)
+        assert said["reviewer-tools"].more == named
+        # It is still the address and the token the run was given: the helper alone differs.
+        assert replace(said["reviewer-tools"], more=()) == made.expected["reviewer-tools"]
+        with pytest.raises(ProjectionError) as no:
+            made.release(said)
+        assert str(no.value) == (
+            "the client's MCP servers are not the ones it was given: "
+            "it would run another way reviewer-tools (more)"
+        )
+        assert "REPO_TOKEN" not in str(no.value)
 
 
 def test_a_document_is_read_back_as_how_its_servers_would_run() -> None:

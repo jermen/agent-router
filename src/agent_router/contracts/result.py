@@ -134,6 +134,9 @@ class RejectedAnswer(Contract):
     #: When the router turned it down; the usage log's event of it may be written later.
     decided_at: Timestamp | None = None
 
+    #: Added after rejections were first kept (TCD-107): one kept without it keeps its digest.
+    added_fields: ClassVar[frozenset[str]] = frozenset({"decided_at"})
+
     @model_validator(mode="after")
     def _counted(self) -> Self:
         counted(self.reason, self.nodes, self.at_fault, self.capabilities)

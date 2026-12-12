@@ -55,6 +55,7 @@ from ..contracts.lifecycle import (
     Caller,
     LedgerError,
     LedgerRefused,
+    LedgerTakenOver,
     Probe,
     ProbeResult,
     ReferenceLedger,
@@ -64,7 +65,7 @@ from ..contracts.lifecycle import (
 )
 from ..contracts.result import ActionKey, GateDecision, RejectedAnswer, TaskResult
 from ..contracts.review import ReviewResult
-from ..contracts.run import AgentRun
+from ..contracts.run import AgentRun, NormalizedError
 from ..contracts.task import TaskRequest
 
 #: The versions new runs are recorded with: fixed, or asked at each submission.
@@ -242,10 +243,17 @@ class SqliteLedger:
         with self._file.transaction() as db:
             row = db.execute("SELECT generation FROM holder WHERE one = 1").fetchone()
             if row is None or row[0] != self._generation:
-                raise LedgerError(
+                raise LedgerTakenOver(
                     ErrorCode.INTERNAL, "another opening of the store has taken it over"
                 )
             yield db
+
+    def holds(self) -> bool:
+        """Whether this opening of the store still holds it: no later ``open`` took it over. A
+        run this one reads may be another's (``LedgerTakenOver``)."""
+        with self._file.reading() as db:
+            row = db.execute("SELECT generation FROM holder WHERE one = 1").fetchone()
+        return row is not None and row[0] == self._generation
 
     @staticmethod
     def _load(db: sqlite3.Connection, query: str, values: tuple[object, ...]) -> dict[str, str]:
@@ -347,6 +355,9 @@ class SqliteLedger:
         for a run this call makes, in the same transaction, before it is
         committed: what it raises, the run is not made.
         """
+        if any(name.startswith(REJECTED_NOTE) for name in notes or {}):
+            # Only ``turned_down`` writes such a note, with what the run's watchers are told.
+            raise LedgerError(ErrorCode.INTERNAL, "an answer turned down is kept with its word")
         principal = caller.principal
         key = (principal.tenant, principal.id, request.idempotency_key)
         with self._writing() as db:
@@ -428,9 +439,12 @@ class SqliteLedger:
             )
             return tuple(run_id for (run_id,) in found)
 
-    def recover_run(self, run_id: str, now: datetime, probe: Probe) -> None:
-        """Recover one run as a restart would: its open dispatches uncertain, the run ended."""
-        self._one(run_id, lambda ledger: ledger.recover(now, probe))
+    def recover_run(
+        self, run_id: str, now: datetime, probe: Probe, *, error: NormalizedError | None = None
+    ) -> None:
+        """Recover one run as a restart would: its open dispatches uncertain, the run ended.
+        ``error``: why, when it fails, if it was not that it was interrupted."""
+        self._one(run_id, lambda ledger: ledger.recover_run(run_id, now, probe, error=error))
 
     def ended(self) -> tuple[str, ...]:
         """Every run that has ended, in the order they were submitted."""
@@ -512,14 +526,19 @@ class SqliteLedger:
     def note(self, run_id: str, name: str, body: str) -> None:
         """Keep a note with a run (its pin, its workspace). A note is written once. An answer
         turned down is kept with what the run's watchers are told of it (``turned_down``)."""
-        if name.startswith(REJECTED_NOTE):
-            raise LedgerError(ErrorCode.INTERNAL, "an answer turned down is kept with its word")
         with self._writing() as db:
             self._note(db, run_id, name, body)
 
     @staticmethod
-    def _note(db: sqlite3.Connection, run_id: str, name: str, body: str) -> bool:
-        """Whether the note is written now: ``False`` when it was, with the same body."""
+    def _note(
+        db: sqlite3.Connection, run_id: str, name: str, body: str, *, answer: bool = False
+    ) -> bool:
+        """Whether the note is written now: ``False`` when it was, with the same body.
+
+        ``answer``: the note of an answer turned down (``REJECTED_NOTE``), which only
+        ``turned_down`` writes; no other writer of notes may take such a name."""
+        if name.startswith(REJECTED_NOTE) is not answer:
+            raise LedgerError(ErrorCode.INTERNAL, "an answer turned down is kept with its word")
         found = db.execute(
             "SELECT body FROM run_notes WHERE run_id = ? AND name = ?", (run_id, name)
         ).fetchone()
@@ -556,7 +575,12 @@ class SqliteLedger:
                 raise LedgerRefused(
                     ErrorCode.INTERNAL, "the run has ended: no answer is turned down"
                 )
-            if self._note(db, run_id, name, body):
+            if kept is not None and kept[0] != body:
+                # Written once: another word for the same answer is no write to make again.
+                raise LedgerRefused(
+                    ErrorCode.INTERNAL, f"the run's note '{name}' was written with another word"
+                )
+            if self._note(db, run_id, name, body, answer=True):
                 loaded = self._load(db, "SELECT run_id, body FROM runs WHERE run_id = ?", (run_id,))
                 self._apply(db, loaded, told)
 
@@ -696,8 +720,13 @@ class Recorded(Budgets):
     settles it. What the ledger refuses undoes the step of the budget.
     """
 
-    def __init__(self, file: SqliteUsageStore, ledger: SqliteLedger) -> None:
-        super().__init__(file)
+    def __init__(
+        self,
+        file: SqliteUsageStore,
+        ledger: SqliteLedger,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        super().__init__(file, clock)
         self._ledger = ledger
 
     def reserve(self, run_id: str, agent_run: AgentRun, *args: Any, **kwargs: Any) -> Reservation:

@@ -11,9 +11,14 @@ ships with and updates this table.
 | GridCTL | `v1.0.0-rc.3-9-gc1af8634` | `gridctl version`; `docs/config-schema.md` at commit `c1af8634` |
 | ai-rulez | `5.15.0` | `ai-rulez --version`; configuration, includes and user-scope reference pages; since TCD-70 a development dependency that `tests/test_bundle.py` runs |
 | Claude Code | `2.1.334` (client bundle, TCD-70); `2.1.336` (runtime adapter, TCD-64) | `claude --version`, `claude --help`; the adapter's flags, events and errors with the installed client against a stand-in for its API (ADR 0014) |
-| Codex CLI | `0.172.0` (client bundle, TCD-70); `0.173.0` (runtime adapter, TCD-64) | `codex --version`, `codex exec --help`; the adapter's flags, sandbox, events and errors the same way (ADR 0014) |
+| Codex CLI | `0.172.0` (client bundle, TCD-70); `0.173.0` (runtime adapter, TCD-64); `0.174.0` (MCP listing, TCD-107) | `codex --version`, `codex exec --help`; the adapter's flags, sandbox, events and errors the same way (ADR 0014); what `codex mcp list --json` and `codex mcp get --json` print, by `tests/test_codex_live.py` (ADR 0012) |
 | MCP Python SDK | `mcp` `2.3.0`, pinned exactly | The front end is written against the SDK's low-level server; `tests/test_server.py` |
 | Python | 3.12 or newer | CI image |
+
+*Amended by TCD-107, 2026-12-12.* Codex `0.174.0` is the release installed on the
+gateway host. Its MCP listing has one more setting of a URL server
+(`http_headers_helper_env_vars`, ADR 0012), and `tests/test_codex_live.py` passes
+with `0.172.0`, `0.173.0` and `0.174.0`.
 
 ## Assumptions the design depends on
 

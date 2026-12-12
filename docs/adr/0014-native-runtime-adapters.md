@@ -418,7 +418,9 @@ The suite holds the adapters to what the clients were seen to print
 runs the real programs against the stand-ins and is skipped without them
 (`AGENT_ROUTER_LIVE_CLAUDE`, `AGENT_ROUTER_LIVE_CODEX`): on 2026-12-04, 7
 passed with Claude Code 2.1.336 and Codex 0.173.0 where the sandbox starts,
-and the refusal test passed where it does not.
+and the refusal test passed where it does not. *Amended by TCD-107,
+2026-12-12.* Its Codex tests (`-k codex`) pass with Codex 0.174.0 too: 5
+passed, and the refusal test skipped where the sandbox starts.
 
 ## Consequences
 

@@ -302,9 +302,28 @@ _CODEX_STDIO = ("args", "env", "env_vars", "cwd")
 _CODEX_HTTP = ("bearer_token_env_var", "http_headers", "env_http_headers", "http_headers_helper")
 #: A field Codex names and takes in no entry.
 _CODEX_NEVER = ("bearer_token",)
+#: The variables Codex hands the program that makes an entry's headers, by name
+#: (0.174.0). A list that names any needs the entry's url and that program by its
+#: whole path; an empty one is taken in any entry.
+_CODEX_HELPER_NAMES = "http_headers_helper_env_vars"
+#: How a rule of a later release than the first the router reads ends its reason: 0.174.0
+#: reads the variables, and refuses what follows; 0.173.0 ignores them.
+_SINCE_174 = ", from Codex 0.174.0 on"
+_NO_HELPER_FOR_NAMES = (
+    f"{_CODEX_HELPER_NAMES} needs a url and an http_headers_helper that is a whole path"
+    + _SINCE_174
+)
 #: How Claude Code is told what kind of server an entry is (``type``). Without
 #: it an entry starts a program. With one of the others it is at an address.
 _CLAUDE_REMOTE = ("http", "sse", "ws")
+
+
+def refusal(reason: str, client: str) -> str:
+    """Who refuses an entry for ``reason`` (``unusable``): the client, or its releases from the
+    one whose rule it is, as the release installed is not known here."""
+    if reason.endswith(_SINCE_174):
+        return f"{client} refuses the entry from 0.174.0 on"
+    return f"{client} refuses the entry"
 
 
 def _codex_names(names: object) -> bool:
@@ -326,6 +345,13 @@ def _codex_names(names: object) -> bool:
 
 def _words(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(word, str) for word in value)
+
+
+def _variables(value: object) -> bool:
+    """Variables' names as Codex 0.174.0 reads them: texts, none empty, none with ``=`` or NUL."""
+    return isinstance(value, list) and all(
+        isinstance(name, str) and name and "=" not in name and "\0" not in name for name in value
+    )
 
 
 def _named_values(value: object) -> bool:
@@ -377,6 +403,8 @@ def _unusable_for_codex(found: dict[str, Any]) -> str | None:
             return f"{name} is not a list of words"
     if not _codex_names(found.get("env_vars", [])):
         return "env_vars is not a list of names"
+    if not _variables(found.get(_CODEX_HELPER_NAMES, [])):
+        return f"{_CODEX_HELPER_NAMES} is not a list of names{_SINCE_174}"
     for name in _CODEX_NEVER:
         if name in found:
             return f"{name} is a field Codex takes in no entry"
@@ -386,7 +414,9 @@ def _unusable_for_codex(found: dict[str, Any]) -> str | None:
         if not isinstance(found["command"], str) or not found["command"]:
             return "command is not a program's name"
         mixed = [name for name in _CODEX_HTTP if name in found]
-        return f"{mixed[0]} is for a url, and the entry names a command" if mixed else None
+        if mixed:
+            return f"{mixed[0]} is for a url, and the entry names a command"
+        return _NO_HELPER_FOR_NAMES if found.get(_CODEX_HELPER_NAMES) else None
     if "url" not in found:
         return "it names neither a command nor a url"
     mixed = [name for name in _CODEX_STDIO if name in found]
@@ -395,6 +425,8 @@ def _unusable_for_codex(found: dict[str, Any]) -> str | None:
     helper = found.get("http_headers_helper", "x")
     if not isinstance(helper, str) or not helper.strip():
         return "http_headers_helper is not a command (a text that is not empty)"
+    if found.get(_CODEX_HELPER_NAMES) and not os.path.isabs(found.get("http_headers_helper", "")):
+        return _NO_HELPER_FOR_NAMES
     return None
 
 
