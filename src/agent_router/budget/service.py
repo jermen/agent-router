@@ -26,7 +26,7 @@ from ..contracts.dispatch import DispatchTerms
 from ..contracts.identity import Principal, RunIdentity
 from ..contracts.project import EffectivePolicy
 from ..contracts.registry import ModelRegistry
-from ..contracts.result import TaskResult
+from ..contracts.result import RejectionReason, TaskResult
 from ..contracts.run import AgentRun
 from ..contracts.task import ClientInfo, TaskRequest
 from ..contracts.telemetry import (
@@ -303,6 +303,37 @@ class Budgets:
         """
         return self._step(
             run_id, now, lambda account, _: rules.launch(account, agent_run_id)
+        ).account
+
+    def reject(
+        self,
+        run_id: str,
+        agent_run: AgentRun,
+        reason: RejectionReason,
+        now: datetime,
+        *,
+        nodes: int = 0,
+        at_fault: int = 0,
+        capabilities: int = 0,
+        decided_at: datetime | None = None,
+    ) -> Account:
+        """Record that the router did not take the answer of a settled dispatch, and why, in
+        its own codes and counts (``rules.reject``, ADR 0029). ``decided_at``: when it was
+        turned down, which ``now`` is not when the write is made again."""
+        if agent_run.run_id != run_id:
+            raise BudgetError("the dispatch is of another run")
+        return self._step(
+            run_id,
+            now,
+            lambda account, _: rules.reject(
+                account,
+                agent_run,
+                reason,
+                nodes=nodes,
+                at_fault=at_fault,
+                capabilities=capabilities,
+                decided_at=decided_at,
+            ),
         ).account
 
     def settle(

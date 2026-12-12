@@ -71,7 +71,14 @@ class ProposedNode(Contract):
     instructions: LongText
     depends_on: tuple[Slug, ...] = ()
     write_scope: tuple[str, ...] = ()
-    capabilities: tuple[Slug, ...] = ()
+    capabilities: tuple[Slug, ...] = Field(
+        default=(),
+        description=(
+            "Only capabilities the task's 'capabilities' lists for the node's role, and none "
+            "when it lists none for it. A capability is not a tool: a node is given its role's "
+            "tools whatever it asks for."
+        ),
+    )
     checks: tuple[Slug, ...] = ()
 
     @model_validator(mode="after")
@@ -88,6 +95,11 @@ class ProposedNode(Contract):
         if self.id in ROUTER_NODES:
             raise ValueError(f"node id '{self.id}' is reserved for the router's own steps")
         return self
+
+
+def shape(nodes: Sequence[ProposedNode]) -> tuple[int, int]:
+    """Depth and fan-out of a graph of nodes; raises ``ValueError`` when it is no DAG of them."""
+    return _shape(nodes)
 
 
 def _shape(nodes: Sequence[ProposedNode]) -> tuple[int, int]:

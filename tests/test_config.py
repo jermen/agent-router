@@ -4141,3 +4141,54 @@ def test_a_run_s_commits_go_where_they_went_when_it_was_bound(gateway: Installat
     (gateway.repository / ".git").rename(moved)
     (gateway.repository / ".git").write_text(f"gitdir: {moved}\n")
     assert configuration.refresh(run) is None
+
+
+def test_a_run_s_terms_name_the_tools_each_child_profile_is_given(tmp_path: Path) -> None:
+    """What a dispatch is handed for the run's tools counts in its size (ADR 0029). The run's
+    terms say which tools each child profile is given: those the rules leave it a read of, on
+    a source bound through the router for the profile, and none above the project's
+    ceiling."""
+    own = _install(tmp_path / "own", "laptop-own-sources.yaml", "alice")
+    own.rewrite(
+        TRUSTED_POLICY_FILE,
+        lambda trusted: trusted.update(_fixture("TrustedPolicy", "acme-every-source.yaml")),
+    )
+
+    def given() -> dict[str, tuple[str, ...]]:
+        run = _accepted(own.configuration(), own.principal, own.request())
+        return dict(run.terms.tools)
+
+    reads = (
+        "Atlassian__getJiraIssue",
+        "Atlassian__searchJiraIssuesUsingJql",
+        "openviking__find",
+        "openviking__read",
+        "openviking__search",
+    )
+    # The router's own profile is no child's: its reads are the context's (ADR 0028).
+    assert given() == {"planner": reads, "reviewer": reads, "worker": reads}
+
+    # A profile no source is bound through the router for is given none.
+    def only_reviewers(bindings: dict[str, Any]) -> None:
+        for endpoint in bindings["endpoints"]:
+            endpoint["profiles"] = ["router", "reviewer"]
+
+    own.rewrite(BINDINGS_FILE, only_reviewers)
+    assert given() == {"reviewer": reads}
+
+    # One bound for it directly is handed to its client, not counted as the run's tools.
+    def direct_for_workers(bindings: dict[str, Any]) -> None:
+        bindings.pop("context", None)
+        gateway, _ = bindings["endpoints"]
+        gateway.update(profiles=["worker"], through_router=False)
+
+    own.rewrite(BINDINGS_FILE, direct_for_workers)
+    assert given() == {"reviewer": reads}
+
+    # Sources that hold more than the project may read are given to nobody.
+    def held_higher(trusted: dict[str, Any]) -> None:
+        for grant in trusted["grants"]:
+            grant["source_sensitivity"] = "restricted"
+
+    own.rewrite(TRUSTED_POLICY_FILE, held_higher)
+    assert given() == {}

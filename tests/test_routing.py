@@ -25,6 +25,7 @@ from agent_router.config.snapshot import Snapshot
 from agent_router.contracts import ErrorCode, harness
 from agent_router.contracts.base import Cost, Mode, RiskLevel, Role, Sensitivity
 from agent_router.contracts.dispatch import DispatchTerms
+from agent_router.contracts.evaluation import EvalInput
 from agent_router.contracts.identity import Lineage, RunIdentity
 from agent_router.contracts.plan import (
     ExecutionPlan,
@@ -63,6 +64,7 @@ from agent_router.routing.route import (
     sized,
 )
 from agent_router.routing.schedule import Attempt, Finished, Schedule, Sequential, drive
+from agent_router.tools.handed import handed
 
 JOURNEYS = dict(harness.journeys(ROOT))
 FALLBACK = harness.load_journey(ROOT, JOURNEYS["execute-accepted-paid-fallback"])
@@ -2516,7 +2518,16 @@ def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
         assert made_plan is not None
         schedule_ = Schedule(second, two, who, request, built, use_mode=INTERACTIVE, tokens=TOKENS)
         assert schedule_.risk == second.assessment.effective.risk  # type: ignore[union-attr]
-    assert beyond.plan is None and "['deploy']" in beyond.rejected[0][1]
+    # Turned down in the router's words: how many nodes ask for how many capabilities the
+    # policy does not give, never which (ADR 0029).
+    assert beyond.plan is None and beyond.rejected == (
+        (
+            "claude-sonnet",
+            "1 of its 2 nodes ask for capabilities the policy does not give their role "
+            "(1 not given)",
+        ),
+    )
+    assert "deploy" not in beyond.blockers[0].message
     # Allowed, but no model has it: a plan whose node says why nobody can take it, at no price.
     assert unrouted.plan is not None and [b.code for b in unrouted.blockers] == [
         "no_eligible_model"
@@ -2529,7 +2540,7 @@ def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
     assert [b.code for b in beyond.blockers] == ["no_eligible_model"]
     # Only claude-sonnet plans in this registry: nobody else is asked.
     assert alone.plan is None and [m for m, _ in lone.asked] == ["claude-sonnet"]
-    assert alone.rejected == (("claude-sonnet", "no plan in the contract"),)
+    assert alone.rejected == (("claude-sonnet", "its answer is no plan in the contract"),)
     # A question larger than the dispatch may read is not asked.
     assert small.plan is None and tiny.asked == []
     assert [m for m, _ in both.asked] == ["claude-sonnet", "gpt-codex"]
@@ -2555,6 +2566,299 @@ def test_a_proposal_is_a_claim_held_to_the_policy(tmp_path: Path) -> None:
     for no in (moved, stale, later):
         assert no.plan is None and [b.code for b in no.blockers] == ["stale_evidence"]
     assert unasked.asked == [] and [m for m, _ in asked_once.asked] == ["claude-sonnet"]
+
+
+#: A planner's answer in the shapes of the Claude planner's that the reference install turned
+#: down (TCD-106): four nodes in a chain, each asking for capabilities nobody defined. Its words
+#: are made up for the test, so that any of them found in what the router says is the planner's.
+INVENTED: dict[str, Any] = {
+    "contract_version": "1",
+    "nodes": [
+        {
+            "id": "zq-inventory",
+            "role": "investigator",
+            "title": "Zq inventory",
+            "instructions": "Zq: list what the firewall holds.",
+            "capabilities": ["zq-health-read", "zq-firewall-read", "zq-tracker-read"],
+            "checks": [],
+            "depends_on": [],
+            "write_scope": [],
+        },
+        {
+            "id": "zq-decision",
+            "role": "reviewer",
+            "title": "Zq decision",
+            "instructions": "Zq: decide what to move.",
+            "capabilities": ["zq-tracker-read"],
+            "checks": [],
+            "depends_on": ["zq-inventory"],
+            "write_scope": [],
+        },
+        {
+            "id": "zq-migrate",
+            "role": "implementer",
+            "title": "Zq migrate",
+            "instructions": "Zq: move the rules.",
+            "capabilities": ["zq-firewall-write", "zq-iac-write"],
+            "checks": [],
+            "depends_on": ["zq-decision"],
+            "write_scope": ["docs/zq/**"],
+        },
+        {
+            "id": "zq-verify",
+            "role": "reviewer",
+            "title": "Zq verify",
+            "instructions": "Zq: check the move.",
+            "capabilities": ["zq-firewall-read", "zq-tracker-read"],
+            "checks": [],
+            "depends_on": ["zq-migrate"],
+            "write_scope": [],
+        },
+    ],
+    "rationale": "Zq: inventory, decide, move, verify.",
+}
+#: The same answer with only capabilities the policy gives each role: a plan that is taken
+#: unless something else turns it down.
+GIVEN: dict[str, Any] = {
+    **INVENTED,
+    "nodes": [
+        {**node, "capabilities": ["edit-files"] if node["role"] == "implementer" else ["read-repo"]}
+        for node in INVENTED["nodes"]
+    ],
+}
+
+
+def words_of(answer: dict[str, Any]) -> set[str]:
+    """What a planner wrote in its answer: node IDs, titles, instructions and capabilities."""
+    said = {answer.get("rationale") or ""}
+    for node in answer["nodes"]:
+        said |= {node["id"], node["title"], node["instructions"], *node.get("capabilities", ())}
+    return said - {""} - {"read-repo", "edit-files"}
+
+
+def test_each_answer_a_planner_is_turned_down_for_is_said_by_reason_in_the_router_s_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every way ``make_plan`` turns a planner's answer down tells the caller why, by one of the
+    router's reasons and counts (ADR 0029), before another planner is asked; ``rejected`` and
+    the blocker say the same words, and none of them is the planner's."""
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(
+            run, who, built, request, claim(risk="medium"), clock=lambda: INTAKE_NOW
+        )
+
+        def turned(
+            answer: dict[str, Any] | str, under: RunConfiguration = run, **more: Any
+        ) -> planning.Rejection:
+            told: list[tuple[str, planning.Rejection]] = []
+            text = answer if isinstance(answer, str) else json.dumps(answer)
+            made = make(
+                under,
+                who,
+                built,
+                request,
+                got,
+                Asker({"claude-sonnet": text}),
+                turned_down=lambda model, why: told.append((model, why)),
+                **more,
+            )
+            assert made.plan is None
+            (said,) = told
+            assert made.rejected == (("claude-sonnet", said[1].why),)
+            assert [blocker.message for blocker in made.blockers] == [
+                f"claude-sonnet: {said[1].why}"
+            ]
+            if not isinstance(answer, str):
+                for word in words_of(answer):
+                    assert word not in said[1].why, word
+            return said[1]
+
+        def limited(**changed: Any) -> RunConfiguration:
+            limits = run.policy.limits.model_copy(
+                update={
+                    k: v for k, v in changed.items() if k in type(run.policy.limits).model_fields
+                }
+            )
+            budget = run.policy.budget.model_copy(
+                update={
+                    k: v for k, v in changed.items() if k in type(run.policy.budget).model_fields
+                }
+            )
+            return replace(
+                run, policy=run.policy.model_copy(update={"limits": limits, "budget": budget})
+            )
+
+        cycle = {
+            **GIVEN,
+            "nodes": [{**GIVEN["nodes"][0], "depends_on": ["zq-verify"]}, *GIVEN["nodes"][1:]],
+        }
+        # One node of four asks for one capability its role is not given, beside one it is.
+        last = GIVEN["nodes"][-1]
+        partly = {
+            **GIVEN,
+            "nodes": [*GIVEN["nodes"][:-1], {**last, "capabilities": ["read-repo", "zq-read"]}],
+        }
+        # The last node depends on the second, beside the third: a fan-out of two.
+        wide = {**GIVEN, "nodes": [*GIVEN["nodes"][:-1], {**last, "depends_on": ["zq-decision"]}]}
+        found_reasons = {
+            "words": turned("Zq: here is no plan."),
+            "cycle": turned(cycle),
+            "invented": turned(INVENTED),
+            "partly": turned(partly),
+            "split": turned(GIVEN, replace(run, directory=True)),
+            "budget": turned(GIVEN, limited(max_agent_runs=3)),
+            "left": turned(GIVEN, places=lambda _: 2),
+            "limits": turned(GIVEN, limited(max_depth=2)),
+            "nodes": turned(GIVEN, limited(max_nodes=3)),
+            "fan-out": turned(wide, limited(max_fan_out=1)),
+        }
+        with monkeypatch.context() as patched:
+            patched.setattr(planning, "_total", lambda routes: Decimal("1000"))
+            found_reasons["ceiling"] = turned(GIVEN)
+        # A proposal's graph is checked as it is read. What the plan's contract says of the
+        # plan with the router's nodes beside it may quote the planner: the router's words.
+        quoted = ValueError("node 'zq-verify' depends on unknown node 'zq-migrate'")
+
+        def refused(*_: Any, **__: Any) -> Any:
+            raise quoted
+
+        with monkeypatch.context() as patched:
+            patched.setattr(planning, "shape", refused)
+            found_reasons["graph"] = turned(GIVEN)
+        with monkeypatch.context() as patched:
+            patched.setattr(planning.ExecutionPlan, "from_proposal", refused)
+            found_reasons["contract"] = turned(GIVEN)
+        with monkeypatch.context() as patched:
+            # A risk that is higher every time the plan is assessed again never settles.
+            higher = itertools.count(1_000, -1)
+            patched.setattr(planning, "risk_rank", lambda level: next(higher))
+            found_reasons["risk"] = turned(GIVEN)
+    counted = {
+        name: (one.reason, one.nodes, one.at_fault, one.capabilities)
+        for name, one in found_reasons.items()
+    }
+    assert counted == {
+        "words": ("not_a_plan", 0, 0, 0),
+        "cycle": ("not_a_plan", 0, 0, 0),
+        "graph": ("not_a_plan", 0, 0, 0),
+        "contract": ("not_a_plan", 0, 0, 0),
+        # Four nodes, every one asking for one at least, five names among them.
+        "invented": ("capability_not_given", 4, 4, 5),
+        "partly": ("capability_not_given", 4, 1, 1),
+        "split": ("split_outside_a_repository", 4, 0, 0),
+        "budget": ("more_nodes_than_the_budget", 4, 0, 0),
+        "left": ("more_dispatches_than_left", 4, 0, 0),
+        "limits": ("over_the_plan_limits", 4, 0, 0),
+        "nodes": ("over_the_plan_limits", 4, 0, 0),
+        "fan-out": ("over_the_plan_limits", 4, 0, 0),
+        "ceiling": ("over_the_ceiling", 4, 0, 0),
+        "risk": ("risk_unsettled", 4, 0, 0),
+    }
+    assert found_reasons["invented"].why == (
+        "4 of its 4 nodes ask for capabilities the policy does not give their role (5 not given)"
+    )
+
+
+def test_a_planner_is_told_what_each_role_may_ask_for_by_the_policy_in_force(
+    tmp_path: Path,
+) -> None:
+    """The planner's question lists, for each role a node may have, the capabilities the policy
+    in force gives its profile (ADR 0029); a capability the operator took since is not in it,
+    and the classifier is shown none."""
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
+        built = found.context(request)
+        run = found.run
+        asked = planning.question(run, built, request, "claude-sonnet")
+        listed = {one.role: one.capabilities for one in asked.input.capabilities}
+        assert listed == {
+            role: tuple(sorted(route_module.allowed(run.policy, Role(role))))
+            for role in ("investigator", "implementer", "integrator", "reviewer")
+        }
+        assert "edit-files" in listed["implementer"] and "edit-files" not in listed["reviewer"]
+        # Shown as the question's data, and the instructions say what it is for.
+        assert json.loads(asked.canonical_json())["input"]["capabilities"]
+        assert "'capabilities' lists for its role" in asked.instructions
+        # A profile narrowed since: what is listed is the policy's as it is now.
+        narrowed = run.policy.model_copy(
+            update={
+                "profiles": tuple(
+                    one.model_copy(update={"capabilities": ("read-repo",)})
+                    if one.profile == "worker"
+                    else one
+                    for one in run.policy.profiles
+                )
+            }
+        )
+        now = planning.question(replace(run, policy=narrowed), built, request, "claude-sonnet")
+        assert {one.role: one.capabilities for one in now.input.capabilities}["implementer"] == (
+            "read-repo",
+        )
+        shown = classify.shown(run, built, request, "claude-haiku").input
+        assert shown.capabilities == ()
+        # Only a planner is shown what a node may ask for.
+        with pytest.raises(ValueError, match="only a planner is shown"):
+            EvalInput.parse(
+                {
+                    **shown.model_dump(mode="json"),
+                    "capabilities": [{"role": "reviewer", "capabilities": ["read-repo"]}],
+                }
+            )
+        with pytest.raises(ValueError, match="listed once"):
+            EvalInput.parse(
+                {
+                    **asked.input.model_dump(mode="json"),
+                    "capabilities": [{"role": "reviewer"}, {"role": "reviewer"}],
+                }
+            )
+
+
+def test_a_model_whose_window_cannot_hold_its_tools_is_passed_over_before_it_is_chosen() -> None:
+    """A large tool surface: each name a Claude Code child is handed is counted in the dispatch's
+    size, every byte a token (ADR 0029). A model whose window leaves less than that to read is
+    passed over, Codex's one line of the server fits, and a role given no tools is not
+    concerned."""
+    names = tuple(f"monitoring__item_get_{n:04d}_of_a_host_by_its_name" for n in range(400))
+    shown = handed("claude-code", names)
+    assert shown == 4_096 + sum(len(f"mcp__tools__{name}") + 4 for name in names)
+    assert 0 < handed("codex", names) < 512 and handed("gemini-cli", names) == 0
+    # What the first request of Codex 0.173 and 0.174 grew by with the run's server, as sent
+    # (``test_runtime_live``), whatever its tools: counted, and not too low.
+    assert handed("codex", names) == handed("codex", names[:1]) >= 289
+    assert handed("claude-code", ()) == handed("codex", ()) == 0
+    # claude-sonnet reads 20,000 at most beside the 4,000 it writes in a window of 24,000; its
+    # tools take more than that.
+    small = registry(**{"claude-sonnet": {"context_window": 24_000}})
+    bare = DispatchTerms(policy=POLICY, registry=small)
+    tooled = replace(bare, tools=(("worker", names),))
+    assert route(bare, need(Role.IMPLEMENTER)).model == "claude-sonnet"
+    passed = route(tooled, need(Role.IMPLEMENTER))
+    why = {each.model: each.excluded for each in passed.considered}
+    assert why["claude-sonnet"] == "the tools it would be handed are more than it may read"
+    assert passed.model == "gpt-codex"
+    # With its prompt known, the tools are counted beside it.
+    assert route(replace(bare, tools=(("worker", names[:10]),)), need(Role.IMPLEMENTER)).model == (
+        "claude-sonnet"
+    )
+    assert (
+        route(
+            replace(bare, tools=(("worker", names[:10]),)),
+            need(Role.IMPLEMENTER, reads=20_000 - handed("claude-code", names[:10]) + 1),
+        ).model
+        != "claude-sonnet"
+    )
+    # A reviewer's profile is given none of them: the window is the reviewer's.
+    assert (
+        route(tooled, need(Role.REVIEWER, eligible=ELIGIBLE)).model
+        == route(bare, need(Role.REVIEWER, eligible=ELIGIBLE)).model
+    )
 
 
 def test_a_direct_plan_writes_only_the_one_file_the_request_names(tmp_path: Path) -> None:
@@ -2654,6 +2958,27 @@ def test_a_plan_of_more_nodes_than_the_run_has_dispatches_left_is_turned_down(
             investigation=readers.plan,
             reached=readers.assessment,
         )
+        # Readers that ask for what their role is not given are no "unchanged" (ADR 0029).
+        invented = proposed(
+            {}, {"role": "investigator", "write_scope": [], "capabilities": ["invented"]}
+        )
+        turned: list[tuple[str, planning.Rejection]] = []
+        refused = make(
+            run,
+            who,
+            built,
+            request,
+            got,
+            Asker({"claude-sonnet": invented}),
+            places=lambda _: 0,
+            investigation=readers.plan,
+            reached=readers.assessment,
+            turned_down=lambda model, why: turned.append((model, why)),
+        )
+    assert not refused.unchanged and refused.plan is None
+    assert [(model, why.reason, why.at_fault) for model, why in turned] == [
+        ("claude-sonnet", "capability_not_given", 1)
+    ]
     assert crowded.plan is None
     assert [blocker.code for blocker in crowded.blockers] == ["budget_exhausted"]
     assert any("the planner after its readers one dispatch" in why for _, why in crowded.rejected)
@@ -3746,3 +4071,34 @@ def test_a_plan_question_the_run_may_not_send_at_all_blocks_with_its_reason(
     # Another planner would be refused alike: none is asked.
     assert [model for model, _ in asker.asked] == ["gpt-codex"]
     assert made.plan is None and made.blockers == (out,)
+
+
+def test_a_planner_whose_question_and_tools_together_are_more_than_it_may_read_is_not_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Routing passes over a model whose tools alone are more than it may read; the question
+    is known only once its planner is. The two are held to the planner's input together before
+    it is asked (ADR 0029): one they do not fit is passed over, and not asked."""
+    with bench(tmp_path, Sources(), policy="infra-inherit.yaml") as found:
+        request = found.request(
+            "execute-text.json", client=CLI, task={"text": "Tidy the deploy notes."}
+        )
+        built = found.context(request)
+        run, who = found.run, found.identity(request)
+        got = assess.assess(
+            run, who, built, request, claim(risk="medium"), clock=lambda: INTAKE_NOW
+        )
+        asked = Asker({"claude-sonnet": json.dumps(GIVEN)})
+        assert make(run, who, built, request, got, asked).plan is not None
+        # Its tools alone fit what it may read, as routing counts them; with the question
+        # they do not.
+        monkeypatch.setattr(
+            planning,
+            "tools_handed",
+            lambda terms, entry, role: 10**6 if entry.id == "claude-sonnet" else 0,
+        )
+        passed = Asker({"claude-sonnet": json.dumps(GIVEN)})
+        made = make(run, who, built, request, got, passed)
+    assert [model for model, _ in asked.asked] == ["claude-sonnet"]
+    assert passed.asked == [] and made.plan is None
+    assert ("claude-sonnet", "the question is more than it can be held to read") in made.rejected

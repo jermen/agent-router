@@ -1471,6 +1471,7 @@
       "properties": {
         "capabilities": {
           "default": [],
+          "description": "Only capabilities the task's 'capabilities' lists for the node's role, and none when it lists none for it. A capability is not a tool: a node is given its role's tools whatever it asks for.",
           "items": {
             "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
             "type": "string"
@@ -1642,6 +1643,80 @@
         "reason"
       ],
       "title": "PolicyFloor",
+      "type": "object"
+    },
+    "RejectedAnswer": {
+      "additionalProperties": false,
+      "description": "An answer of one of the run's dispatches that the router did not take, and why, in its\nown codes and counts (ADR 0029). Nothing of what the answer said: a planner's node IDs,\ntitles and capability names are its own words.",
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "at_fault": {
+          "maximum": 64,
+          "minimum": 0,
+          "title": "At Fault",
+          "type": "integer"
+        },
+        "capabilities": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Capabilities",
+          "type": "integer"
+        },
+        "decided_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decided At"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "nodes": {
+          "maximum": 64,
+          "minimum": 0,
+          "title": "Nodes",
+          "type": "integer"
+        },
+        "reason": {
+          "enum": [
+            "not_a_plan",
+            "capability_not_given",
+            "split_outside_a_repository",
+            "more_nodes_than_the_budget",
+            "more_dispatches_than_left",
+            "over_the_ceiling",
+            "over_the_plan_limits",
+            "risk_unsettled"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        }
+      },
+      "required": [
+        "agent_run_id",
+        "role",
+        "model",
+        "reason",
+        "nodes",
+        "at_fault"
+      ],
+      "title": "RejectedAnswer",
       "type": "object"
     },
     "ReviewInputs": {
@@ -2175,6 +2250,14 @@
       "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
       "title": "Project",
       "type": "string"
+    },
+    "rejected": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RejectedAnswer"
+      },
+      "title": "Rejected",
+      "type": "array"
     },
     "reviews": {
       "default": [],

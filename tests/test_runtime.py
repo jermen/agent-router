@@ -604,6 +604,7 @@ def test_claude_code_runs_a_reader_with_nothing_of_anybodys_setup(tmp_path: Path
     given = started["environment"]
     assert given["CLAUDE_CONFIG_DIR"] == str(home) and given[CHILD_ENV] == "1"
     assert given["CLAUDE_CODE_MAX_RETRIES"] == claude_code.RETRIES
+    assert given["ENABLE_TOOL_SEARCH"] == "true"
     assert "ANTHROPIC_API_KEY" not in given and "ANTHROPIC_BASE_URL" not in given
     assert given["PATH"] == environment.PATH and given["HOME"] == str(task.scratch / "home")
     # A dispatch of another model, or one that was started before, is the caller's mistake.
@@ -736,6 +737,54 @@ def test_claude_code_starts_in_safe_mode_unless_it_is_given_the_run_s_tools(
     assert started[started.index("--setting-sources") + 1] == ""
 
 
+def test_claude_code_given_the_run_s_tools_loads_their_definitions_when_it_searches(
+    tmp_path: Path,
+) -> None:
+    """Without ``ToolSearch`` the client sends every definition of the run's tools with every
+    request, which the dispatch's size does not count: a child given them has it, and one that
+    says it has not is ended (ADR 0029). A child without them is started as before."""
+    seat = clients.seat(Path("/usr/bin/claude"), "claude-sonnet")
+    mcp = tmp_path / "mcp.json"
+    relay = tmp_path / "arun.tools"
+    relay.mkdir()
+    tools = relayed("claude-code", str(relay), "reviewer")
+    for writable, own in ((False, READER_TOOLS), (True, WRITER_TOOLS)):
+        bare = clients.task(tmp_path, seat, writable=writable, number=1)
+        words = claude_code.arguments(seat, bare, mcp)
+        assert words[words.index("--tools") + 1] == own
+        given = clients.task(tmp_path, seat, tools=tools, writable=writable, number=2)
+        words = claude_code.arguments(seat, given, mcp)
+        assert words[words.index("--tools") + 1] == f"{own},ToolSearch"
+        # It reads nothing but the client's own list of the run's tools: no rule allows it.
+        assert words[words.index("--allowedTools") + 1] == "mcp__tools"
+    connected = (("tools", "connected"),)
+    for name, init, state in (
+        ("without", clients.claude_init(servers=connected), "failed"),
+        ("with", clients.claude_init(tools=clients.SEARCHING, servers=connected), "succeeded"),
+    ):
+        program = clients.claude(
+            tmp_path / name, {"out": [init, clients.claude_assistant(), clients.claude_result()]}
+        )
+        named = clients.seat(program, "claude-sonnet")
+        outcome = claude_code.ClaudeCode().execute(
+            named, clients.task(tmp_path / name, named, tools=tools)
+        )
+        run = outcome.run
+        assert run.state == state, (name, run.error)
+        if state == "failed":
+            assert run.error is not None and run.error.code == "policy_denied"
+            assert "ToolSearch" in run.error.message
+    # A child without the run's tools that says it has ``ToolSearch`` has more than it was given.
+    program = clients.claude(
+        tmp_path / "bare",
+        {"out": [clients.claude_init(tools=clients.SEARCHING), clients.claude_result()]},
+    )
+    named = clients.seat(program, "claude-sonnet")
+    run = claude_code.ClaudeCode().execute(named, clients.task(tmp_path / "bare", named)).run
+    assert run.error is not None and run.error.code == "policy_denied"
+    assert "ToolSearch" in run.error.message
+
+
 def test_claude_code_without_safe_mode_is_ended_unless_it_says_it_loaded_nothing(
     tmp_path: Path,
 ) -> None:
@@ -744,7 +793,7 @@ def test_claude_code_without_safe_mode_is_ended_unless_it_says_it_loaded_nothing
     relay = tmp_path / "arun.tools"
     relay.mkdir()
     tools = relayed("claude-code", str(relay), "reviewer")
-    connected = clients.claude_init(servers=(("tools", "connected"),))
+    connected = clients.claude_init(tools=clients.SEARCHING, servers=(("tools", "connected"),))
     for name, init in (
         ("no-skills", {key: value for key, value in connected.items() if key != "skills"}),
         (

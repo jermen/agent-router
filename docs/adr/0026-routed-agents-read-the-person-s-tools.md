@@ -6,7 +6,9 @@ through the broker) and ADR 0014 (each client is given the relay; a Claude
 Code run with it starts without safe mode). Amended by ADR 0027 (TCD-103):
 OpenViking's key is bound by a `vault:` reference. Amended by ADR 0028
 (TCD-102): the router's own profile reads the issue a request names through
-an endpoint bound through the router.
+an endpoint bound through the router. Amended by ADR 0029 (TCD-106): a Claude
+Code child loads a tool's definition when it searches for it, and what each
+client is handed for the tools counts in a dispatch's size.
 
 ## Context
 
@@ -43,6 +45,13 @@ directory made for the dispatch and started by the client with
 `python -I -S`. It passes what the client writes to a Unix socket in that
 directory, and what comes back to the client. It decides nothing, holds no
 credential and reads no file.
+
+*Amended by ADR 0029 (TCD-106), 2026-12-12.* Neither client hands its model a
+definition up front: Claude Code is shown each tool's name and loads a
+definition with `ToolSearch`, Codex one entry for the server and no tool
+name. A dispatch is given the tools its size counted (`RunConfiguration.tools`),
+none when it counted none, and its broker lists only the names it counted,
+whatever the operator gives back while it runs.
 
 On the other end of the socket the supervisor serves the run's broker for
 that dispatch (`tools/desk.py`, `Desk`):

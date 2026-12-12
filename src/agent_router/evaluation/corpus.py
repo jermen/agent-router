@@ -35,10 +35,21 @@ from agent_router.contracts.evaluation import (
     EvalInput,
     EvalThresholds,
     FileChange,
+    RoleCapabilities,
     SnapshotRef,
 )
 
 MANIFEST = "corpus.yaml"
+#: What a case's planner is shown a node of each role may ask for (ADR 0029): what the
+#: reference policy (``examples/config/trusted-policy.yaml``) gives the profile each role runs
+#: with, as a run shows its planner the policy in force. Its plan is scored by it
+#: (``judge.planner``).
+OFFERED: tuple[RoleCapabilities, ...] = (
+    RoleCapabilities(role="investigator", capabilities=("read-repo",)),
+    RoleCapabilities(role="implementer", capabilities=("edit-files", "read-repo")),
+    RoleCapabilities(role="integrator", capabilities=("edit-files", "read-repo")),
+    RoleCapabilities(role="reviewer", capabilities=("read-repo",)),
+)
 THRESHOLDS = "thresholds.yaml"
 ANSWERS = {
     "classifier": "ModelRiskClaim",
@@ -298,6 +309,7 @@ def given(case: EvalCase, files: Mapping[str, str]) -> EvalInput:
         files=tuple(EvalFile(path=path, text=text) for path, text in sorted(files.items())),
         changes=case.changes,
         answer=ANSWERS[case.role],  # type: ignore[arg-type]
+        capabilities=OFFERED if case.role == "planner" else (),
     )
 
 

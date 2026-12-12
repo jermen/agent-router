@@ -23,6 +23,7 @@ from pydantic import Field, StringConstraints, ValidationInfo, model_validator
 
 from .base import (
     WRITING_ROLES,
+    AgentRunId,
     CheckKind,
     Contract,
     Cost,
@@ -91,6 +92,66 @@ def run_branch(run_id: str) -> str:
 class Blocker(Contract):
     code: BlockerCode
     message: ShortText
+
+
+#: Why the router did not take a model's answer (ADR 0029). The router's own codes: what the
+#: answer said is not recorded, a node's name or a capability's least of all.
+RejectionReason = Literal[
+    # No plan in the contract: not JSON, not valid for the schema, or not a graph of nodes.
+    "not_a_plan",
+    # A node asks for a capability the policy does not give its role.
+    "capability_not_given",
+    # Files changed in more than one step in a directory in no repository (ADR 0024).
+    "split_outside_a_repository",
+    # More nodes, with the reviews the router adds, than the budget allows dispatches.
+    "more_nodes_than_the_budget",
+    # More dispatches than the run has left.
+    "more_dispatches_than_left",
+    # One attempt of every node costs more than the run may spend.
+    "over_the_ceiling",
+    # More nodes, a wider fan-out or a deeper graph than the policy's limits for a plan.
+    "over_the_plan_limits",
+    # The plan's own risk did not settle.
+    "risk_unsettled",
+]
+
+
+class RejectedAnswer(Contract):
+    """An answer of one of the run's dispatches that the router did not take, and why, in its
+    own codes and counts (ADR 0029). Nothing of what the answer said: a planner's node IDs,
+    titles and capability names are its own words."""
+
+    agent_run_id: AgentRunId
+    role: Role
+    model: Slug
+    reason: RejectionReason
+    #: How many nodes the answer proposed; 0 when it is no plan.
+    nodes: int = Field(ge=0, le=64)
+    #: How many of them the reason is about; 0 when it is about the answer as a whole.
+    at_fault: int = Field(ge=0, le=64)
+    #: How many capabilities its nodes ask for that the policy does not give their roles.
+    capabilities: int = Field(ge=0, default=0)
+    #: When the router turned it down; the usage log's event of it may be written later.
+    decided_at: Timestamp | None = None
+
+    @model_validator(mode="after")
+    def _counted(self) -> Self:
+        counted(self.reason, self.nodes, self.at_fault, self.capabilities)
+        return self
+
+
+def counted(reason: RejectionReason, nodes: int, at_fault: int, capabilities: int) -> None:
+    """Raises ``ValueError`` unless the counts of a rejection are those its reason has."""
+    if at_fault > nodes:
+        raise ValueError("no more nodes are at fault than the answer proposed")
+    given = reason == "capability_not_given"
+    if given != (at_fault > 0) or given != (capabilities > 0):
+        raise ValueError(
+            "nodes and capabilities are counted for a capability not given, and only then"
+        )
+    if (reason == "not_a_plan") != (nodes == 0):
+        # Any other reason is of a plan in the contract, which has a node at least.
+        raise ValueError("an answer that is no plan has no nodes, and any other has some")
 
 
 class ExternalAction(Contract):
@@ -657,6 +718,10 @@ class _RunRecords(VersionedContract):
             key=lambda run: run.attempt,
         )
 
+    def _turned(self) -> frozenset[str]:
+        """The dispatches whose answers the router did not take (``TaskResult.rejected``)."""
+        return frozenset()
+
     def _planners(self) -> None:
         """Each planning stage of the run, ``plan`` and (ADR 0025) ``replan``: at most
         ``PLANNER_TRIES`` dispatches, each after the first a fallback of the one before on
@@ -721,6 +786,11 @@ class _RunRecords(VersionedContract):
             ):
                 raise ValueError(
                     f"a plan comes from the last dispatch of '{node}', which succeeded"
+                )
+            if last.agent_run_id in self._turned():
+                # An earlier one may have been turned down; the one whose plan was taken was not.
+                raise ValueError(
+                    f"the dispatch of '{node}' whose plan was taken is not turned down"
                 )
 
     def _replanned(self) -> None:
@@ -840,8 +910,12 @@ class TaskResult(_RunRecords):
     answer: Answer | None = None
     blockers: tuple[Blocker, ...] = ()
     error: NormalizedError | None = None
+    #: Each answer the router did not take, and why (ADR 0029).
+    rejected: tuple[RejectedAnswer, ...] = ()
 
-    added_fields: ClassVar[frozenset[str]] = frozenset({"delivery", "answer", "investigation"})
+    added_fields: ClassVar[frozenset[str]] = frozenset(
+        {"delivery", "answer", "investigation", "rejected"}
+    )
     external_actions: tuple[ExternalAction, ...] = ()
     cost: CostSummary
     deployed: Literal[False]
@@ -888,6 +962,7 @@ class TaskResult(_RunRecords):
         if self.answer is not None and self.status not in ("completed", "blocked"):
             raise ValueError("only a run that completed or is blocked answers")
         recorded = isinstance(info.context, dict) and bool(info.context.get(RECORDED))
+        self._turned_down()
         self._decision()
         self._actions()
         self._delivered()
@@ -1003,6 +1078,40 @@ class TaskResult(_RunRecords):
             raise ValueError("an answer comes from read-only steps of the plan that succeeded")
         if list(answer.nodes) != [node for node in sources if node in answer.nodes]:
             raise ValueError("an answer's steps are in the plan's order")
+
+    def _turned(self) -> frozenset[str]:
+        return frozenset(one.agent_run_id for one in self.rejected)
+
+    def _turned_down(self) -> None:
+        """Each answer turned down is of a dispatch of this run that succeeded, on the model and
+        in the role it names, and is turned down once. A run that completed with what its
+        readers found, its planner asked again having changed nothing (ADR 0025), took that
+        planner's answer: the last dispatch of ``replan`` is not one turned down."""
+        runs = {one.agent_run_id: one for one in self.agent_runs}
+        if not unique(tuple(one.agent_run_id for one in self.rejected)):
+            raise ValueError("an answer is turned down once")
+        replans = self._asked(REPLAN)
+        if (
+            self.status == "completed"
+            and self.investigation is None
+            and replans
+            and replans[-1].agent_run_id in self._turned()
+        ):
+            raise ValueError(
+                f"the dispatch of '{REPLAN}' whose answer was taken is not turned down"
+            )
+        for one in self.rejected:
+            answered = runs.get(one.agent_run_id)
+            if (
+                answered is None
+                or answered.state != "succeeded"
+                or answered.role is not one.role
+                or answered.model.registry_id != one.model
+            ):
+                raise ValueError(
+                    "an answer turned down is of a dispatch of the run that succeeded, on its "
+                    "model and in its role"
+                )
 
     def _decision(self) -> None:
         gate = self.gate

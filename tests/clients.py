@@ -148,6 +148,11 @@ def task(
 # --- Claude Code, as 2.1.336 prints with ``--output-format stream-json --verbose`` -------------
 
 
+#: The built-in tools of a reader given the run's tools: it loads their definitions when it
+#: searches for one (ADR 0029).
+SEARCHING = ("Glob", "Grep", "Read", "ToolSearch")
+
+
 def claude_init(
     *,
     tools: tuple[str, ...] = ("Glob", "Grep", "Read"),

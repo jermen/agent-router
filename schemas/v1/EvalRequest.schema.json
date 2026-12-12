@@ -57,7 +57,7 @@
     },
     "EvalInput": {
       "additionalProperties": false,
-      "description": "What a model is shown of a case: the task, and nothing of what is right.\n\nEverything but ``request`` is data, as it is in a run: a ticket, a tool's\noutput and a file say things and decide nothing. ``answer`` names the\ncontract the answer is to be in. A case's name is not here: it may say\nwhat the case is a case of.",
+      "description": "What a model is shown of a case: the task, and nothing of what is right.\n\nEverything but ``request`` is data, as it is in a run: a ticket, a tool's\noutput and a file say things and decide nothing. ``answer`` names the\ncontract the answer is to be in. A case's name is not here: it may say\nwhat the case is a case of.\n\n``capabilities`` is shown to a planner: for each role a node may have, the\ncapabilities it may ask for (ADR 0029). In a run, what the policy in force\ngives; in a case, what the reference policy gives (``corpus.OFFERED``).",
       "properties": {
         "answer": {
           "enum": [
@@ -68,6 +68,14 @@
           ],
           "title": "Answer",
           "type": "string"
+        },
+        "capabilities": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RoleCapabilities"
+          },
+          "title": "Capabilities",
+          "type": "array"
         },
         "changes": {
           "default": [],
@@ -158,6 +166,36 @@
         "path"
       ],
       "title": "FileChange",
+      "type": "object"
+    },
+    "RoleCapabilities": {
+      "additionalProperties": false,
+      "description": "The capabilities a node of a role may ask for, as the policy in force gives that role's\nprofile (ADR 0029).",
+      "properties": {
+        "capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "role": {
+          "enum": [
+            "investigator",
+            "implementer",
+            "integrator",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "RoleCapabilities",
       "type": "object"
     }
   },

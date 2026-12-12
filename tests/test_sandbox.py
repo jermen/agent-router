@@ -382,7 +382,7 @@ def test_a_subscription_run_is_given_the_relay_to_the_run_s_broker_and_shown_wha
 ) -> None:
     reads = {
         "out": [
-            clients.claude_init(servers=(("tools", "connected"),)),
+            clients.claude_init(tools=clients.SEARCHING, servers=(("tools", "connected"),)),
             clients.claude_assistant(),
             clients.claude_result(),
         ]

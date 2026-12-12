@@ -42,12 +42,14 @@ from ..contracts.base import (
     Role,
     accepted_part,
     restricting_part,
+    sensitivity_rank,
 )
 from ..contracts.dispatch import DispatchRefusal, DispatchTerms
 from ..contracts.gate import GateInputs
 from ..contracts.identity import ConfigVersions, RunIdentity, WorkspaceRef
 from ..contracts.lifecycle import Authority, Grant, GrantedWorkspace
 from ..contracts.project import (
+    CHILD_PROFILES,
     ContextConfig,
     ProjectConfig,
     ProjectPolicy,
@@ -57,6 +59,7 @@ from ..contracts.project import (
 from ..contracts.registry import ExclusionReason
 from ..contracts.result import GateDecision
 from ..contracts.task import DataEligibility, ExcludedModel, TaskContext
+from ..tools import rules as tool_rules
 from . import directory as directories
 from .documents import ConfigError, Problem, close, content_digest
 from .repository import (
@@ -178,7 +181,29 @@ class RunConfiguration:
             unbound=frozenset(
                 entry.id for entry in registry.models if not entry.bound_on(bindings)
             ),
+            tools=self.tools(),
         )
+
+    def tools(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """By child profile, the tools a dispatch of it is given (ADR 0026), by their canonical
+        names: none without a source of the person's bound for the profile, and none when the
+        project's ceiling is below what the sources hold. A dispatch's size counts what it is
+        handed of them (ADR 0029); the run's desk gives it no more (``Executor._desk``)."""
+        policy = self.policy
+        if sensitivity_rank(policy.source_sensitivity) > sensitivity_rank(policy.max_sensitivity):
+            return ()
+        rules = tool_rules.in_force(
+            self.snapshot.trusted, self.today.trusted if self.today is not None else None
+        )
+        endpoints = self.snapshot.bindings.endpoints
+        given: list[tuple[str, tuple[str, ...]]] = []
+        for profile in CHILD_PROFILES:
+            if not any(one.through_router and profile in one.profiles for one in endpoints):
+                continue
+            names = tuple(sorted(tool_rules.granted(rules, policy, profile, through=True)))
+            if names:
+                given.append((profile, names))
+        return tuple(given)
 
     def exclusion(
         self, model: str, sensitivity: Sensitivity, use_mode: UseMode

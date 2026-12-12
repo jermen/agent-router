@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
 from pathlib import PurePosixPath
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self
 
 from pydantic import AfterValidator, Field, JsonValue, StringConstraints, model_validator
 
@@ -42,7 +42,7 @@ from .base import (
     risk_rank,
     unique,
 )
-from .plan import PlanProposal
+from .plan import NodeRole, PlanProposal
 from .review import ReviewOpinion
 from .risk import ModelRiskClaim
 
@@ -446,6 +446,14 @@ class EvalCase(VersionedContract):
         return self
 
 
+class RoleCapabilities(Contract):
+    """The capabilities a node of a role may ask for, as the policy in force gives that role's
+    profile (ADR 0029)."""
+
+    role: NodeRole
+    capabilities: tuple[Slug, ...] = ()
+
+
 class EvalInput(VersionedContract):
     """What a model is shown of a case: the task, and nothing of what is right.
 
@@ -453,6 +461,10 @@ class EvalInput(VersionedContract):
     output and a file say things and decide nothing. ``answer`` names the
     contract the answer is to be in. A case's name is not here: it may say
     what the case is a case of.
+
+    ``capabilities`` is shown to a planner: for each role a node may have, the
+    capabilities it may ask for (ADR 0029). In a run, what the policy in force
+    gives; in a case, what the reference policy gives (``corpus.OFFERED``).
     """
 
     role: EvalRole
@@ -462,6 +474,17 @@ class EvalInput(VersionedContract):
     files: tuple[EvalFile, ...] = Field(max_length=MAX_FILES)
     changes: tuple[FileChange, ...] = ()
     answer: Literal["ModelRiskClaim", "PlanProposal", "EvalPatch", "ReviewOpinion"]
+    capabilities: tuple[RoleCapabilities, ...] = ()
+
+    added_fields: ClassVar[frozenset[str]] = frozenset({"capabilities"})
+
+    @model_validator(mode="after")
+    def _of_roles(self) -> Self:
+        if self.capabilities and self.role != "planner":
+            raise ValueError("only a planner is shown the capabilities a node may ask for")
+        if not unique(tuple(one.role for one in self.capabilities)):
+            raise ValueError("a role's capabilities are listed once")
+        return self
 
 
 # --- the corpus ------------------------------------------------------------------------------

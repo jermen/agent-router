@@ -69,6 +69,7 @@ from ..contracts.registry import ModelEntry
 from ..contracts.run import PROFILE_FOR_ROLE
 from ..contracts.task import TaskRequest
 from ..contracts.telemetry import RoutingReason
+from ..tools.handed import handed
 
 #: Why a model was not chosen, in the router's words. Anything else is not a reason.
 EXCLUSIONS = (
@@ -346,6 +347,13 @@ def sized(found: Limits, input_tokens: int, output_tokens: int) -> Tokens | None
     return Tokens(min(input_tokens, room), output)
 
 
+def tools_handed(terms: DispatchTerms, entry: ModelEntry, role: Role) -> int:
+    """What a dispatch of the role on the model is handed for the run's tools before it reads
+    anything, every byte a token (``tools.handed``, ADR 0029): counted in its size with its
+    question or prompt."""
+    return handed(entry.runtime_adapter, terms.given(role))
+
+
 def _available(signals: Signals, entry: ModelEntry, found: Limits) -> str | None:
     if entry.id in signals.unlaunchable:
         return "cannot be launched or held here"
@@ -391,6 +399,9 @@ def _consider(terms: DispatchTerms, need: Need, signals: Signals, entry: ModelEn
     tokens = sized(found, need.input_tokens, need.output_tokens)
     if tokens is None or model in need.unfit or tokens.input < need.reads:
         return Considered(model, "the dispatch does not fit the model's limits")
+    if tokens.input < need.reads + tools_handed(terms, entry, need.role):
+        # Handed to its client before it reads anything: what it may read beside it is less.
+        return Considered(model, "the tools it would be handed are more than it may read")
     if entry.manufacturer in need.independent_of:
         return Considered(model, "of a manufacturer the work must be independent of")
     if entry.manufacturer in need.keep_for_review:

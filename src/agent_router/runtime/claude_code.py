@@ -12,7 +12,9 @@ and against what"):
   ``Glob`` and ``Grep`` in mode ``dontAsk``; a writer has ``Edit`` and
   ``Write`` as well in mode ``acceptEdits``, which the client keeps to the
   working directory. No child has a shell: a shell is not kept to a
-  directory by the client, and that is the sandbox's to do (TCD-69);
+  directory by the client, and that is the sandbox's to do (TCD-69). A run
+  given the run's tools has ``ToolSearch`` as well: without it the client
+  sends every tool's definition with every request (2.1.346, ADR 0029);
 * a login is asked before every run whom it is signed in as (``claude auth
   status --json``): by the subscription (``claude.ai``, first party) of the
   account its binding admits, or the run is not started;
@@ -67,6 +69,10 @@ from .sandbox import Sandbox, SandboxError
 NAME: Final = "claude-code"
 READS = ("Read", "Glob", "Grep")
 WRITES = (*READS, "Edit", "Write")
+#: The client's own tool that loads a deferred tool's definition. A run given the run's tools
+#: has it: without it the client turns deferred loading off and sends every definition with
+#: every request (ADR 0029). It reads nothing but the client's list of the run's tools.
+SEARCH: Final = "ToolSearch"
 #: Every option a run is started with. Readiness looks for each in the client's own help.
 OPTIONS = (
     "--print",
@@ -115,7 +121,8 @@ def mode(task: Task) -> str:
 
 
 def tools(task: Task) -> tuple[str, ...]:
-    return WRITES if task.run.workspace.writable else READS
+    own = WRITES if task.run.workspace.writable else READS
+    return (*own, SEARCH) if given(task) else own
 
 
 def denied(seat: Seat) -> tuple[str, ...]:
@@ -231,6 +238,10 @@ def own_environment(
         # Left to itself the client asks a refusing API again for minutes, and the run
         # ends as a timeout that says nothing. Twice more, then the run says what it was.
         "CLAUDE_CODE_MAX_RETRIES": RETRIES,
+        # The run's tools are loaded when the model searches for one, whatever the client's
+        # own rule for when to defer would say (ADR 0029). Without them there is nothing to
+        # defer, and the client says so.
+        "ENABLE_TOOL_SEARCH": "true",
     }
     if api_base is not None:
         own["ANTHROPIC_BASE_URL"] = api_base
@@ -551,6 +562,14 @@ class _Reading:
             return error(
                 "policy_denied",
                 f"the client has tools the run was not given ({', '.join(beyond[:8])}): ended",
+            )
+        if servers and SEARCH not in has:
+            # Without it every definition of the run's tools goes with every request: more
+            # than the dispatch was sized to read (ADR 0029).
+            return error(
+                "policy_denied",
+                f"the client has no {SEARCH}, and would send every definition of the run's "
+                "tools with every request: ended",
             )
         listed = init.get("mcp_servers")
         named = {

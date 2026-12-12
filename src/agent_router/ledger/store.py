@@ -54,6 +54,7 @@ from ..contracts.lifecycle import (
     Authority,
     Caller,
     LedgerError,
+    LedgerRefused,
     Probe,
     ProbeResult,
     ReferenceLedger,
@@ -61,7 +62,7 @@ from ..contracts.lifecycle import (
     _Run,
     _State,
 )
-from ..contracts.result import ActionKey, GateDecision, TaskResult
+from ..contracts.result import ActionKey, GateDecision, RejectedAnswer, TaskResult
 from ..contracts.review import ReviewResult
 from ..contracts.run import AgentRun
 from ..contracts.task import TaskRequest
@@ -172,6 +173,10 @@ log = logging.getLogger(__name__)
 
 #: The reviews a run recorded, one note each (``review/<agent_run_id>``).
 REVIEW_NOTE = "review/"
+#: The answers of a run's dispatches the router did not take, one note each
+#: (``rejected/<agent_run_id>``, ADR 0029): what the run's result says of them, written before
+#: the usage log's event, which is made again from it until the log has it.
+REJECTED_NOTE = "rejected/"
 #: Where the run's commits go, as it was accepted (``config.repository.GitDirectory``): kept
 #: with the run when it is made, in the same transaction, and never changed.
 REPOSITORY_NOTE = "repository"
@@ -192,6 +197,21 @@ def _reviews(db: sqlite3.Connection, run_id: str) -> tuple[ReviewResult, ...]:
             found.append(ReviewResult.parse(str(body)))
         except ValueError:
             log.warning("run %s: a review note is not a review", run_id)
+    return tuple(found)
+
+
+def _rejected(db: sqlite3.Connection, run_id: str) -> tuple[RejectedAnswer, ...]:
+    """The answers of a run the router did not take, kept beside it. A note that is not one is
+    none."""
+    found = []
+    for (body,) in db.execute(
+        "SELECT body FROM run_notes WHERE run_id = ? AND substr(name, 1, ?) = ? ORDER BY name",
+        (run_id, len(REJECTED_NOTE), REJECTED_NOTE),
+    ).fetchall():
+        try:
+            found.append(RejectedAnswer.parse(str(body)))
+        except ValueError:
+            log.warning("run %s: a rejection note is not one", run_id)
     return tuple(found)
 
 
@@ -257,6 +277,7 @@ class SqliteLedger:
             retention=self._retention,
             state=state,
             reviews=lambda run_id: _reviews(db, run_id),
+            rejected=lambda run_id: _rejected(db, run_id),
         )
         answer = operation(reference)
         for run_id, run in state.runs.items():
@@ -489,22 +510,55 @@ class SqliteLedger:
     # --- what the supervisor keeps beside a run --------------------------------------------------
 
     def note(self, run_id: str, name: str, body: str) -> None:
-        """Keep a note with a run (its pin, its workspace). A note is written once."""
+        """Keep a note with a run (its pin, its workspace). A note is written once. An answer
+        turned down is kept with what the run's watchers are told of it (``turned_down``)."""
+        if name.startswith(REJECTED_NOTE):
+            raise LedgerError(ErrorCode.INTERNAL, "an answer turned down is kept with its word")
         with self._writing() as db:
             self._note(db, run_id, name, body)
 
     @staticmethod
-    def _note(db: sqlite3.Connection, run_id: str, name: str, body: str) -> None:
+    def _note(db: sqlite3.Connection, run_id: str, name: str, body: str) -> bool:
+        """Whether the note is written now: ``False`` when it was, with the same body."""
         found = db.execute(
             "SELECT body FROM run_notes WHERE run_id = ? AND name = ?", (run_id, name)
         ).fetchone()
         if found is not None:
             if found[0] != body:
                 raise LedgerError(ErrorCode.INTERNAL, f"the run's note '{name}' was written")
-            return
+            return False
         db.execute(
             "INSERT INTO run_notes (run_id, name, body) VALUES (?, ?, ?)", (run_id, name, body)
         )
+        return True
+
+    def turned_down(
+        self, run_id: str, name: str, body: str, now: datetime, phase: str, message: str
+    ) -> None:
+        """Keep the note of an answer the router did not take (``REJECTED_NOTE``) with what the
+        run's watchers are told of it, in one transaction (ADR 0029): neither is there without
+        the other. Written again, it changes nothing. A run that has ended has its result, and
+        an answer it did not turn down by then it does not turn down after (``LedgerRefused``)."""
+        if not name.startswith(REJECTED_NOTE):
+            raise LedgerError(ErrorCode.INTERNAL, f"'{name}' is not the note of an answer")
+
+        def told(ledger: ReferenceLedger) -> None:
+            ledger._progress(ledger._state.runs[run_id], now, phase, message)
+
+        with self._writing() as db:
+            found = db.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if found is None:
+                raise LedgerError(ErrorCode.NOT_FOUND, "no such run")
+            kept = db.execute(
+                "SELECT body FROM run_notes WHERE run_id = ? AND name = ?", (run_id, name)
+            ).fetchone()
+            if kept is None and RunState(found[0]) in TERMINAL_STATES:
+                raise LedgerRefused(
+                    ErrorCode.INTERNAL, "the run has ended: no answer is turned down"
+                )
+            if self._note(db, run_id, name, body):
+                loaded = self._load(db, "SELECT run_id, body FROM runs WHERE run_id = ?", (run_id,))
+                self._apply(db, loaded, told)
 
     def keep_evidence(
         self, run_id: str, artifacts: Sequence[Artifact], name: str, body: str

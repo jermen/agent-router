@@ -1,5 +1,85 @@
 {
   "$defs": {
+    "AnswerRejected": {
+      "additionalProperties": false,
+      "description": "The router did not take a dispatch's answer, and why, in its own codes (ADR 0029).\n\nOf a dispatch that was settled: the answer is the model's, the decision the\nrouter's. Nothing of what the answer says is here: a planner's node IDs,\ntitles and capability names are its own words, and only how many there were\nis recorded.",
+      "properties": {
+        "agent_run_id": {
+          "pattern": "^arun_[0-9a-f]{32}$",
+          "title": "Agent Run Id",
+          "type": "string"
+        },
+        "at_fault": {
+          "maximum": 64,
+          "minimum": 0,
+          "title": "At Fault",
+          "type": "integer"
+        },
+        "capabilities": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Capabilities",
+          "type": "integer"
+        },
+        "decided_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decided At"
+        },
+        "kind": {
+          "const": "answer_rejected",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Model",
+          "type": "string"
+        },
+        "nodes": {
+          "maximum": 64,
+          "minimum": 0,
+          "title": "Nodes",
+          "type": "integer"
+        },
+        "reason": {
+          "enum": [
+            "not_a_plan",
+            "capability_not_given",
+            "split_outside_a_repository",
+            "more_nodes_than_the_budget",
+            "more_dispatches_than_left",
+            "over_the_ceiling",
+            "over_the_plan_limits",
+            "risk_unsettled"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        }
+      },
+      "required": [
+        "kind",
+        "agent_run_id",
+        "role",
+        "model",
+        "reason",
+        "nodes",
+        "at_fault"
+      ],
+      "title": "AnswerRejected",
+      "type": "object"
+    },
     "BudgetRestricted": {
       "additionalProperties": false,
       "description": "The operator's policy of today allows the run less than it was accepted with.\n\nA run goes on under what is left of its accepted policy (ADR 0009). The\naccount follows before the next dispatch is given a place: every bound is\nthe lower of what it was and what the policy in force says.",
@@ -1540,6 +1620,19 @@
           "title": "Findings Warning",
           "type": "integer"
         },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
         "gate": {
           "anyOf": [
             {
@@ -1714,6 +1807,7 @@
     "event": {
       "discriminator": {
         "mapping": {
+          "answer_rejected": "#/$defs/AnswerRejected",
           "budget_restricted": "#/$defs/BudgetRestricted",
           "ceiling_raised": "#/$defs/CeilingRaised",
           "charge_reconciled": "#/$defs/ChargeReconciled",
@@ -1747,6 +1841,9 @@
         },
         {
           "$ref": "#/$defs/DispatchSettled"
+        },
+        {
+          "$ref": "#/$defs/AnswerRejected"
         },
         {
           "$ref": "#/$defs/ChargeReconciled"

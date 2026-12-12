@@ -1,0 +1,17 @@
+{
+  "contract_version": "1",
+  "at": "2026-12-02T10:02:00Z",
+  "tenant": "acme",
+  "project": "infra",
+  "run_id": "run_000000000000000000000000000000c3",
+  "event": {
+    "kind": "answer_rejected",
+    "agent_run_id": "arun_0000000000000000000000000000002a",
+    "role": "planner",
+    "model": "claude-sonnet",
+    "reason": "capability_not_given",
+    "nodes": 4,
+    "at_fault": 4,
+    "capabilities": 5
+  }
+}

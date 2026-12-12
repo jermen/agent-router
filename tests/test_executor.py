@@ -14,12 +14,13 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import stat
 import subprocess
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -31,6 +32,7 @@ import yaml
 from mcp_servers import gateway, http, sse
 from pydantic import ValidationError
 from test_config import VAULT_REFERENCE, VAULT_VALUE, vault_program, vault_seen
+from test_routing import INVENTED, words_of
 
 from agent_router.budget import Scope
 from agent_router.budget.store import USAGE_FILE, SqliteUsageStore
@@ -48,10 +50,10 @@ from agent_router.contracts.api import ErrorCode, RunState
 from agent_router.contracts.base import Role
 from agent_router.contracts.evidence import RevisionSubject
 from agent_router.contracts.identity import ConfigVersions
-from agent_router.contracts.lifecycle import Caller
+from agent_router.contracts.lifecycle import Caller, ReferenceLedger
 from agent_router.contracts.project import LocalBindings
 from agent_router.contracts.registry import ModelRegistry
-from agent_router.contracts.result import CostSummary, Delivery, TaskResult
+from agent_router.contracts.result import CostSummary, Delivery, RejectedAnswer, TaskResult
 from agent_router.contracts.run import AgentRun, NormalizedError
 from agent_router.contracts.task import TaskRequest
 from agent_router.intake import context as contexts
@@ -213,7 +215,12 @@ def _with_tools(rule: dict[str, Any]) -> dict[str, Any]:
 
     def reached(events: list[Any]) -> list[Any]:
         return [
-            {**event, "mcp_servers": [{"name": "tools", "status": "connected"}]}
+            {
+                **event,
+                # And that it loads their definitions when it searches (ADR 0029).
+                "tools": [*event["tools"], "ToolSearch"],
+                "mcp_servers": [{"name": "tools", "status": "connected"}],
+            }
             if isinstance(event, dict) and event.get("subtype") == "init"
             else event
             for event in events
@@ -3734,8 +3741,10 @@ MONITORING = [
         {"person_profiles": ["planner", "reviewer"]},
         # The rules leave the writer's profile nothing it may read.
         {"rules": MONITORING},
+        # The sources hold more than the project may read: its terms count no tools.
+        {"grant": {"source_sensitivity": "confidential"}},
     ],
-    ids=["bound-for-others", "nothing-to-read"],
+    ids=["bound-for-others", "nothing-to-read", "above-the-ceiling"],
 )
 def test_a_dispatch_is_given_no_tools_its_profile_may_not_read(
     tmp_path: Path, changed: dict[str, Any]
@@ -5545,3 +5554,977 @@ def test_the_router_s_reads_ask_for_endpoints_as_its_bindings_bound_them() -> No
         anyio.run(lambda: reads.call(caller, "openviking__find", {}))
     assert asked == [(taken.endpoints[0],), (taken.endpoints[0], taken.endpoints[1])]
     assert steadied == [0, 1, 1, 2, 2] and made == [1]
+
+
+# --- an answer the router does not take, and a planner's tools (ADR 0029) -----------------------
+
+#: What the Codex planner answers: one reader and nothing it may not ask for.
+LOOKS = {
+    "contract_version": "1",
+    "nodes": [
+        {
+            "id": "look",
+            "role": "investigator",
+            "title": "Look at the docs",
+            "instructions": "Say what docs/README.md says.",
+            "depends_on": [],
+            "write_scope": [],
+            "checks": [],
+        }
+    ],
+}
+
+
+def _codex_answers_the_planner(plan: dict[str, Any]) -> dict[str, Any]:
+    """Codex, asked the planner's question, answers ``plan``."""
+    return {
+        "out_if": [
+            {
+                "seen": "Plan the work as a small graph of nodes",
+                "out": [
+                    clients.CODEX_STARTED,
+                    clients.CODEX_TURN,
+                    clients.codex_item("agent_message", text=json.dumps(plan)),
+                    clients.codex_done(),
+                ],
+            }
+        ]
+    }
+
+
+def test_a_planner_s_answer_that_is_not_taken_is_recorded_by_reason_and_none_of_its_words(
+    tmp_path: Path,
+) -> None:
+    """The Claude planner's answer in the shapes the reference install turned down (TCD-106):
+    four nodes asking for capabilities nobody defined. It is told what each role may ask for;
+    when it asks for others all the same, the usage log, the run's progress and its result say
+    why, by the router's reason and counts, and nothing it wrote; Codex's plan is taken."""
+    here = machine(
+        tmp_path,
+        plan=INVENTED,
+        codex=_codex_answers_the_planner(LOOKS),
+        registry=_codex_asked_too("planner"),
+    )
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    status = here.served.status(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+    (claude,) = [
+        one
+        for one in result.agent_runs
+        if one.node == "plan" and one.model.registry_id == "claude-sonnet"
+    ]
+    assert claude.state == "succeeded"
+    # Turned down when ``task status`` said so, whenever the usage log was written.
+    [said] = [one for one in status.progress if "was not taken" in one.message]
+    rejected = RejectedAnswer(
+        agent_run_id=claude.agent_run_id,
+        role=Role.PLANNER,
+        model="claude-sonnet",
+        reason="capability_not_given",
+        nodes=4,
+        at_fault=4,
+        capabilities=5,
+        decided_at=said.at,
+    )
+    assert result.rejected == (rejected,)
+    # A result names a rejection only of a dispatch of its own that answered, on its model, in
+    # its role, and once.
+    document = json.loads(result.canonical_json())
+    named = rejected.model_dump(mode="json")
+    for wrong, why in (
+        ({**named, "model": "gpt-codex"}, "an answer turned down is of a dispatch"),
+        ({**named, "role": "reviewer"}, "an answer turned down is of a dispatch"),
+        ({**named, "agent_run_id": "arun_" + "0" * 32}, "an answer turned down is of a dispatch"),
+    ):
+        with pytest.raises(ValidationError, match=why):
+            TaskResult.parse({**document, "rejected": [wrong]})
+    with pytest.raises(ValidationError, match="turned down once"):
+        TaskResult.parse({**document, "rejected": [named, named]})
+    # The answer whose plan was taken is not one turned down; the one before it stays so.
+    (codex,) = [
+        one
+        for one in result.agent_runs
+        if one.node == "plan" and one.model.registry_id == "gpt-codex"
+    ]
+    taken = {
+        **named,
+        "agent_run_id": codex.agent_run_id,
+        "model": "gpt-codex",
+        "reason": "not_a_plan",
+    }
+    taken.update(nodes=0, at_fault=0, capabilities=0)
+    with pytest.raises(ValidationError, match="whose plan was taken is not turned down"):
+        TaskResult.parse({**document, "rejected": [named, taken]})
+    events = [
+        line
+        for line in SqliteUsageStore(here.state / USAGE_FILE).events(
+            Scope("acme"), run_id=result.run_id
+        )
+    ]
+    turned = [line.event for line in events if line.event.kind == "answer_rejected"]
+    assert [one.model_dump(mode="json") for one in turned] == [
+        {"kind": "answer_rejected", **rejected.model_dump(mode="json")}
+    ]
+    said = [one.message for one in status.progress if one.phase == "planning"]
+    assert (
+        "the plan of claude-sonnet was not taken: 4 of its 4 nodes ask for capabilities the "
+        "policy does not give their role (5 not given)"
+    ) in said
+    # Nothing the planner wrote is kept where the router says why.
+    kept = (
+        result.canonical_json(),
+        json.dumps([one.model_dump(mode="json") for one in status.progress]),
+        json.dumps([one.model_dump(mode="json") for one in events]),
+    )
+    for word in words_of(INVENTED):
+        assert not any(word in one for one in kept), word
+    # It was told what each role may ask for, as the policy in force gives it.
+    (shown,) = _shown(here, planner=True)
+    listed = {
+        one["role"]: one["capabilities"] for one in json.loads(shown)["input"]["capabilities"]
+    }
+    assert listed == {
+        "investigator": ["read-repo"],
+        "implementer": ["edit-files", "read-repo", "terraform"],
+        "integrator": ["edit-files", "read-repo", "terraform"],
+        "reviewer": ["read-repo"],
+    }
+
+
+def test_any_count_a_valid_answer_can_have_is_recorded_and_the_next_planner_asked(
+    tmp_path: Path,
+) -> None:
+    """A proposal may name more capabilities than any role is given: however many, the answer
+    is recorded with that count and the next planner is asked."""
+    many = {
+        **LOOKS,
+        "nodes": [{**LOOKS["nodes"][0], "capabilities": [f"c{n}" for n in range(4097)]}],
+    }
+    here = machine(
+        tmp_path,
+        plan=many,
+        codex=_codex_answers_the_planner(LOOKS),
+        registry=_codex_asked_too("planner"),
+    )
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+    [rejected] = result.rejected
+    assert (rejected.model, rejected.reason) == ("claude-sonnet", "capability_not_given")
+    assert (rejected.nodes, rejected.at_fault, rejected.capabilities) == (1, 1, 4097)
+    events = SqliteUsageStore(here.state / USAGE_FILE).events(Scope("acme"), run_id=result.run_id)
+    turned = [line.event for line in events if line.event.kind == "answer_rejected"]
+    assert [one.model_dump(mode="json") for one in turned] == [
+        {"kind": "answer_rejected", **rejected.model_dump(mode="json")}
+    ]
+
+
+def _rejections(here: Any, run_id: str) -> list[dict[str, Any]]:
+    """The answers the usage log says the run turned down."""
+    events = SqliteUsageStore(here.state / USAGE_FILE).events(Scope("acme"), run_id=run_id)
+    return [
+        line.event.model_dump(mode="json")
+        for line in events
+        if line.event.kind == "answer_rejected"
+    ]
+
+
+def _turning_down(tmp_path: Path) -> Any:
+    """A machine whose Claude planner asks for capabilities nobody gave, and Codex's does not."""
+    return machine(
+        tmp_path,
+        plan=INVENTED,
+        codex=_codex_answers_the_planner(LOOKS),
+        registry=_codex_asked_too("planner"),
+    )
+
+
+@pytest.mark.parametrize("failing", [1, 2 * executing.TRIES], ids=["once", "every-try-of-the-run"])
+def test_an_answer_turned_down_is_in_the_usage_log_once_whatever_its_writes_did(
+    tmp_path: Path, failing: int
+) -> None:
+    """A write of the usage log that fails is made again: once, it is in the log by the end of
+    the run; at every try the run makes, its account is not ended, and the next start makes it,
+    two days later. Either way the log has it once, as the result says it, and the account
+    ended when the run did: a cutoff of the log (``close_out``) counts the run alike."""
+    here = _turning_down(tmp_path)
+    reject = here.budgets.reject
+    failed: list[int] = []
+
+    def broken(*arguments: Any, **options: Any) -> Any:
+        if len(failed) < failing:
+            failed.append(1)
+            raise OSError("the disk is full")
+        return reject(*arguments, **options)
+
+    here.budgets.reject = broken  # type: ignore[method-assign]
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+    [rejected] = result.rejected
+    assert len(failed) == failing
+    store = SqliteUsageStore(here.state / USAGE_FILE)
+    day = result.finished_at + timedelta(days=1)
+    if failing > 1:
+        assert _rejections(here, result.run_id) == []
+        assert here.budgets.account(result.run_id).ended is None
+        then = store.histories(Scope("acme"), as_of=day)
+        again = here.executor_again()
+        again._clock = lambda: day + timedelta(days=1)
+        again.reconcile()
+        # The log as it was on the first day is as it was then: what is written later is
+        # recorded later (ADR 0010).
+        assert store.histories(Scope("acme"), as_of=day) == then
+    logged = _rejections(here, result.run_id)
+    assert logged == [{"kind": "answer_rejected", **rejected.model_dump(mode="json")}]
+    assert rejected.decided_at is not None and rejected.decided_at <= result.finished_at
+    ended = here.budgets.account(result.run_id).ended
+    assert ended is not None and ended.event.finished_at == result.finished_at
+    # A cutoff by age is by when the run ended, however late its account did.
+    assert store.ended(Scope("acme"), result.finished_at) == []
+    assert store.ended(Scope("acme"), day) == [result.run_id]
+
+
+def _told(here: Any, run_id: str) -> list[str]:
+    """What ``task status`` says of the answers the run turned down."""
+    return [
+        one.message for one in here.served.status(run_id).progress if "was not taken" in one.message
+    ]
+
+
+#: What the store's transaction raises for SQLite's own error, and the ledger's for its own.
+STORE_ERRORS = {"ledger": "LedgerError", "sqlite": "UsageStoreError"}
+
+
+@pytest.mark.parametrize("error", sorted(STORE_ERRORS))
+@pytest.mark.parametrize(
+    "failing", [executing.TRIES - 1, executing.TRIES], ids=["then-kept", "never"]
+)
+def test_an_answer_turned_down_that_cannot_be_kept_beside_the_run_ends_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int, error: str
+) -> None:
+    """The record beside the run is written again a few times, whatever the store's error, the
+    ledger's or SQLite's (a locked database) in its transaction; one that is never kept ends
+    the run as the router's failure, before another planner is asked and with nothing in the
+    log or the run's status the result does not say. Kept, ``task status`` says it once."""
+    from agent_router.contracts.lifecycle import LedgerError
+    from agent_router.ledger.executor import REJECTED_NOTE
+
+    note = SqliteLedger._note
+    failed: list[str] = []
+
+    def full(db: Any, run_id: str, name: str, body: str) -> bool:
+        if name.startswith(REJECTED_NOTE) and len(failed) < failing:
+            failed.append(name)
+            if error == "sqlite":
+                raise sqlite3.OperationalError("database is locked")
+            raise LedgerError(ErrorCode.INTERNAL, "the disk is full")
+        return note(db, run_id, name, body)
+
+    monkeypatch.setattr(SqliteLedger, "_note", staticmethod(full))
+    here = _turning_down(tmp_path)
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    logged = _rejections(here, result.run_id)
+    assert len(failed) == failing
+    if failing < executing.TRIES:
+        assert result.status == "completed", (result.blockers, result.error)
+        assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+        assert [one.model for one in result.rejected] == ["claude-sonnet"]
+        assert logged == [{"kind": "answer_rejected", **result.rejected[0].model_dump(mode="json")}]
+        assert _told(here, result.run_id) == [
+            "the plan of claude-sonnet was not taken: 4 of its 4 nodes ask for capabilities the "
+            "policy does not give their role (5 not given)"
+        ]
+        return
+    assert result.status == "failed" and result.error is not None
+    assert (result.error.code, result.error.message) == (
+        "internal",
+        f"the router failed: {STORE_ERRORS[error]}",
+    )
+    assert result.rejected == () and logged == [] and _told(here, result.run_id) == []
+    assert not [one for one in result.agent_runs if one.model.registry_id == "gpt-codex"]
+
+
+@pytest.mark.parametrize("where", ["telling", "kept", "logged"])
+def test_an_answer_turned_down_before_a_restart_is_in_the_recovered_result_and_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """The supervisor stops while the run's status is told, after the rejection is kept beside
+    the run with what the status says of it, or after the log has it too. The run is recovered
+    as interrupted, and its result, the usage log and ``task status`` say the same of the
+    answer: its dispatch, reason and counts, each once; or, stopped before it was kept, none
+    of them has it."""
+    progress, turned_down = ReferenceLedger._progress, SqliteLedger.turned_down
+
+    def telling(self: Any, run: Any, now: datetime, phase: Any, message: str) -> None:
+        if where == "telling" and "was not taken" in message:
+            raise _Stopped
+        progress(self, run, now, phase, message)
+
+    def kept(self: Any, *arguments: Any) -> None:
+        turned_down(self, *arguments)
+        if where == "kept":
+            raise _Stopped
+
+    monkeypatch.setattr(ReferenceLedger, "_progress", telling)
+    monkeypatch.setattr(SqliteLedger, "turned_down", kept)
+    here = _turning_down(tmp_path)
+    reject = here.budgets.reject
+
+    def logged_then_stopped(*arguments: Any, **options: Any) -> Any:
+        made = reject(*arguments, **options)
+        if where == "logged":
+            raise _Stopped
+        return made
+
+    here.budgets.reject = logged_then_stopped  # type: ignore[method-assign]
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    with pytest.raises(_Stopped):
+        here.run(submitted.run_id)
+    assert len(_rejections(here, submitted.run_id)) == (where == "logged")
+    monkeypatch.setattr(ReferenceLedger, "_progress", progress)
+    monkeypatch.setattr(SqliteLedger, "turned_down", turned_down)
+    here.budgets.reject = reject  # type: ignore[method-assign]
+    again = here.executor_again()
+    again.salvage()
+    here.ledger.recover(datetime.now(UTC), lambda *_: "unknown")
+    again.reconcile()
+    result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    [claude] = [one for one in result.agent_runs if one.model.registry_id == "claude-sonnet"]
+    assert claude.state == "succeeded"
+    assert here.budgets.account(submitted.run_id).ended is not None
+    if where == "telling":
+        assert result.rejected == () and _rejections(here, submitted.run_id) == []
+        assert _told(here, submitted.run_id) == []
+        return
+    assert _told(here, submitted.run_id) == [
+        "the plan of claude-sonnet was not taken: 4 of its 4 nodes ask for capabilities the "
+        "policy does not give their role (5 not given)"
+    ]
+    [said] = [
+        one
+        for one in here.served.status(submitted.run_id).progress
+        if "was not taken" in one.message
+    ]
+    assert result.rejected == (
+        RejectedAnswer(
+            agent_run_id=claude.agent_run_id,
+            role=Role.PLANNER,
+            model="claude-sonnet",
+            reason="capability_not_given",
+            nodes=4,
+            at_fault=4,
+            capabilities=5,
+            decided_at=said.at,
+        ),
+    )
+    assert _rejections(here, submitted.run_id) == [
+        {"kind": "answer_rejected", **result.rejected[0].model_dump(mode="json")}
+    ]
+    assert here.budgets.account(submitted.run_id).ended is not None
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [1, executing.TRIES - 1, executing.TRIES, 99],
+    ids=["once", "all-but-the-last", "every-end", "always"],
+)
+def test_what_a_run_turned_down_that_cannot_be_read_does_not_leave_it_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
+) -> None:
+    """The ledger reads what was kept beside the run in the transaction that ends it. A read
+    that fails (a locked database) fails that transaction, which is made again with the same
+    result: the plan is kept. Failing at every try, the run ends as a restart would end it;
+    nothing being readable, it is left to the next start, and the supervisor raises nothing.
+    Each way, the result and the log say the same of the answer, once."""
+    from agent_router.ledger import store as ledgers
+
+    read = ledgers._rejected
+    failed: list[int] = []
+
+    def locked(db: Any, run_id: str) -> Any:
+        if len(failed) < failing:
+            failed.append(1)
+            raise sqlite3.OperationalError("database is locked")
+        return read(db, run_id)
+
+    monkeypatch.setattr(ledgers, "_rejected", locked)
+    here = _turning_down(tmp_path)
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(submitted.run_id)
+    if failing > executing.TRIES:
+        assert here.served.status(submitted.run_id).state == "running"
+        monkeypatch.setattr(ledgers, "_rejected", read)
+        again = here.executor_again()
+        again.salvage()
+        here.ledger.recover(datetime.now(UTC), lambda *_: "unknown")
+        again.reconcile()
+    result = here.served.result(submitted.run_id)
+    if failing < executing.TRIES:
+        assert result.status == "completed", (result.blockers, result.error)
+        assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+    else:
+        assert result.status == "failed" and result.plan is None
+        assert result.error is not None and result.error.code == "interrupted"
+    assert [one.model for one in result.rejected] == ["claude-sonnet"]
+    assert _rejections(here, result.run_id) == [
+        {"kind": "answer_rejected", **result.rejected[0].model_dump(mode="json")}
+    ]
+    assert here.budgets.account(result.run_id).ended is not None
+
+
+@pytest.mark.parametrize("claimed", ["none", "another"])
+def test_the_answers_a_kept_result_turned_down_are_the_ones_kept_beside_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claimed: str
+) -> None:
+    """Whatever a result offered to the ledger says of the answers turned down, none or another
+    reason, the one it keeps says what was kept beside the run (ADR 0029), as recovery's does.
+    Once its account has ended, the budget takes the same rejection again and nothing else:
+    not another reason, and no rejection that was not made before."""
+    from agent_router.budget.account import BudgetError
+
+    finish = SqliteLedger.finish
+
+    def offered(
+        self: Any, run_id: str, result: TaskResult, now: datetime, *, recorded: bool = False
+    ) -> Any:
+        (claude,) = [
+            one
+            for one in result.agent_runs
+            if one.node == "plan" and one.model.registry_id == "claude-sonnet"
+        ]
+        said = RejectedAnswer(
+            agent_run_id=claude.agent_run_id,
+            role=Role.PLANNER,
+            model="claude-sonnet",
+            reason="not_a_plan",
+            nodes=0,
+            at_fault=0,
+        )
+        claims = {"none": (), "another": (said,)}[claimed]
+        changed = result.model_copy(update={"rejected": claims})
+        return finish(self, run_id, changed, now, recorded=recorded)
+
+    monkeypatch.setattr(SqliteLedger, "finish", offered)
+    here = _turning_down(tmp_path)
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    counts = {"nodes": 4, "at_fault": 4, "capabilities": 5}
+    [kept] = result.rejected
+    assert (kept.model, kept.reason, kept.nodes, kept.at_fault, kept.capabilities) == (
+        "claude-sonnet",
+        "capability_not_given",
+        *counts.values(),
+    )
+    records = {one.agent_run_id: one for one in result.agent_runs}
+    here.budgets.reject(
+        result.run_id,
+        records[kept.agent_run_id],
+        "capability_not_given",
+        NOW,
+        **counts,
+        decided_at=kept.decided_at,
+    )
+    with pytest.raises(BudgetError, match="another reason"):
+        here.budgets.reject(result.run_id, records[kept.agent_run_id], "not_a_plan", NOW)
+    (codex,) = [
+        one
+        for one in result.agent_runs
+        if one.node == "plan" and one.model.registry_id == "gpt-codex"
+    ]
+    with pytest.raises(BudgetError, match="the run has ended"):
+        here.budgets.reject(result.run_id, codex, "not_a_plan", NOW)
+    assert _rejections(here, result.run_id) == [
+        {"kind": "answer_rejected", **kept.model_dump(mode="json")}
+    ]
+
+
+def test_a_second_plan_that_changes_nothing_was_taken_and_is_not_turned_down(
+    tmp_path: Path,
+) -> None:
+    """A run that completed with what its readers found took its second planner's answer
+    (ADR 0025): a result that says it turned that answer down contradicts itself."""
+    looked = _plan(_reader("look-again", "LOOK-AGAIN: read greet.py once more."))
+    here = _pilot(tmp_path, again=looked)
+    submitted = here.served.submit(here.request("Where is greet.py?"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.investigation is None and result.rejected == ()
+    (replanned,) = [one for one in result.agent_runs if one.node == "replan"]
+    taken = {
+        "agent_run_id": replanned.agent_run_id,
+        "role": "planner",
+        "model": replanned.model.registry_id,
+        "reason": "not_a_plan",
+        "nodes": 0,
+        "at_fault": 0,
+    }
+    document = json.loads(result.canonical_json())
+    with pytest.raises(ValidationError, match="'replan' whose answer was taken"):
+        TaskResult.parse({**document, "rejected": [taken]})
+
+
+@pytest.mark.parametrize("failing", [1, executing.TRIES - 1, 99], ids=["once", "twice", "always"])
+def test_a_run_whose_first_read_to_end_it_fails_keeps_its_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
+) -> None:
+    """Reading the run to end it is made again with its end (a locked database), with the same
+    result: the plan taken is kept, and the run is not failed into another end. Failing at
+    every try, the run is recovered as a restart would recover it, nothing is raised, and the
+    next start ends its account."""
+    from agent_router.budget.store import UsageStoreError
+
+    offer, read = executing.Executor._offer, SqliteLedger.run
+    ending: list[int] = []
+    failed: list[int] = []
+
+    def offered(self: Executor, *arguments: Any, **options: Any) -> None:
+        ending.append(1)
+        offer(self, *arguments, **options)
+
+    def locked(self: SqliteLedger, run_id: str) -> Any:
+        if ending and len(failed) < failing:
+            failed.append(1)
+            raise UsageStoreError("database is locked")
+        return read(self, run_id)
+
+    monkeypatch.setattr(executing.Executor, "_offer", offered)
+    monkeypatch.setattr(SqliteLedger, "run", locked)
+    here = _turning_down(tmp_path)
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(submitted.run_id)
+    monkeypatch.setattr(SqliteLedger, "run", read)
+    result = here.served.result(submitted.run_id)
+    assert len(ending) == 1
+    if failing < executing.TRIES:
+        assert result.status == "completed", (result.blockers, result.error)
+        assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+    else:
+        assert result.status == "failed" and result.plan is None
+        assert result.error is not None and result.error.code == "interrupted"
+        assert here.budgets.account(result.run_id).ended is None
+        here.executor_again().reconcile()
+    assert [one.model for one in result.rejected] == ["claude-sonnet"]
+    assert _rejections(here, result.run_id) == [
+        {"kind": "answer_rejected", **result.rejected[0].model_dump(mode="json")}
+    ]
+    assert here.budgets.account(result.run_id).ended is not None
+
+
+@pytest.mark.parametrize("failing", [1, 99], ids=["once", "always"])
+def test_a_store_that_fails_for_one_run_s_account_does_not_keep_the_others_open(
+    tmp_path: Path, failing: int
+) -> None:
+    """At a start, a run whose account a failing store (a locked database) does not let end is
+    tried again, then left to the next start; the next run's account ends whatever it does."""
+    from agent_router.budget.store import UsageStoreError
+
+    here = _turning_down(tmp_path)
+    reject = here.budgets.reject
+
+    def full(*arguments: Any, **options: Any) -> Any:
+        raise OSError("the disk is full")
+
+    here.budgets.reject = full  # type: ignore[method-assign]
+    runs = []
+    for key in ("key-0001", "key-0002"):
+        submitted = here.served.submit(
+            here.request("Say what the docs hold.", mode="plan", key=key)
+        )
+        here.run(submitted.run_id)
+        runs.append(submitted.run_id)
+    here.budgets.reject = reject  # type: ignore[method-assign]
+    assert [here.budgets.account(one).ended for one in runs] == [None, None]
+    order = [one for one in here.ledger.ended() if one in runs]
+    assert sorted(order) == sorted(runs)
+    first, second = order
+    finish = here.budgets.finish
+    failed: list[int] = []
+
+    def locked(identity: Any, result: TaskResult, *arguments: Any, **options: Any) -> Any:
+        if result.run_id == first and len(failed) < failing:
+            failed.append(1)
+            raise UsageStoreError("database is locked")
+        return finish(identity, result, *arguments, **options)
+
+    here.budgets.finish = locked  # type: ignore[method-assign]
+    again = here.executor_again()
+    again.reconcile()
+    assert here.budgets.account(second).ended is not None
+    assert len(failed) == min(failing, executing.TRIES)
+    assert (here.budgets.account(first).ended is None) == (failing > executing.TRIES)
+    here.budgets.finish = finish  # type: ignore[method-assign]
+    again.reconcile()
+    for one in runs:
+        assert here.budgets.account(one).ended is not None
+        assert len(_rejections(here, one)) == 1
+
+
+def test_no_answer_is_turned_down_once_its_run_has_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that has ended has its result: the ledger refuses the note of an answer it did not
+    turn down by then, and the same note again changes nothing (ADR 0029). A run recovered just
+    before its supervisor would turn an answer down records nothing of it: not in the result,
+    the log or ``task status``, and no other planner is asked."""
+    from agent_router.contracts.lifecycle import LedgerError, LedgerRefused
+    from agent_router.ledger.store import REJECTED_NOTE
+
+    turned_down = SqliteLedger.turned_down
+    writes: list[str] = []
+
+    def recovered_first(self: SqliteLedger, run_id: str, *arguments: Any) -> None:
+        writes.append(run_id)
+        self.recover_run(run_id, datetime.now(UTC), lambda *_: "unknown")
+        turned_down(self, run_id, *arguments)
+
+    monkeypatch.setattr(SqliteLedger, "turned_down", recovered_first)
+    here = _turning_down(tmp_path)
+    raced = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(raced.run_id)
+    monkeypatch.setattr(SqliteLedger, "turned_down", turned_down)
+    assert writes == [raced.run_id]  # refused, it is not written again
+    result = here.served.result(raced.run_id)
+    assert result.status == "failed" and result.rejected == ()
+    assert _rejections(here, raced.run_id) == [] and _told(here, raced.run_id) == []
+    assert not [one for one in result.agent_runs if one.model.registry_id == "gpt-codex"]
+    assert here.budgets.account(raced.run_id).ended is not None
+
+    done = here.served.submit(here.request("Say what the docs hold.", mode="plan", key="key-0002"))
+    here.run(done.run_id)
+    ended = here.served.result(done.run_id)
+    assert ended.status == "completed", (ended.blockers, ended.error)
+    [kept] = ended.rejected
+    (codex,) = [
+        one
+        for one in ended.agent_runs
+        if one.node == "plan" and one.model.registry_id == "gpt-codex"
+    ]
+    late = RejectedAnswer(
+        agent_run_id=codex.agent_run_id,
+        role=Role.PLANNER,
+        model="gpt-codex",
+        reason="not_a_plan",
+        nodes=0,
+        at_fault=0,
+    ).model_dump_json()
+    name = f"{REJECTED_NOTE}{codex.agent_run_id}"
+    with pytest.raises(LedgerRefused, match="the run has ended"):
+        here.ledger.turned_down(done.run_id, name, late, NOW, "planning", "too late")
+    with pytest.raises(LedgerError, match="kept with its word"):
+        here.ledger.note(done.run_id, name, late)
+    # Kept before the end, the same note again changes nothing, and says nothing again.
+    again = f"{REJECTED_NOTE}{kept.agent_run_id}"
+    here.ledger.turned_down(done.run_id, again, kept.model_dump_json(), NOW, "planning", "again")
+    assert len(_told(here, done.run_id)) == 1
+    assert here.served.result(done.run_id).rejected == (kept,)
+    assert _rejections(here, done.run_id) == [
+        {"kind": "answer_rejected", **kept.model_dump(mode="json")}
+    ]
+
+
+@pytest.mark.parametrize("failing", [1, 99], ids=["once", "always"])
+def test_a_run_the_router_fails_in_ends_or_is_left_to_the_next_start_never_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
+) -> None:
+    """A run the router fails in ends as its failure even when reading whose it is fails once
+    (a locked database); failing at every read, the supervisor raises nothing and the next
+    start recovers the run."""
+    from agent_router.budget.store import UsageStoreError
+
+    identity = SqliteLedger.identity
+    failed: list[int] = []
+
+    def broken(self: Executor, run_id: str, cancel: Any) -> None:
+        raise RuntimeError("the router's own mistake")
+
+    def locked(self: SqliteLedger, run_id: str) -> Any:
+        if len(failed) < failing:
+            failed.append(1)
+            raise UsageStoreError("database is locked")
+        return identity(self, run_id)
+
+    monkeypatch.setattr(executing.Executor, "_execute", broken)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    monkeypatch.setattr(SqliteLedger, "identity", locked)
+    here.run(submitted.run_id)
+    monkeypatch.setattr(SqliteLedger, "identity", identity)
+    if failing > executing.TRIES:
+        assert here.served.status(submitted.run_id).state == "running"
+        again = here.executor_again()
+        again.salvage()
+        here.ledger.recover(datetime.now(UTC), lambda *_: "unknown")
+        again.reconcile()
+    result = here.served.result(submitted.run_id)
+    assert result.status == "failed" and result.error is not None
+    if failing <= executing.TRIES:
+        assert result.error.message == "the router failed: RuntimeError"
+
+
+def test_a_result_that_takes_an_answer_noted_as_turned_down_is_refused_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The ledger refuses a result that takes an answer the run noted as turned down, and says
+    which; the supervisor does not offer it again, and the run is recovered as a restart
+    would recover it."""
+    from agent_router.ledger.store import REJECTED_NOTE
+
+    offer, finish = executing.Executor._offer, SqliteLedger.finish
+    offers: list[int] = []
+
+    def counted(self: SqliteLedger, *arguments: Any, **options: Any) -> Any:
+        offers.append(1)
+        return finish(self, *arguments, **options)
+
+    def noted(self: Executor, run_id: str, identity: Any, **options: Any) -> None:
+        held = self._ledger.run(run_id)
+        (codex,) = [
+            one
+            for one in held.agent_runs.values()
+            if one.node == "plan" and one.model.registry_id == "gpt-codex"
+        ]
+        wrong = RejectedAnswer(
+            agent_run_id=codex.agent_run_id,
+            role=Role.PLANNER,
+            model="gpt-codex",
+            reason="not_a_plan",
+            nodes=0,
+            at_fault=0,
+        )
+        name = f"{REJECTED_NOTE}{codex.agent_run_id}"
+        self._ledger.turned_down(run_id, name, wrong.model_dump_json(), NOW, "planning", "no")
+        offer(self, run_id, identity, **options)
+
+    monkeypatch.setattr(executing.Executor, "_offer", noted)
+    monkeypatch.setattr(SqliteLedger, "finish", counted)
+    here = _turning_down(tmp_path)
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    with caplog.at_level(logging.ERROR):
+        here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert offers == [1]
+    assert "the result takes an answer the run noted as turned down" in caplog.text
+    assert result.status == "failed" and result.plan is None
+    assert here.budgets.account(result.run_id).ended is not None
+
+
+#: A large tool surface of the person's gateway, as a monitoring server's can be: 400 tools the
+#: planner's profile may read, whose names a Claude Code child is handed (about 28 KB).
+MANY = [
+    {
+        "capability": "monitoring-read",
+        "server": "zabbix",
+        "tools": [f"item_get_{number:04d}_of_a_host_by_its_name" for number in range(400)],
+        "effect": "read",
+    }
+]
+
+
+@pytest.mark.parametrize("rules", [None, MANY], ids=["few-tools", "many-tools"])
+def test_a_planner_whose_window_cannot_hold_its_question_and_tools_is_never_started(
+    tmp_path: Path, rules: list[dict[str, Any]] | None
+) -> None:
+    """A planner's client is handed the name of every tool of its profile with the question
+    (ADR 0029). Sonnet's window leaves it 28,000 tokens to read: the question and a few tools
+    fit, and it is asked with ``ToolSearch``; with 400 tools they do not, and it is passed over
+    before anything is held for it or started."""
+
+    def small(models: dict[str, Any]) -> None:
+        for model in models["models"]:
+            if model["id"] == "claude-sonnet":
+                model["context_window"] = 60_000
+
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(
+            tmp_path,
+            plan=_plan(_reader("look", "Say what docs/README.md says.")),
+            person=url,
+            rules=rules,
+            registry=small,
+        )
+        submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+    planners = [one for one in _clients_started(here) if "claude-sonnet-5-5" in one["arguments"]]
+    planned = [one for one in result.agent_runs if one.node == "plan"]
+    if rules is None:
+        assert result.status == "completed", (result.blockers, result.error)
+        (started,) = planners
+        words = started["arguments"]
+        assert "mcp__tools" in words and "ToolSearch" in words[words.index("--tools") + 1]
+        assert [one.model.registry_id for one in planned] == ["claude-sonnet"]
+        return
+    # Nothing held, numbered or started for it: no other planner, so no plan.
+    assert planners == [] and planned == []
+    assert result.status == "blocked"
+    assert [blocker.code for blocker in result.blockers] == ["no_eligible_model"]
+    held = [
+        line.event
+        for line in SqliteUsageStore(here.state / USAGE_FILE).events(
+            Scope("acme"), run_id=result.run_id
+        )
+        if line.event.kind == "dispatch_reserved"
+    ]
+    assert [one.dispatch.role for one in held] == [Role.CLASSIFIER]
+    assert not person.calls
+
+
+def _counted_by_the_executor(
+    monkeypatch: pytest.MonkeyPatch, size: Callable[[str, Role], int]
+) -> None:
+    """What the executor counts for a dispatch's tools when it is asked or launched, as if the
+    run's terms had changed since it was routed: routing and the choice of a planner count as
+    the terms said then."""
+    from agent_router.routing import route
+
+    held = SimpleNamespace(**vars(route))
+    held.tools_handed = lambda terms, entry, role: size(entry.id, role)
+    monkeypatch.setattr(executing, "routing", held)
+
+
+def test_a_planner_whose_question_and_tools_no_longer_fit_when_it_is_asked_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chosen when its tools were none, the planner is held again when it is asked, to the
+    question and the tools its client would be handed now (ADR 0029): Sonnet is not asked and
+    nothing is held for it, and the next planner is."""
+    monkeypatch.setattr(planning, "tools_handed", lambda terms, entry, role: 0)
+    _counted_by_the_executor(
+        monkeypatch,
+        lambda model, role: 10**6 if (model, role) == ("claude-sonnet", Role.PLANNER) else 0,
+    )
+    here = machine(
+        tmp_path,
+        plan=LOOKS,
+        codex=_codex_answers_the_planner(LOOKS),
+        registry=_codex_asked_too("planner"),
+    )
+    submitted = here.served.submit(here.request("Say what the docs hold.", mode="plan"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    assert result.plan is not None and result.plan.origin.model == "gpt-codex"
+    planned = [one.model.registry_id for one in result.agent_runs if one.node == "plan"]
+    assert planned == ["gpt-codex"]
+    held = [
+        (line.event.dispatch.role, line.event.dispatch.model)
+        for line in SqliteUsageStore(here.state / USAGE_FILE).events(
+            Scope("acme"), run_id=result.run_id
+        )
+        if line.event.kind == "dispatch_reserved"
+    ]
+    assert (Role.PLANNER, "claude-sonnet") not in held
+
+
+def test_a_step_whose_prompt_and_tools_are_more_than_its_model_may_read_is_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step's prompt is known once its dependencies ended. With what its client would be
+    handed for the run's tools, it is held to what the model may read before it is started
+    (ADR 0029)."""
+    _counted_by_the_executor(
+        monkeypatch, lambda model, role: 10**6 if role is Role.INVESTIGATOR else 0
+    )
+    here = machine(tmp_path, plan=_plan(_reader("look", "LOOK: what does docs/a.md say?")))
+    submitted = here.served.submit(here.request("What does docs/a.md say?"))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    looked = [one for one in result.agent_runs if one.node == "look"]
+    assert looked and result.status != "completed", (
+        result.status,
+        result.blockers,
+        [(one.node, one.state, one.error) for one in result.agent_runs],
+    )
+    for one in looked:
+        assert one.state == "failed" and one.error is not None, one
+        assert one.error.code == "policy_denied"
+        assert "the step's prompt and its tools" in one.error.message
+    started = [json.dumps(seen) for seen in _clients_started(here)]
+    assert not any("LOOK:" in one for one in started)
+
+
+#: A second planner's answer of readers alone, one asking for what nobody gave.
+READS_INVENTED = {
+    **LOOKS,
+    "nodes": [{**LOOKS["nodes"][0], "capabilities": ["read-repo", "invented"]}],
+}
+
+
+@pytest.mark.parametrize(
+    ("again", "nodes"), [(INVENTED, 4), (READS_INVENTED, 1)], ids=["writers", "readers-only"]
+)
+def test_a_second_planner_s_answer_that_is_not_taken_is_recorded_as_its_own(
+    tmp_path: Path, again: dict[str, Any], nodes: int
+) -> None:
+    """Asked again after its readers reported (ADR 0025), a planner whose answer is turned down
+    is recorded by the router's reason, as the dispatch of the second planner and not of the
+    first (ADR 0029). Readers alone are turned down alike, and are no answer "unchanged"."""
+    here = _pilot(tmp_path, again=again)
+    submitted = here.served.submit(here.request(ASKED))
+    here.run(submitted.run_id)
+    result = here.served.result(submitted.run_id)
+    (replanned,) = [one for one in result.agent_runs if one.node == "replan"]
+    assert replanned.state == "succeeded"
+    assert [(one.agent_run_id, one.reason, one.nodes, one.at_fault) for one in result.rejected] == [
+        (replanned.agent_run_id, "capability_not_given", nodes, nodes)
+    ]
+    assert result.status != "completed" or result.plan != result.investigation
+    turned = [
+        line.event.agent_run_id
+        for line in SqliteUsageStore(here.state / USAGE_FILE).events(
+            Scope("acme"), run_id=result.run_id
+        )
+        if line.event.kind == "answer_rejected"
+    ]
+    assert turned == [replanned.agent_run_id]
+    for word in words_of(again):
+        assert word not in result.canonical_json(), word
+
+
+def test_a_dispatch_s_broker_offers_only_what_its_size_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a dispatch runs, the operator gives back a tool its terms did not count and takes
+    one away that they did: its broker offers neither (ADR 0029)."""
+    terms = _terms_of_desks(monkeypatch)
+    made = executing.Executor._tool_terms
+    taken: list[str] = []
+
+    def changed(self: Executor, run: Any, policy: Any) -> Any:
+        now = made(self, run, policy)
+        if not now.rules:
+            return now
+        rules = {name: rule for name, rule in now.rules.items() if name not in taken}
+        rules["Atlassian__givenBack"] = next(iter(now.rules.values()))
+        return replace(now, rules=rules)
+
+    person = gateway(PERSON, deferred=True)
+    with http(person, None) as url:
+        here = machine(tmp_path, person=url)
+        submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+        here.run(submitted.run_id)
+        result = here.served.result(submitted.run_id)
+        run = here.served.status(submitted.run_id)
+    assert result.status == "completed", (result.blockers, result.error)
+    [held] = terms
+    counted = set(held().rules)
+    assert counted and "Atlassian__givenBack" not in counted
+    taken.append(sorted(counted)[0])
+    monkeypatch.setattr(executing.Executor, "_tool_terms", changed)
+    assert set(held().rules) == counted - set(taken)
+    assert run.run_id == submitted.run_id

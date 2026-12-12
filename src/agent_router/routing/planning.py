@@ -56,7 +56,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, get_args
 
 from ..config.repository import GitError, files
 from ..config.resolve import RunConfiguration
@@ -70,10 +70,11 @@ from ..contracts.base import (
     risk_rank,
 )
 from ..contracts.dispatch import DispatchTerms
-from ..contracts.evaluation import EvalRequest
+from ..contracts.evaluation import EvalInput, EvalRequest, RoleCapabilities
 from ..contracts.identity import RunIdentity
 from ..contracts.plan import (
     ExecutionPlan,
+    NodeRole,
     NodeRouting,
     PlanLimits,
     PlanNode,
@@ -82,11 +83,12 @@ from ..contracts.plan import (
     covered,
     owed,
     parts,
+    shape,
     split,
 )
 from ..contracts.project import EffectivePolicy
 from ..contracts.redaction import redact
-from ..contracts.result import Blocker, BlockerCode
+from ..contracts.result import Blocker, BlockerCode, RejectionReason
 from ..contracts.risk import RiskAssessment, RiskSubject
 from ..contracts.run import PLANNER_TRIES, REPLAN
 from ..contracts.task import TaskContext, TaskRequest
@@ -106,7 +108,18 @@ from ..intake.classify import (
     shown,
 )
 from ..intake.context import bound
-from .route import SIDES, Need, Routed, Signals, Tokens, allowed, caller, route, side
+from .route import (
+    SIDES,
+    Need,
+    Routed,
+    Signals,
+    Tokens,
+    allowed,
+    caller,
+    route,
+    side,
+    tools_handed,
+)
 
 #: The node the router adds when the policy demands a review the plan does not have.
 REVIEW_NODE = "review"
@@ -127,7 +140,8 @@ class Planned:
     plan: ExecutionPlan | None
     routes: dict[str, Routed]
     blockers: tuple[Blocker, ...] = ()
-    #: Each planner's proposal that was not taken, and why, in the router's words.
+    #: Each planner's proposal that was not taken, and why, in the router's words: never a
+    #: word of the proposal (ADR 0029).
     rejected: tuple[tuple[str, str], ...] = ()
     #: The assessment of the plan itself (its subject ``plan_content``): its risk is the run's.
     assessment: RiskAssessment | None = None
@@ -329,11 +343,24 @@ def question(
 ) -> EvalRequest:
     """What a planner is shown: what a classifier is shown of the run, asked for a plan."""
     asked = shown(run, context, request, you)
+    # What each role may ask for, from the policy in force: a capability it does not give
+    # turns the plan down (``_validated``, ADR 0029).
+    given = tuple(
+        RoleCapabilities(role=role, capabilities=tuple(sorted(allowed(run.policy, Role(role)))))
+        for role in get_args(NodeRole)
+    )
     return asked.model_copy(
         update={
             "instructions": prompts.INSTRUCTIONS["planner"],
             "answer_schema": prompts.schema("planner"),
-            "input": asked.input.model_copy(update={"role": "planner", "answer": "PlanProposal"}),
+            "input": EvalInput.parse(
+                {
+                    **asked.input.model_dump(mode="json"),
+                    "role": "planner",
+                    "answer": "PlanProposal",
+                    "capabilities": [one.model_dump(mode="json") for one in given],
+                }
+            ),
         }
     )
 
@@ -793,8 +820,37 @@ def closing(nodes: Sequence[PlanNode] | Sequence[ProposedNode]) -> int:
     return CLOSING
 
 
-class _Short(str):
-    """Why a plan is turned down: the run has not the dispatches it takes (``budget_exhausted``)."""
+#: The reasons that are the budget's: the run has not the dispatches the plan takes
+#: (``budget_exhausted``).
+_SHORT: frozenset[RejectionReason] = frozenset(
+    {"more_nodes_than_the_budget", "more_dispatches_than_left"}
+)
+
+
+@dataclass(frozen=True)
+class Rejection:
+    """Why the router did not take a planner's answer (ADR 0029): one of its own codes, and
+    ``why`` in its own words. Nothing of what the answer says is in either: a node's ID or
+    title and a capability's name are the planner's words, and only how many there were is
+    said."""
+
+    reason: RejectionReason
+    why: str
+    #: How many nodes the answer proposed; 0 when it is no plan.
+    nodes: int = 0
+    #: How many of them the reason is about; 0 when it is about the answer as a whole.
+    at_fault: int = 0
+    #: How many capabilities its nodes ask for that the policy does not give their roles.
+    capabilities: int = 0
+
+
+#: An answer that is no plan in the contract: not JSON, not valid for the schema, or not a
+#: graph of nodes (a dependency on no node, a cycle, an ID twice or the router's own).
+NOT_A_PLAN = Rejection("not_a_plan", "its answer is no plan in the contract")
+
+#: Told of each answer of a planner the router did not take, with the model that gave it,
+#: when it is turned down and before another planner is asked.
+TurnedDown = Callable[[str, Rejection], None]
 
 
 def _split_edits(proposal: PlanProposal) -> str | None:
@@ -837,6 +893,26 @@ def _split_edits(proposal: PlanProposal) -> str | None:
     return None
 
 
+def _not_given(proposal: PlanProposal, policy: EffectivePolicy) -> Rejection | None:
+    """Why a proposal whose nodes ask for capabilities the policy does not give their roles is
+    turned down whole (ADR 0029), or ``None``. Every node is looked at, so the record says how
+    many ask for what: by count alone, as the names are the planner's."""
+    beyond = [set(node.capabilities) - allowed(policy, Role(node.role)) for node in proposal.nodes]
+    if not any(beyond):
+        return None
+    proposed = len(proposal.nodes)
+    at_fault = sum(1 for one in beyond if one)
+    names = len(set().union(*beyond))
+    return Rejection(
+        "capability_not_given",
+        f"{at_fault} of its {proposed} nodes ask for capabilities the policy does not "
+        f"give their role ({names} not given)",
+        nodes=proposed,
+        at_fault=at_fault,
+        capabilities=names,
+    )
+
+
 def _validated(
     proposal: PlanProposal,
     *,
@@ -852,7 +928,7 @@ def _validated(
     left: Decimal | None = None,
     places: int | None = None,
     investigated: frozenset[str] = frozenset(),
-) -> tuple[ExecutionPlan | None, dict[str, Routed], str | None]:
+) -> tuple[ExecutionPlan | None, dict[str, Routed], Rejection | None]:
     """The plan a proposal becomes, its routes, or why it is turned down.
 
     ``left`` is what the run may still spend, when the router's own questions
@@ -864,18 +940,14 @@ def _validated(
     no review the router adds takes. A plan that is only returned is not held to
     them: a run that executes it has its own."""
     terms = run.terms
-    for node in proposal.nodes:
-        beyond = sorted(set(node.capabilities) - allowed(run.policy, Role(node.role)))
-        if beyond:
-            return (
-                None,
-                {},
-                f"node '{node.id}' asks for capabilities the policy does not give: {beyond}",
-            )
+    proposed = len(proposal.nodes)
+    not_given = _not_given(proposal, run.policy)
+    if not_given is not None:
+        return None, {}, not_given
     if run.one_step:
-        why = _split_edits(proposal)
-        if why is not None:
-            return None, {}, why
+        split_up = _split_edits(proposal)
+        if split_up is not None:
+            return None, {}, Rejection("split_outside_a_repository", split_up, nodes=proposed)
     demanded = run.policy.controls(risk)[0]
     full = _with_review(proposal, demanded, investigated)
     allows = run.policy.budget.max_agent_runs
@@ -884,7 +956,11 @@ def _validated(
         return (
             None,
             {},
-            _Short(f"the plan has {len(full.nodes)} nodes; the budget allows {allows} dispatches"),
+            Rejection(
+                "more_nodes_than_the_budget",
+                f"the plan has {len(full.nodes)} nodes; the budget allows {allows} dispatches",
+                nodes=proposed,
+            ),
         )
     after = closing(full.nodes)
     if places is not None and identity.mode == "execute" and len(full.nodes) + after > places:
@@ -899,9 +975,11 @@ def _validated(
         return (
             None,
             {},
-            _Short(
+            Rejection(
+                "more_dispatches_than_left",
                 f"the plan has {len(full.nodes)} nodes{diff}; the run has {max(places, 0)} of "
-                f"the {allows} dispatches the budget allows left"
+                f"the {allows} dispatches the budget allows left",
+                nodes=proposed,
             ),
         )
     consent = request.budget is not None and request.budget.max_cost_usd > 0
@@ -924,9 +1002,33 @@ def _validated(
         return (
             None,
             routes,
-            f"one attempt of every node is estimated at {total} USD, over {ceiling}",
+            Rejection(
+                "over_the_ceiling",
+                f"one attempt of every node is estimated at {total} USD, over {ceiling}",
+                nodes=proposed,
+            ),
         )
     limits = PlanLimits.from_policy(run.policy)
+    try:
+        depth, fan_out = shape(full.nodes)
+    except ValueError:
+        return None, routes, NOT_A_PLAN
+    if (
+        len(full.nodes) > limits.max_nodes
+        or fan_out > limits.max_fan_out
+        or depth > limits.max_depth
+    ):
+        return (
+            None,
+            routes,
+            Rejection(
+                "over_the_plan_limits",
+                f"the plan has {len(full.nodes)} nodes, a fan-out of {fan_out} and a depth of "
+                f"{depth}; the policy allows {limits.max_nodes}, {limits.max_fan_out} and "
+                f"{limits.max_depth}",
+                nodes=proposed,
+            ),
+        )
     why = ADDED[split(full.nodes)]
     routing = {
         node_id: _routing(routed, terms, why if node_id in added else None)
@@ -964,8 +1066,9 @@ def _validated(
                 routing=routing,
                 estimates=estimates,
             )
-    except ValueError as invalid:
-        return None, routes, str(invalid).splitlines()[0][:300]
+    except ValueError:
+        # What the contract says of it may quote the planner: the router's words alone.
+        return None, routes, NOT_A_PLAN
     return plan, routes, None
 
 
@@ -990,7 +1093,7 @@ def _unrouted(plan: ExecutionPlan, routes: dict[str, Routed]) -> tuple[Blocker, 
 class _Settled:
     plan: ExecutionPlan | None
     routes: dict[str, Routed] = field(default_factory=dict)
-    why: str | None = None
+    why: Rejection | None = None
     assessment: RiskAssessment | None = None
 
 
@@ -1051,7 +1154,11 @@ def _settled(
         if origin[0] == "direct" or risk_rank(RiskLevel(judged.effective.risk)) <= risk_rank(risk):
             # A direct plan is one node at the risk it was asked at, or it is not direct.
             return _Settled(plan, routes, None, judged)
-    return _Settled(None, {}, "the plan's risk did not settle")
+    return _Settled(
+        None,
+        {},
+        Rejection("risk_unsettled", "the plan's risk did not settle", nodes=len(proposal.nodes)),
+    )
 
 
 def _apart(proposal: PlanProposal, taken: frozenset[str]) -> PlanProposal:
@@ -1113,6 +1220,7 @@ def make_plan(
     places: Callable[[RunConfiguration], int | None] | None = None,
     investigation: ExecutionPlan | None = None,
     reached: RiskAssessment | None = None,
+    turned_down: TurnedDown | None = None,
 ) -> Planned:
     """The plan of a run. ``run`` is refreshed for it; ``ask`` asks a planner (never in direct).
 
@@ -1151,6 +1259,11 @@ def make_plan(
 
     Raises ``ValueError`` when the pin, identity, request and context are not of
     one run, or the assessment is of another run or subject.
+
+    ``turned_down`` is told of each planner's answer the router does not take,
+    with why in its own codes and words (``Rejection``), before another planner
+    is asked: the caller records it (ADR 0029). ``Planned.rejected`` and the
+    blocker say the same words, never the planner's.
     """
     bound(run, identity, request, context)
     if assessment.run_id != identity.run_id:
@@ -1203,7 +1316,8 @@ def make_plan(
             places=places(run) if places is not None else None,
         )
         if found.plan is None:
-            blocker = Blocker(code="budget_exhausted", message=(found.why or "no plan")[:500])
+            said = found.why.why if found.why is not None else "no plan"
+            blocker = Blocker(code="budget_exhausted", message=said[:500])
             return Planned(None, found.routes, (blocker,))
         assert found.assessment is not None
         settled = RiskLevel(found.assessment.effective.risk)
@@ -1266,7 +1380,11 @@ def make_plan(
                 break
             asked = question(run, context, request, planner.model)
             assert planner.tokens is not None
-            if not fits(asked, context) or handed(asked) <= planner.tokens.input:
+            chosen = run.terms.registry.get(planner.model)
+            assert chosen is not None
+            # The question and what its client is handed for the run's tools (ADR 0029).
+            reads = handed(asked) + tools_handed(run.terms, chosen, Role.PLANNER)
+            if not fits(asked, context) or reads <= planner.tokens.input:
                 break
             # Every byte may be a token: more than the dispatch may read on this model.
             rejected.append((planner.model, "the question is more than it can be held to read"))
@@ -1308,10 +1426,22 @@ def make_plan(
         tried += 1
         offered = read(answer, model)
         if offered is None:
-            rejected.append((model, "no plan in the contract"))
+            rejected.append((model, NOT_A_PLAN.why))
+            if turned_down is not None:
+                turned_down(model, NOT_A_PLAN)
             failed = model
             continue
-        if again and not any(Role(node.role) in WRITING_ROLES for node in offered.nodes):
+        readers_only = not any(Role(node.role) in WRITING_ROLES for node in offered.nodes)
+        not_given = _not_given(offered, run.policy) if again and readers_only else None
+        if not_given is not None:
+            # A reader that asks for what its role is not given turns the answer down like any
+            # other plan's node (ADR 0029): it is no "unchanged".
+            rejected.append((model, not_given.why))
+            if turned_down is not None:
+                turned_down(model, not_given)
+            failed = model
+            continue
+        if again and readers_only:
             # Shown the reports, it changes nothing: they answer, and its readers never run,
             # so nothing of theirs is routed, priced or held to the run's places.
             return Planned(None, {}, (), tuple(rejected), unchanged=True)
@@ -1341,8 +1471,11 @@ def make_plan(
                 run.policy,
                 run.terms,
             )
-        rejected.append((model, found.why or "not a plan"))
-        short = short or isinstance(found.why, _Short)
+        why = found.why or NOT_A_PLAN
+        rejected.append((model, why.why))
+        if turned_down is not None:
+            turned_down(model, why)
+        short = short or why.reason in _SHORT
         failed = model
     message = "; ".join(f"{model}: {why}" for model, why in rejected) or "no planner gave a plan"
     # A plan the run had no dispatches for: the budget is why there is none.

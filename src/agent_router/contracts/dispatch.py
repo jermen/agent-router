@@ -14,6 +14,7 @@ from typing import Literal
 from .base import RiskLevel, Role, Sensitivity, UseMode, sensitivity_rank
 from .project import EffectivePolicy
 from .registry import ExclusionReason, ModelEntry, ModelRegistry
+from .run import PROFILE_FOR_ROLE
 
 #: Why a dispatch may not happen: the model may not have the data, is not
 #: qualified for the work, is not a registered fallback, or would start billing
@@ -54,6 +55,15 @@ class DispatchTerms:
     in_force: ModelRegistry | None = None
     #: Models whose native login the machine cannot use at the moment.
     unbound: frozenset[str] = frozenset()
+    #: By child profile, the canonical names of the tools a dispatch of it is given, as the
+    #: configuration says (``config.resolve``): what it is handed of them counts in its size
+    #: (ADR 0029). A profile that is not listed is given none.
+    tools: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    def given(self, role: Role) -> tuple[str, ...]:
+        """The tools a dispatch of the role is given, by their canonical names."""
+        profile = PROFILE_FOR_ROLE[role]
+        return next((names for name, names in self.tools if name == profile), ())
 
     def _registries(self) -> tuple[ModelRegistry, ...]:
         pinned = (self.registry,)

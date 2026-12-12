@@ -58,11 +58,12 @@ from agent_router.contracts.dispatch import DispatchTerms
 from agent_router.contracts.identity import RunIdentity
 from agent_router.contracts.lifecycle import Caller, Grant, GrantedWorkspace, ReferenceStore
 from agent_router.contracts.registry import CostModel, ModelRegistry
-from agent_router.contracts.result import Answer, CostSummary
+from agent_router.contracts.result import Answer, CostSummary, RejectedAnswer
 from agent_router.contracts.run import AgentRun
 from agent_router.contracts.task import BudgetHint, ClientInfo
 from agent_router.contracts.telemetry import (
     MAX_DISPATCH_TOKENS,
+    AnswerRejected,
     Governing,
     QuotaObservation,
     UsageEvent,
@@ -1736,6 +1737,37 @@ def test_the_operator_closes_what_is_open_on_old_runs_of_their_scope(store: Usag
     assert store.prune(ACME, later).runs == 1
 
 
+def test_a_run_ended_when_its_result_says_however_late_its_end_is_recorded(
+    store: UsageStore,
+) -> None:
+    """A run's end recorded days after its result (by the next start's ``reconcile``), and
+    after something else was recorded of the run, is still the run's end for a cutoff by age:
+    pruning and the operator's close-out count it alike (ADR 0029). The log's own times stay
+    as they were written."""
+    bench = Bench(store)
+    billed = _metered(1, node="a", state="failed", error="timeout")
+    lost = _metered(2, node="b", state="failed", error="timeout")
+    for run in (billed, lost):
+        bench.reserve(run)
+        bench.settle(run)
+    ended = NOW + timedelta(minutes=5)  # the result's ``finished_at``
+    # A bill for one of its dispatches arrives two days on, before its end is recorded.
+    charged = Cost(basis="measured", usd=_usd("0.0031"))
+    bench.budgets.reconcile(RUN, billed.agent_run_id, charged, NOW + timedelta(days=2))
+    bench.finish(after=timedelta(days=1))
+    account = bench.budgets.account(RUN)
+    # Recorded after the bill, which is later than it was asked for: the log's times only
+    # go forward.
+    assert account.ended is not None and account.ended.at == NOW + timedelta(days=2)
+    assert account.ended.event.finished_at == ended
+    day = NOW + timedelta(days=1)
+    assert store.ended(ACME, ended) == []
+    assert store.ended(ACME, day) == [RUN]
+    later = NOW + timedelta(days=4)
+    assert bench.budgets.close_out(ACME, day, OWNER, later) == [(RUN, lost.agent_run_id)]
+    assert store.prune(ACME, day).runs == 1
+
+
 def test_a_late_bill_does_not_stop_the_other_amounts_from_being_closed(
     store: UsageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2536,3 +2568,122 @@ def test_a_store_that_cannot_be_written_is_refused_when_it_is_opened(tmp_path: P
     empty.parent.mkdir(mode=0o700)
     empty.touch(mode=0o400)
     _refused_as_found(empty, "the usage store cannot be opened for writing")
+
+
+def test_an_answer_the_router_did_not_take_is_recorded_once_by_reason_and_counts(
+    store: UsageStore,
+) -> None:
+    """Of a dispatch settled as it answered, by the router's reason and counts and nothing it
+    said (ADR 0029): its role and model are the hold's, it is recorded once, and metrics and
+    reports count it by reason."""
+    bench = Bench(store)
+    answered = _metered(1, cost=_measured("0.0020"))
+    bench.reserve(answered)
+    # Nothing ended yet: there is no answer to turn down.
+    with pytest.raises(BudgetError, match="settled with this record"):
+        bench.budgets.reject(RUN, answered, "not_a_plan", NOW)
+    bench.settle(answered)
+    # Another record is not the one it was settled with.
+    with pytest.raises(BudgetError, match="settled with this record"):
+        bench.budgets.reject(RUN, _engine(answered, "kimi-other"), "not_a_plan", NOW)
+    counts = {"nodes": 4, "at_fault": 4, "capabilities": 5}
+    bench.budgets.reject(RUN, answered, "capability_not_given", NOW, **counts)
+    # Once: asked again, nothing more is recorded; asked for another reason or with other
+    # counts, it is refused, and the first stands.
+    bench.budgets.reject(RUN, answered, "capability_not_given", NOW, **counts)
+    with pytest.raises(BudgetError, match="another reason"):
+        bench.budgets.reject(RUN, answered, "not_a_plan", NOW)
+    with pytest.raises(BudgetError, match="another reason"):
+        bench.budgets.reject(
+            RUN, answered, "capability_not_given", NOW, nodes=4, at_fault=4, capabilities=6
+        )
+    turned = [one.event for one in bench.events() if one.event.kind == "answer_rejected"]
+    assert [one.model_dump(mode="json") for one in turned] == [
+        {
+            "kind": "answer_rejected",
+            "agent_run_id": answered.agent_run_id,
+            "role": "implementer",
+            "model": "kimi-coder",
+            "reason": "capability_not_given",
+            **counts,
+            "decided_at": None,
+        }
+    ]
+    hold = bench.budgets.account(RUN).hold(answered.agent_run_id)
+    assert hold is not None and hold.rejected == turned[0]
+    # A hold says why its own dispatch's answer was turned down, and no other's.
+    stranger = {**hold.rejected.model_dump(mode="json"), "agent_run_id": "arun_" + "1" * 32}
+    with pytest.raises(ValidationError, match="its own dispatch"):
+        type(hold).parse({**hold.model_dump(mode="json"), "rejected": stranger})
+    # A dispatch that failed gave no answer to turn down.
+    failed = _metered(2, "second", state="failed", error="timeout")
+    bench.reserve(failed)
+    bench.settle(failed)
+    with pytest.raises(BudgetError, match="did not succeed"):
+        bench.budgets.reject(RUN, failed, "not_a_plan", NOW)
+    # Counts that are not those of the reason are no record.
+    other = _metered(3, "third", cost=_measured("0.0010"))
+    bench.reserve(other)
+    bench.settle(other)
+    for reason, wrong in (
+        ("not_a_plan", {"nodes": 2}),
+        ("capability_not_given", {"nodes": 2}),
+        ("capability_not_given", {"nodes": 2, "at_fault": 1}),
+        ("over_the_ceiling", {"nodes": 2, "at_fault": 1, "capabilities": 1}),
+        ("capability_not_given", {"nodes": 1, "at_fault": 2, "capabilities": 1}),
+    ):
+        with pytest.raises(ValidationError):
+            bench.budgets.reject(RUN, other, reason, NOW, **wrong)  # type: ignore[arg-type]
+    assert sum(1 for one in bench.events() if one.event.kind == "answer_rejected") == 1
+    assert (
+        total(
+            store,
+            "agent_router_answers_rejected_total",
+            reason="capability_not_given",
+            role="implementer",
+            model="kimi-coder",
+        )
+        == 1
+    )
+    # A result names the answers turned down of its own dispatches that succeeded.
+    named = {"role": "implementer", "model": "kimi-coder", "reason": "not_a_plan"}
+    named.update(nodes=0, at_fault=0)
+    document = json.loads(bench.result().canonical_json())
+    taken = TaskResult.parse(
+        {**document, "rejected": [{**named, "agent_run_id": answered.agent_run_id}]}
+    )
+    assert [one.agent_run_id for one in taken.rejected] == [answered.agent_run_id]
+    with pytest.raises(ValidationError, match="an answer turned down is of a dispatch"):
+        TaskResult.parse({**document, "rejected": [{**named, "agent_run_id": failed.agent_run_id}]})
+    bench.finish()
+    (row,) = report.runs(bench.events())
+    assert row.as_dict()["answers_rejected"] == {"capability_not_given": 1}
+    (kind,) = report.by_task_class(bench.events())
+    assert kind.as_dict()["answers_rejected"] == {"capability_not_given": 1}
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "split_outside_a_repository",
+        "more_nodes_than_the_budget",
+        "more_dispatches_than_left",
+        "over_the_ceiling",
+        "over_the_plan_limits",
+        "risk_unsettled",
+    ],
+)
+def test_an_answer_turned_down_whole_is_of_a_plan_with_a_node(reason: str) -> None:
+    """Every reason but ``not_a_plan`` is of a proposal in the contract, which has a node at
+    least: neither record of it counts none (ADR 0029)."""
+    said = {
+        "agent_run_id": "arun_" + "1" * 32,
+        "role": "planner",
+        "model": "claude-sonnet",
+        "reason": reason,
+        "at_fault": 0,
+    }
+    for contract, extra in ((RejectedAnswer, {}), (AnswerRejected, {"kind": "answer_rejected"})):
+        assert contract.parse({**said, **extra, "nodes": 1}).nodes == 1
+        with pytest.raises(ValidationError, match="any other has some"):
+            contract.parse({**said, **extra, "nodes": 0})

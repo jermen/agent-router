@@ -162,6 +162,14 @@ def _instant(moment: datetime | None) -> datetime | None:
     return None if moment is None else utc(moment)
 
 
+def _run_ended(event: UsageEvent) -> datetime:
+    """When the run of a ``run_finished`` event ended: as its result says, or, for a record
+    without it, when the log recorded its end; never after that (ADR 0029). Pruning and
+    close-out go by it."""
+    finished = getattr(event.event, "finished_at", None)
+    return event.at if finished is None else min(utc(finished), event.at)
+
+
 def _cohort(
     events: Sequence[UsageEvent],
     since: datetime | None,
@@ -277,7 +285,7 @@ class MemoryUsageStore:
                     for event in self._events
                     if event.run_id is not None
                     and event.event.kind == "run_finished"
-                    and event.at < before
+                    and _run_ended(event) < before
                     and scope.covers(event.tenant, event.project)
                 )
             )
@@ -325,7 +333,7 @@ class MemoryUsageStore:
                 for event in self._events
                 if event.run_id is not None
                 and event.event.kind == "run_finished"
-                and event.at < before
+                and _run_ended(event) < before
                 and scope.covers(event.tenant, event.project)
             }
             kept_open = {
@@ -756,12 +764,21 @@ class SqliteUsageStore:
     @staticmethod
     def _ended(db: sqlite3.Connection, scope: Scope, before: datetime) -> list[str]:
         clauses, values = SqliteUsageStore._scoped(scope)
+        # By when each run ended (``_run_ended``), which its event says: the time of a record
+        # is when the log was written, and a run's end may be written days after it.
         query = (
-            f"SELECT run_id FROM events WHERE {' AND '.join(clauses)} "  # noqa: S608
-            "AND kind = 'run_finished' AND at < ? AND run_id IS NOT NULL ORDER BY seq"
+            f"SELECT body FROM events WHERE {' AND '.join(clauses)} "  # noqa: S608
+            "AND kind = 'run_finished' AND run_id IS NOT NULL ORDER BY seq"
         )
-        found = db.execute(query, (*values, _stamp(before)))
-        return list(dict.fromkeys(run_id for (run_id,) in found))
+        moment = utc(before)
+        found = (UsageEvent.parse(body) for (body,) in db.execute(query, values))
+        return list(
+            dict.fromkeys(
+                event.run_id
+                for event in found
+                if event.run_id is not None and _run_ended(event) < moment
+            )
+        )
 
     def ended(self, scope: Scope, before: datetime) -> list[str]:
         with self._open() as db:

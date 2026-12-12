@@ -33,7 +33,15 @@ from .api import (
 )
 from .base import MAX_DISPATCHES, WRITING_ROLES, Mode, Revision, Role, Slug, accepted_part
 from .identity import ConfigVersions, Lineage, Principal, RunIdentity, WorkspaceRef
-from .result import ActionKey, Blocker, CostSummary, ExternalAction, GateDecision, TaskResult
+from .result import (
+    ActionKey,
+    Blocker,
+    CostSummary,
+    ExternalAction,
+    GateDecision,
+    RejectedAnswer,
+    TaskResult,
+)
 from .review import ReviewResult
 from .run import AgentRun, NormalizedError
 from .task import TaskRequest
@@ -85,6 +93,11 @@ class LedgerError(Exception):
     def __init__(self, code: ErrorCode, message: str) -> None:
         self.code = code
         super().__init__(message)
+
+
+class LedgerRefused(LedgerError):
+    """What the ledger holds refuses the write, and would again: it is not a store that failed,
+    and the same write is not made again (ADR 0029)."""
 
 
 @dataclass(frozen=True)
@@ -183,6 +196,15 @@ class _State:
     keys: dict[tuple[str, str, str], str] = field(default_factory=dict)
 
 
+def _holds(read: Callable[[Any], TaskResult], document: Mapping[str, Any]) -> bool:
+    """Whether a result is one without the answers it says were turned down."""
+    try:
+        read({**document, "rejected": []})
+    except ValidationError:
+        return False
+    return True
+
+
 class ReferenceLedger:
     """Single-threaded reference implementation of ``Ledger``.
 
@@ -199,6 +221,7 @@ class ReferenceLedger:
         retention: timedelta = timedelta(days=7),
         state: _State | None = None,
         reviews: Callable[[str], Iterable[ReviewResult]] | None = None,
+        rejected: Callable[[str], Iterable[RejectedAnswer]] | None = None,
     ) -> None:
         self._authority = authority
         self._versions = versions
@@ -207,6 +230,9 @@ class ReferenceLedger:
         self._state = state if state is not None else _State()
         # The reviews kept beside a run, by run id: what a result the ledger writes keeps.
         self._reviews = reviews or (lambda _: ())
+        # The answers of a run's dispatches the router did not take, kept beside the run, by run
+        # id (ADR 0029): what a result the ledger writes says of them.
+        self._rejected = rejected or (lambda _: ())
 
     # --- task interface ----------------------------------------------------------------------
 
@@ -430,9 +456,10 @@ class ReferenceLedger:
         (the ledger's own result; for a write into the working tree, the offered one
         when it says so, blocked by the uncertainty, so the person keeps the patch
         and what the tree showed),
-        the external actions and the cost in the stored result are the ledger's
-        own, and its gate decision and dispatches are exactly the ones the ledger
-        holds: none left out, none added, none changed. A run whose write into the
+        the external actions, the cost and the answers turned down (ADR 0029) in
+        the stored result are the ledger's own, and its gate decision and
+        dispatches are exactly the ones the ledger holds: none left out, none
+        added, none changed. A run whose write into the
         working tree began is ended only with its delivery.
 
         ``recorded``: the run is ended after a restart, by a gate decision on
@@ -487,15 +514,26 @@ class ReferenceLedger:
                     ErrorCode.INTERNAL, "the result leaves out the delivery the run began"
                 )
             read = TaskResult.recorded if recorded and decided is not None else TaskResult.parse
+            turned_down = self._turned_down(run)
+            document = {
+                **result.model_dump(mode="json"),
+                "external_actions": self._reported(run),
+                "cost": _cost(run.agent_runs.values()),
+            }
             try:
                 stored = read(
-                    {
-                        **result.model_dump(mode="json"),
-                        "external_actions": self._reported(run),
-                        "cost": _cost(run.agent_runs.values()),
-                    }
+                    {**document, "rejected": [one.model_dump(mode="json") for one in turned_down]}
                 )
             except ValidationError as error:
+                if turned_down and _holds(read, document):
+                    # Only what was kept beside the run contradicts it: an answer the result
+                    # took is noted as turned down. Offered again, it is refused again.
+                    raise LedgerRefused(
+                        ErrorCode.INTERNAL,
+                        "the result takes an answer the run noted as turned down ("
+                        + ", ".join(one.agent_run_id for one in turned_down)
+                        + ")",
+                    ) from error
                 if not uncertain:
                     raise LedgerError(
                         ErrorCode.INTERNAL, "the result contradicts the run's external actions"
@@ -748,10 +786,27 @@ class ReferenceLedger:
             error=error,
             blockers=blockers,
             reviews=tuple(reviews),
+            rejected=self._turned_down(run),
             external_actions=tuple(ExternalAction.parse(a) for a in self._reported(run)),
             deployed=False,
             finished_at=now,
         )
+
+    def _turned_down(self, run: _Run) -> tuple[RejectedAnswer, ...]:
+        """The answers the router did not take, as kept beside the run (ADR 0029): of a dispatch
+        it recorded as succeeded, on that model and in that role, in the order of the
+        dispatches."""
+        kept: dict[str, RejectedAnswer] = {}
+        for answer in self._rejected(run.identity.run_id):
+            done = run.agent_runs.get(answer.agent_run_id)
+            if (
+                done is not None
+                and done.state == "succeeded"
+                and done.role is answer.role
+                and done.model.registry_id == answer.model
+            ):
+                kept.setdefault(answer.agent_run_id, answer)
+        return tuple(kept[key] for key in run.agent_runs if key in kept)
 
     def _terminate(self, run: _Run, result: TaskResult, now: datetime) -> None:
         run.state = RunState(result.status)

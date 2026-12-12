@@ -2,6 +2,9 @@
 
 Status: accepted (TCD-68). Amended by ADR 0025 (TCD-95): an executed plan of readers
 is followed once by a second planner shown what they reported, and needs a dispatch for it.
+Amended by ADR 0029 (TCD-106): a planner is told the capabilities each role may ask for; an
+answer turned down is recorded by reason; a dispatch's size counts what its client is handed
+for its tools.
 
 ## Context
 
@@ -178,7 +181,20 @@ again, until it is made at the risk its own assessment gives; that assessment
 comes with it (`Planned.assessment`) and a schedule is made from it. A
 planner's question that is larger than the dispatch may read (every byte may
 be a token) is not asked. A proposal turned down is kept with the reason
-(`Planned.rejected`). Nothing a planner writes sets a model, a limit, a
+(`Planned.rejected`).
+
+*Amended by ADR 0029 (TCD-106), 2026-12-12.* A planner is shown, for each role a
+node may have, the capabilities the policy in force gives it, and a node that
+asks for another still turns the whole plan down, a planner's asked again after
+its readers too: readers alone that ask for one are no answer "unchanged". Each answer turned down is
+told to the caller by one of the router's reasons and counts
+(`planning.Rejection`), which records it in the usage log (`answer_rejected`),
+the run's progress and its result (`TaskResult.rejected`); `Planned.rejected`
+and the blocker say the same words, never a node's ID or a capability's name.
+What a dispatch's client is handed for the run's tools before it reads
+anything (`tools.handed`) counts with its question or prompt, every byte a
+token: in routing (`route.tools_handed`), in the choice of a planner, in the
+router's own dispatch and at a worker's launch. Nothing a planner writes sets a model, a limit, a
 budget or the mode: they are not fields of a proposal.
 
 ### The schedule decides, `drive` carries out

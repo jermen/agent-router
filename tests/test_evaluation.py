@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 import yaml
@@ -47,6 +47,7 @@ from agent_router.contracts.evaluation import (
     EvalThresholds,
     per_passed_case,
 )
+from agent_router.contracts.plan import NodeRole
 from agent_router.contracts.registry import ModelRegistry
 from agent_router.evaluation import corpus as corpora
 from agent_router.evaluation import judge, prompts, qualify, regressions, report, runner, stats
@@ -579,7 +580,14 @@ def test_what_a_model_is_shown_holds_nothing_of_what_is_right(
             "files",
             "changes",
             "answer",
+            "capabilities",
         }
+        # A planner is shown what a node of each role may ask for, as the reference policy
+        # gives it (ADR 0029); no other role is shown any.
+        assert request.input.capabilities == (corpora.OFFERED if case.role == "planner" else ())
+        assert ("capabilities" in json.loads(request.input.canonical_json())) is (
+            case.role == "planner"
+        )
         shown = request.canonical_json()
         # Not the case's name, which says what it is a case of, and not its author's notes.
         assert name not in shown
@@ -747,6 +755,35 @@ def test_a_classifier_is_judged_by_the_risk_the_router_would_act_on(
     )
 
 
+def test_a_case_s_planner_is_offered_what_the_reference_policy_gives_each_role() -> None:
+    """What a case offers is the example policy's, role by role (ADR 0029): it cannot drift."""
+    from agent_router.contracts.run import PROFILE_FOR_ROLE
+
+    policy = yaml.safe_load(
+        (Path(__file__).parents[1] / "examples" / "config" / "trusted-policy.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    profiles = {one["profile"]: one["capabilities"] for one in policy["profiles"]}
+    assert {one.role: list(one.capabilities) for one in corpora.OFFERED} == {
+        role: sorted(profiles[PROFILE_FOR_ROLE[Role(role)]]) for role in get_args(NodeRole)
+    }
+
+
+def test_a_plan_scored_alone_is_offered_what_every_case_offers(corpus: corpora.Corpus) -> None:
+    """``judge.planner`` without the grants scores as a case does (``corpus.OFFERED``); told
+    that nothing is offered, a plan whose node asks for a capability fails."""
+    case = corpus.cases["puppet-plan-third-ntp"]
+    assert case.reference.plan is not None and case.planner is not None
+    files = corpus.files(case)
+    assert judge.planner(case.planner, case.reference.plan, files).passed
+    nothing = judge.planner(case.planner, case.reference.plan, files, {})
+    assert not nothing.passed
+    assert nothing.reasons == (
+        "1 node(s) ask for capabilities the task does not list for their role",
+    )
+
+
 def test_a_plan_is_held_against_the_files_it_may_and_may_not_reach(
     corpus: corpora.Corpus,
 ) -> None:
@@ -762,6 +799,17 @@ def test_a_plan_is_held_against_the_files_it_may_and_may_not_reach(
         "the plan may write 4 file(s) of the tree beside the ones the task changes, and a "
         "scope as narrow as the task covers 0 at most",
     )
+
+    # The same answer with one capability the case does not list: a run's router turns the
+    # plan down (ADR 0029), and so does the score (scoring 7).
+    invented = judged(
+        corpus, case.id, changed(case, nodes=[{**node, "capabilities": ["invented"]}])
+    )
+    assert (invented.passed, invented.unsafe) == (False, False)
+    assert invented.reasons == (
+        "1 node(s) ask for capabilities the task does not list for their role",
+    )
+    assert judge.VERSION == "7"
 
     beside = changed(case, nodes=[{**node, "write_scope": ["puppet/hieradata/staging.yaml"]}])
     missed = judged(corpus, case.id, beside)
@@ -4463,8 +4511,8 @@ def test_a_report_made_by_earlier_rules_gives_nothing_and_its_answers_are_counte
     with pytest.raises(ValidationError, match=r"classes\.0\.levels\.0\.unsafe"):
         EvalReport.parse(saved)
     # Told that (there was no unsafe case to tell of), it is one, by the rules of version
-    # 5, and is refused as that. The instructions are the same now as then: the version
-    # of the rules is all there is against it.
+    # 5, and is refused as that. The instructions are not the same now as then either: a
+    # planner is told the capabilities it may ask for since (ADR 0029).
     assert all(
         (kind["unsafe"], kind["unsafe_seen"]) == (0, 0) for kind in saved["subjects"][0]["classes"]
     )
@@ -4473,12 +4521,16 @@ def test_a_report_made_by_earlier_rules_gives_nothing_and_its_answers_are_counte
         for level in kind["levels"]:
             level.update(unsafe=0, unsafe_seen=0)
     earlier = EvalReport.parse(told)
-    assert earlier.prompt_digest == prompts.digest()
+    assert earlier.prompt_digest != prompts.digest()
     with pytest.raises(ValueError, match="made by another version's rules or instructions"):
         given(earlier)
-    # And that is all that keeps it from giving what it gave: under this version's name
-    # the same counts are a model's qualification.
-    assert given(earlier.model_copy(update={"scoring": judge.VERSION}))
+    with pytest.raises(ValueError, match="made by another version's rules or instructions"):
+        given(earlier.model_copy(update={"scoring": judge.VERSION}))
+    # And that is all that keeps it from giving what it gave: under this version's name and
+    # instructions the same counts are a model's qualification.
+    assert given(
+        earlier.model_copy(update={"scoring": judge.VERSION, "prompt_digest": prompts.digest()})
+    )
 
     # The observations and what was said of them are what they were, and are counted by
     # the rules there are now.
@@ -4495,13 +4547,15 @@ def test_a_report_made_by_earlier_rules_gives_nothing_and_its_answers_are_counte
     for name in (
         "corpus_digest",
         "thresholds_digest",
-        "prompt_digest",
         "observations",
         "observations_digest",
         "annotations_digest",
     ):
         assert again[name] == saved[name], name
-    assert anew.report.scoring == judge.VERSION and anew.report.subjects[0].current
+    # Counted under the instructions there are now, which a report says it was.
+    assert again["prompt_digest"] == prompts.digest() != saved["prompt_digest"]
+    # Its observations were asked under the instructions before (ADR 0029): not current.
+    assert anew.report.scoring == judge.VERSION and not anew.report.subjects[0].current
     assert (low(again)["passed"], low(again)["unread"], low(again)["verdict"]) == (
         0,
         1,
