@@ -304,7 +304,7 @@ read by rule. A script that shortened an option writes its whole name.
 agent-router usage metrics [--dir DIR] [--project P]
 agent-router usage report [--by model|task-class] [--since T] [--until T] [--as-of T] [--json]
 agent-router usage ticket KEY [--json]
-agent-router usage log [--run RUN] [--since T] [--until T]
+agent-router usage log [--run RUN] [--since T] [--until T] [--time written|occurred]
 agent-router usage prune --older-than-days N
 agent-router usage write-off --older-than-days N
 ```
@@ -325,8 +325,12 @@ statuses, counts, models and amounts, and nothing the ticket or a model said.
 
 A report is of whole runs. `--since` and `--until` choose the runs that were
 accepted in a period, and each run comes with everything recorded about it,
-or with what was recorded before `--as-of`. `log` filters by the time of each
-event.
+or with what was recorded before `--as-of`. `log` filters by the time each
+event was written, or with `--time occurred` by when what it records happened:
+an answer turned down when it was decided, a run's end when the run ended, any
+other event when it was written. A written-time bound is compared with the
+log's time key as the releases before wrote it, which does not sort a year
+before 1000 with later ones; give such a bound with `--time occurred`.
 
 The commands serve an installation of one person: the principal the bindings
 name reads the trusted policy's tenant and the projects that policy grants to
@@ -357,6 +361,12 @@ what was found, and the message says which it is:
   without its database. There is nothing in it for the router to settle. Move
   it away, with the files beside it, or name another state directory in the
   bindings.
+
+A usage store of format 4, which the release before wrote, is not refused:
+it is brought to format 5 as it is opened, with no step by hand. That adds an
+index of run ends and changes nothing else; the ends already in the log are
+read into it at the first write-off or prune. A release before this one
+refuses the file from then on.
 
 A database restored from a backup of a running program can come with its
 write-ahead log (`usage.sqlite3-wal`). Restore the files together. The router

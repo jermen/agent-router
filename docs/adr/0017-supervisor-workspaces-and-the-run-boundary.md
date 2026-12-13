@@ -81,6 +81,15 @@ it end is owed rather than failed as `interrupted`. The supervisor ends it
 while it serves (`Executor.settle`), and the start goes on with the others
 (ADR 0029).
 
+*Amended by TCD-108, 2026-12-12.* What a run has on the host, its directory
+with the `private` and `questions` directories in it, is made only while the
+supervisor's opening of the store holds it: inside the ledger's write
+transaction, which checks that no later opening took the store over
+(`SqliteLedger.held`), and which an opening that takes it over waits for. A
+run another opening took over before that is that opening's: nothing of it is
+made here, and what follows writes through the ledger, which refuses an
+opening it no longer holds.
+
 The operator's documents are read again before every submission is pinned
 and before every refresh of a run (`ConfigStore.reload`, one at a time): a
 restriction the operator makes reaches the runs under way at their next step.

@@ -7,7 +7,7 @@ every one of them against this store as well).
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +142,28 @@ def test_a_new_opening_takes_the_store_over(tmp_path: Path) -> None:
     assert new.queued() == ()
 
 
+def test_a_note_of_an_answer_written_late_keeps_its_moment_and_not_the_runs_last_change(
+    tmp_path: Path,
+) -> None:
+    """An answer turned down is noted with when it was (ADR 0029), also when the note is
+    written after something else changed the run, a cancellation say: its progress line is
+    at that moment, and the run's ``updated_at`` stays the later change, never going back."""
+    from agent_router.ledger.store import REJECTED_NOTE
+
+    ledger = _store(tmp_path).open()
+    run_id = ledger.submit(CALLER, FALLBACK.request, NOW).run_id
+    ledger.start(run_id, NOW)
+    decided, cancelled = NOW + timedelta(seconds=1), NOW + timedelta(seconds=2)
+    ledger.cancel(CALLER, run_id, cancelled)
+    assert ledger.status(CALLER, run_id, cancelled).updated_at == cancelled
+    name = f"{REJECTED_NOTE}arun_{'1' * 32}"
+    ledger.turned_down(run_id, name, "{}", decided, "planning", "the plan was not taken")
+    status = ledger.status(CALLER, run_id, cancelled)
+    assert status.updated_at == cancelled
+    line = ledger.run(run_id).progress[-1]
+    assert (line.at, line.message) == (decided, "the plan was not taken")
+
+
 def test_no_run_is_accepted_with_the_note_of_an_answer_turned_down(tmp_path: Path) -> None:
     """The name of an answer turned down is ``turned_down``'s alone, also among the notes a run
     is accepted with: refused before the run is made, and before what accepting it calls."""
@@ -244,7 +266,7 @@ def test_a_store_of_the_format_before_the_ledger_is_refused(tmp_path: Path) -> N
     db.close()
     path.chmod(0o600)
     before = path.read_bytes()
-    with pytest.raises(UsageStoreError, match="format 3 and this release reads format 4"):
+    with pytest.raises(UsageStoreError, match="format 3 and this release reads format 5"):
         SqliteUsageStore(path)
     assert path.read_bytes() == before
 

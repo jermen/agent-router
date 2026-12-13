@@ -6577,7 +6577,8 @@ def test_a_result_that_takes_an_answer_noted_as_turned_down_is_refused_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The ledger refuses a result that takes an answer the run noted as turned down, and says
-    which; the supervisor does not offer it again, and the run is recovered as a restart
+    which: the one the result took, not the planner's whose plan was rightly turned down
+    before it. The supervisor does not offer it again, and the run is recovered as a restart
     would recover it."""
     from agent_router.ledger.store import REJECTED_NOTE
 
@@ -6615,7 +6616,15 @@ def test_a_result_that_takes_an_answer_noted_as_turned_down_is_refused_once(
         here.run(submitted.run_id)
     result = here.served.result(submitted.run_id)
     assert offers == [1]
-    assert "the result takes an answer the run noted as turned down" in caplog.text
+    planners = {
+        one.model.registry_id: one.agent_run_id for one in result.agent_runs if one.node == "plan"
+    }
+    codex = planners.pop("gpt-codex")
+    # Claude's plan was turned down before, rightly: the refusal does not name it.
+    (claude,) = planners.values()
+    assert here.ledger.read_note(submitted.run_id, f"{REJECTED_NOTE}{claude}")
+    said = f"the result takes an answer the run noted as turned down ({codex})"
+    assert said in caplog.text
     assert result.status == "failed" and result.plan is None
     assert here.budgets.account(result.run_id).ended is not None
 
@@ -6759,6 +6768,63 @@ def _taken_over(ledger: SqliteLedger) -> SqliteLedger:
     return SqliteStore(
         ledger._file, ledger._authority, ledger._versions, ledger._resolve, ledger._retention
     ).open()
+
+
+def test_a_run_is_set_up_while_its_opening_holds_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's directory, and the private and question directories in it, are made while this
+    opening holds the store, in the ledger's write transaction: no other opening can take it
+    over before each is made (ADR 0017)."""
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    directory = here.state / "runs" / submitted.run_id
+    setup = {directory, directory / "private", directory / "questions"}
+    make = Path.mkdir
+    contended: dict[str, bool] = {}
+
+    def watched(self: Path, *arguments: Any, **options: Any) -> None:
+        if self in setup:
+            other = sqlite3.connect(here.state / USAGE_FILE, timeout=0, isolation_level=None)
+            try:
+                other.execute("BEGIN IMMEDIATE")  # what ``SqliteStore.open`` takes the store with
+                other.execute("ROLLBACK")
+                contended[self.name] = False
+            except sqlite3.OperationalError:
+                contended[self.name] = True
+            finally:
+                other.close()
+        make(self, *arguments, **options)
+
+    monkeypatch.setattr(Path, "mkdir", watched)
+    here.run(submitted.run_id)
+    assert contended == {directory.name: True, "private": True, "questions": True}
+    assert here.served.result(submitted.run_id).status == "completed"
+
+
+def test_a_run_another_opening_took_over_after_its_start_is_not_set_up_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose store another opening took over between its start and its setup is that
+    opening's: this executor makes nothing of it, neither its directory nor the private and
+    question directories in it, and dispatches nothing (ADR 0017)."""
+    started = executing.Executor._started
+    others: list[SqliteLedger] = []
+
+    def taken(self: Executor, run_id: str) -> Any:
+        state = started(self, run_id)
+        others.append(_taken_over(self._ledger))
+        return state
+
+    monkeypatch.setattr(executing.Executor, "_started", taken)
+    here = machine(tmp_path)
+    submitted = here.served.submit(here.request("Fix the typo in docs/README.md."))
+    here.run(submitted.run_id)
+    assert len(others) == 1
+    assert not (here.state / "runs" / submitted.run_id).exists()
+    held = others[0].run(submitted.run_id)
+    assert held.state is RunState.RUNNING and held.agent_runs == {}
+    assert (here.repository / "docs" / "README.md").read_text().endswith("teh disks.\n")
 
 
 @pytest.mark.parametrize("taken", ["before-its-start-is-read-back", "before-its-recovery"])

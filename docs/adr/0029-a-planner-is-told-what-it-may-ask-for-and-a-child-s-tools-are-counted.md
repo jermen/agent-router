@@ -10,7 +10,9 @@ definition when it needs it). Amended by TCD-107: a run whose end the store
 does not keep ends as a restart would end it, by its hand-over, or is owed
 until it can; a result the ledger refuses fails the run with where its work
 is; a usage log record is dated inside its transaction, and a snapshot of a
-moment past waits for the writes under way.
+moment past waits for the writes under way. Amended by TCD-108: a refusal
+names the answer that contradicts the result; a note written late does not
+move the run's last change back; the raw log can be read by decision time.
 
 ## Context
 
@@ -110,6 +112,10 @@ it:
   store that failed. The name is reserved: no other writer of notes takes
   it, the one of evidence (`keep_evidence`) and the notes a run is accepted
   with (`submit`, before anything its acceptance calls) included.
+  *Amended by TCD-108, 2026-12-12.* A note written after something else
+  changed the run, a cancellation say, keeps its line of progress at when the
+  answer was turned down, and the run's last change (`updated_at`) stays the
+  later one: it never goes back.
 * **A write of the log that fails** is made again, three times, then at the
   run's end. The run's account does not end before the log has every answer
   turned down: the next start's `reconcile` makes the event, then ends the
@@ -129,6 +135,12 @@ recovered as a restart would recover it; with nothing readable it is left to
 the next start, and the supervisor raises nothing. A result that takes an
 answer the run noted as turned down is refused with that reason and not
 offered again. A result and the log say the same of each answer.
+*Amended by TCD-108, 2026-12-12.* The refusal names the answers that
+contradict the result, each tested against it on its own: the one the result
+took, not a planner's whose plan was rightly turned down before it. It names
+every answer turned down only when none contradicts the result alone. The
+usage log can be read by when an answer was turned down
+(`usage log --time occurred`, ADR 0010).
 
 *Amended by TCD-107, 2026-12-12.* A run is never left running for want of a
 moment's store, and never ends without its hand-over for one:
