@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -2072,7 +2073,8 @@ def test_a_store_of_another_format_is_refused_before_anything_is_read(tmp_path: 
 
     found, content = stamped()
     assert found == FORMAT and any("dispatch_settled" in line for line in content)
-    for other in (FORMAT + 1, FORMAT - 1):
+    # Format 4 is brought to 5 as it is opened (``_CONVERTIBLE``): one before it is refused.
+    for other in (FORMAT + 1, FORMAT - 2):
         stamped(other)
         with pytest.raises(UsageStoreError, match=f"format {other} and this release reads") as no:
             SqliteUsageStore(path)
@@ -2613,6 +2615,222 @@ def test_a_first_start_in_progress_is_waited_for(
         _refused_as_found(left, "not a usage store")
 
 
+def _format_4(directory: Path) -> Path:
+    """A store of format 4 as the release before TCD-108 (f8c283e) wrote it, with its own code
+    (``tests/data/usage-format-4.sql``, its content as SQL): what the stores of an installation
+    hold when this release first opens them."""
+    directory.mkdir(mode=0o700)
+    path = directory / USAGE_FILE
+    db = sqlite3.connect(path)
+    try:
+        db.executescript((ROOT / "tests" / "data" / "usage-format-4.sql").read_text())
+        db.execute(f"PRAGMA application_id = {APPLICATION}")
+        db.execute("PRAGMA user_version = 4")
+        db.commit()
+    finally:
+        db.close()
+    os.chmod(path, 0o600)
+    return path
+
+
+def _tables(path: Path) -> dict[str, list[tuple[Any, ...]]]:
+    """Every row of every table of a file but those of the index of run ends."""
+    db = sqlite3.connect(path)
+    try:
+        names = db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'run_ends%'"
+        ).fetchall()
+        return {name: db.execute(f'SELECT * FROM "{name}"').fetchall() for (name,) in names}
+    finally:
+        db.close()
+
+
+def _old_prune(path: Path, run_id: str) -> None:
+    """A run forgotten by a supervisor of the release before, still running: its rows go as
+    that release's ``prune`` deletes them, with nothing of this release's code."""
+    db = sqlite3.connect(path)
+    try:
+        db.execute("DELETE FROM accounts WHERE run_id = ?", (run_id,))
+        db.execute("DELETE FROM events WHERE run_id = ?", (run_id,))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_a_store_of_the_release_before_is_brought_to_its_format_as_it_is_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An installation's stores are of format 4. This release opens one as the release before
+    wrote it, with no step by hand: the transaction that opens it gives it the index of run
+    ends, and nothing it held changes. Its account and receipts are this release's: the run
+    opens again and a settlement offered again is the one it holds. The ends in its log are
+    read into the index once, at the first cutoff by age; a cutoff after that reads only the
+    ends written since, also those a supervisor of the release before, still running, writes,
+    and an end that supervisor deletes leaves the index with it. Every cutoff answers what the
+    release before answered for the same file, in its order."""
+    from agent_router.budget import store as stores
+
+    path = _format_4(tmp_path / "state")
+    before = _tables(path)
+    c1, c2, c5, c6 = (f"run_{'0' * 30}c{n}" for n in (1, 2, 5, 6))
+    #: What the release before answered for the file (``ended``), by days after NOW.
+    answered = {
+        -1: [],
+        0.01: [RUN],
+        1.5: [RUN, c5],
+        2.5: [RUN, c6, c5],
+        5: [RUN, c1, c6, c5],
+        30: [RUN, c1, c5, c6],
+    }
+    parse = stores.UsageEvent.parse
+    parsed: list[str] = []
+
+    def counted(body: str) -> UsageEvent:
+        parsed.append(body)
+        return parse(body)
+
+    monkeypatch.setattr(stores, "UsageEvent", SimpleNamespace(parse=counted))
+    again = SqliteUsageStore(path)
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("PRAGMA user_version").fetchone() == (FORMAT,)
+    finally:
+        db.close()
+    assert parsed == []  # opened without reading the log
+    assert _tables(path) == before
+    monkeypatch.setattr(stores, "UsageEvent", UsageEvent)
+    bench = Bench(again)
+    assert bench.account.outstanding
+    lost = _metered(1, state="failed", error="timeout")
+    second = _metered(2, "second", cost=_measured("0.0020"))
+    assert [hold.agent_run_id for hold in bench.account.holds] == [
+        lost.agent_run_id,
+        second.agent_run_id,
+    ]
+    assert bench.settle(second) == bench.account
+    assert _tables(path) == before
+    monkeypatch.setattr(stores, "UsageEvent", SimpleNamespace(parse=counted))
+
+    for days, runs in answered.items():
+        assert again.ended(ACME, NOW + timedelta(days=days)) == runs, days
+    assert len(parsed) == 5  # every end in the log, once
+    assert again.ended(Scope("acme", frozenset({"elsewhere"})), NOW + timedelta(days=30)) == []
+    assert len(parsed) == 5  # nothing written since: nothing read again
+    # An end a supervisor of the release before writes, still running: a row as it writes it,
+    # a week after the run ended (NOW + 5 minutes, as its result says).
+    finished = next(
+        UsageEvent.parse(row[-1]) for row in before["events"] if row[-2] == "run_finished"
+    )
+
+    written_late = finished.model_copy(update={"run_id": c2, "at": NOW + timedelta(days=7)})
+    db = sqlite3.connect(path)
+    try:
+        db.execute(
+            "INSERT INTO events (at, tenant, project, run_id, kind, body) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "2026-12-09T10:00:00.000000Z",
+                written_late.tenant,
+                written_late.project,
+                c2,
+                "run_finished",
+                written_late.canonical_json(),
+            ),
+        )
+        db.commit()
+    finally:
+        db.close()
+    assert again.ended(ACME, NOW + timedelta(minutes=6)) == [RUN, c2]
+    assert len(parsed) == 6  # that one alone
+    assert again.ended(ACME, NOW + timedelta(days=30)) == [RUN, c1, c5, c6, c2]
+    # A run that supervisor forgets leaves the index as its ends leave the log.
+    _old_prune(path, c5)
+    assert again.ended(ACME, NOW + timedelta(days=30)) == [RUN, c1, c6, c2]
+    # Asked inside a write of this thread, the cutoff is made in it; inside one through
+    # another object of the file, which it would wait for, it is refused at once.
+    with again.transaction():
+        assert again.ended(ACME, NOW + timedelta(days=30)) == [RUN, c1, c6, c2]
+    refused = pytest.raises(UsageStoreError, match="inside a write of the same store")
+    with SqliteUsageStore(path).transaction(), refused:
+        again.ended(ACME, NOW + timedelta(days=30))
+    assert len(parsed) == 6
+    # The open hold is written off, then every run is forgotten, with its ends.
+    written_off = Budgets(again).close_out(ACME, NOW + timedelta(days=30), OWNER, NOW)
+    assert [run_id for run_id, _ in written_off] == [RUN]
+    pruned = again.prune(ACME, NOW + timedelta(days=30))
+    assert (pruned.runs, pruned.kept_open) == (4, ())
+    assert again.prune(ACME, NOW + timedelta(days=30)) == Pruned(0, 0)
+    assert again.ended(ACME, NOW + timedelta(days=30)) == []
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("SELECT count(*) FROM run_ends").fetchone() == (0,)
+    finally:
+        db.close()
+
+
+def test_a_cutoff_seeks_the_ends_of_its_scope_alone(tmp_path: Path) -> None:
+    """A cutoff of some projects seeks the ends of those projects by time, and one of a whole
+    tenant the tenant's: neither reads the ends of runs outside it, also once the planner has
+    statistics of a store whose ends are all in other projects (ADR 0010)."""
+    path = tmp_path / USAGE_FILE
+    store = SqliteUsageStore(path)
+    finished = Bench(store).finish()
+    store.append(
+        [
+            finished.model_copy(update={"run_id": f"run_{n:032x}", "project": project})
+            for n, project in enumerate(["infra", "docs"] * 32, start=0x100)
+        ]
+    )
+    nine = Scope("acme", frozenset(f"project-{n}" for n in range(9)))
+    assert len(store.ended(ACME, NOW + timedelta(days=1))) == 65
+    by_project = "USING INDEX run_ends_by_project (tenant=? AND project=? AND ended_at<?)"
+    by_tenant = "USING INDEX run_ends_by_tenant (tenant=? AND ended_at<?)"
+    db = sqlite3.connect(path)
+    try:
+        db.execute("ANALYZE")
+        db.commit()
+        for scope, used in (
+            (nine, by_project),
+            (Scope("acme", frozenset({"docs"})), by_project),
+            (Scope("acme", frozenset({"docs", "infra"})), by_project),
+            (ACME, by_tenant),
+        ):
+            query, values = SqliteUsageStore._ends_before(scope)
+            plan = db.execute(f"EXPLAIN QUERY PLAN {query}", (*values, "2026")).fetchall()
+            assert used in " ".join(str(row[-1]) for row in plan), plan
+    finally:
+        db.close()
+    assert store.ended(nine, NOW + timedelta(days=1)) == []
+
+
+def test_the_log_keeps_the_time_key_the_release_before_wrote(tmp_path: Path) -> None:
+    """The time key of the log (``events.at``) is the one the release before wrote, in every
+    year: a window or a cutoff of the log finds a record that release wrote, also of a year
+    before 1000, which ``strftime`` may write in fewer digits. Only the index of run ends,
+    which only this release writes, keys such a year in four digits (ADR 0010)."""
+    path = tmp_path / USAGE_FILE
+    store = SqliteUsageStore(path)
+    moment = datetime(999, 4, 12, 10, tzinfo=UTC)
+    Budgets(store, clock=lambda: moment).observe_client(
+        "acme",
+        "infra",
+        FALLBACK.request.client,
+        moment,
+        basis="measured",
+        installed_context_tokens=1200,
+    )
+    db = sqlite3.connect(path)
+    try:
+        (at,) = db.execute("SELECT at FROM events").fetchone()
+    finally:
+        db.close()
+    assert at == moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # the key of the release before
+    april = {"since": datetime(999, 4, 1, tzinfo=UTC), "until": datetime(999, 5, 1, tzinfo=UTC)}
+    assert [one.at for one in store.events(ACME, **april)] == [moment]
+    assert [one.at for one in store.events(ACME, **april, occurred=True)] == [moment]
+    assert store.prune(ACME, datetime(999, 5, 1, tzinfo=UTC)) == Pruned(1, 0)
+
+
 def test_the_format_covers_what_the_receipts_are_digests_of() -> None:
     """A record that is serialized differently has another digest, and that is another format.
 
@@ -2624,7 +2842,8 @@ def test_the_format_covers_what_the_receipts_are_digests_of() -> None:
     """
     bench = Bench(MemoryUsageStore())
     record = _metered(1, cost=_measured("0.004"))
-    assert FORMAT == 4
+    # 5 added an index of run ends (TCD-108), and no digest changed.
+    assert FORMAT == 5
     assert (
         bench.identity.content_digest(),
         record.authorization(),
@@ -2719,6 +2938,62 @@ def test_a_store_that_cannot_be_written_is_refused_when_it_is_opened(tmp_path: P
     empty.parent.mkdir(mode=0o700)
     empty.touch(mode=0o400)
     _refused_as_found(empty, "the usage store cannot be opened for writing")
+
+
+def _recorded_late(store: UsageStore) -> Bench:
+    """A run whose answer turned down at NOW + 1 minute was logged two days on, and whose end
+    at NOW + 5 minutes three days on; a second answer says it was turned down a month after
+    it was logged, which no record says of itself (``decided_at`` is when, never later)."""
+    bench = Bench(store)
+    answered = _metered(1, cost=_measured("0.0020"))
+    future = _metered(2, "second", cost=_measured("0.0010"))
+    for one in (answered, future):
+        bench.reserve(one)
+        bench.settle(one)
+    logged = NOW + timedelta(days=2)
+    decided = NOW + timedelta(minutes=1)
+    bench.budgets.reject(RUN, answered, "not_a_plan", logged, decided_at=decided)
+    later = logged + timedelta(days=30)
+    bench.budgets.reject(RUN, future, "not_a_plan", logged, decided_at=later)
+    bench.finish(after=timedelta(days=3))
+    return bench
+
+
+def test_the_log_is_read_by_when_what_it_records_happened(store: UsageStore) -> None:
+    """``occurred``: an answer turned down days before it was logged is in a window of when it
+    was decided, and a run's end in one of when the run ended. Every other event, and one
+    that says a moment after it was written, is where it was written. The default window
+    stays the time each was written (ADR 0029)."""
+    bench = _recorded_late(store)
+    late = ("answer_rejected", "run_finished")
+
+    def said(**window: Any) -> list[tuple[str, str | None]]:
+        return [
+            (one.event.kind, getattr(one.event, "agent_run_id", None))
+            for one in store.events(ACME, **window)
+            if one.event.kind in late
+        ]
+
+    rejected = [one.event for one in bench.events() if one.event.kind == "answer_rejected"]
+    first, second = (one.agent_run_id for one in rejected)
+    day = {"since": NOW, "until": NOW + timedelta(days=1)}
+    assert said(**day, occurred=True) == [("answer_rejected", first), ("run_finished", None)]
+    assert said(**day) == []
+    logged = {"since": NOW + timedelta(days=2), "until": NOW + timedelta(days=2, hours=1)}
+    assert said(**logged) == [("answer_rejected", first), ("answer_rejected", second)]
+    assert said(**logged, occurred=True) == [("answer_rejected", second)]
+    month = {"since": NOW + timedelta(days=31), "until": NOW + timedelta(days=33)}
+    assert said(**month, occurred=True) == []
+    # Without a window, or with one end of it, each reading has every event it holds.
+    assert len(store.events(ACME, occurred=True)) == len(store.events(ACME))
+    assert said(until=NOW + timedelta(days=1), occurred=True) == said(**day, occurred=True)
+    opened = [one for one in store.events(ACME, **day, occurred=True) if one.event.kind not in late]
+    assert opened == [one for one in store.events(ACME, **day) if one.event.kind not in late]
+    # A bound before the year 1000 is before every event, and a cutoff there ends no run.
+    ancient = datetime(999, 1, 1, tzinfo=UTC)
+    assert store.events(ACME, since=ancient, occurred=True) == store.events(ACME)
+    assert store.events(ACME, until=ancient, occurred=True) == []
+    assert store.ended(ACME, ancient) == []
 
 
 def test_an_answer_the_router_did_not_take_is_recorded_once_by_reason_and_counts(

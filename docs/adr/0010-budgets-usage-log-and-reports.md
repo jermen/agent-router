@@ -4,7 +4,10 @@ Status: accepted (TCD-73). Amended by ADR 0029 (TCD-106): an `answer_rejected`
 event records an answer the router did not take, by its reason and counts, and
 a run's account ends only once the log has each, and a cutoff by age goes by
 when a run ended, however late its end was written. Amended by TCD-107: a
-snapshot of a moment past reads the same whenever it is read.
+snapshot of a moment past reads the same whenever it is read. Amended by
+TCD-108: the store is of format 5, with an index of run ends, and converts a
+file of format 4 as it opens it; the raw log can be read by when what each
+event records happened; a clock that goes back is an assumption, not a guard.
 
 ## Context
 
@@ -318,6 +321,37 @@ so such a release raises the format. Format 3 is that case: since a timestamp
 is digested as its instant in UTC, a file of format 2 may hold receipts of
 records that said a moment with another offset.
 
+*Amended by TCD-108, 2026-12-12.* Format 5 keeps when each run ended apart
+from the log (`run_ends`): one row for each `run_finished` event, under its
+place in the log, with the run's end as that event gives it (`_run_ended`),
+indexed by tenant and time and by tenant, project and time. A cutoff by age
+(`UsageStore.ended`, pruning and the write-off) selects runs by the index
+instead of reading every `run_finished` event in scope, and answers what
+reading them gave: a run that ended before the moment, in the order of its
+first such end in the log. The index is brought up to the log at each
+cutoff, in the cutoff's own transaction: it reads the `run_finished` events
+written since it was last brought up to date (a high-water mark of the log's
+sequence), whoever wrote them. A trigger deletes an event's row with the
+event, whoever deletes it. Each scope seeks its own index (`INDEXED BY`),
+whatever statistics the planner has. So bringing the index up to date and
+selecting the runs hold the writer's lock for the events written since and
+the ends of the runs the cutoff selects, not for what else is kept, in
+another project or tenant or not yet ended by the moment. What pruning
+deletes besides, a client's overhead by the time it was written, it selects
+as before. The index keys a year in four digits, also before 1000; the log
+keeps its time key (`events.at`) as the releases before wrote it.
+
+This is the one conversion the store makes: a file of format 4, the release
+before, is given the tables, indexes and trigger of the index, with nothing
+read yet, in the transaction that opens it, and is of format 5 from then on.
+No record and no digest in it changes, and the check of the bytes takes a
+first page of format 4, in the file, a log or a journal, as this release's.
+The ends already in its log are read into the index at the first cutoff. A
+supervisor of the release before that is still running writes its ends into
+the file as before, and the next cutoff reads them too; the runs it forgets
+leave the index as their events leave the log. Any other format is refused
+as before, and a release before this one refuses a file of format 5.
+
 The ledger of TCD-69 joins the reservation to its own dispatch authorization.
 The rules do not change for that: a step is a function, and the store that
 applies it can be the ledger's database.
@@ -443,6 +477,26 @@ taken while it waited (ADR 0029). This assumes a clock that does not go back:
 one set back below a moment a snapshot was taken at can date a later record
 before it.
 
+*Amended by TCD-108, 2026-12-12.* That assumption stays an assumption, with no
+guard. The router runs on one host, its records are dated by that host's
+clock, and a clock kept by NTP is slewed for small differences, not set back.
+What a clock set back changes is narrow: a snapshot of a moment past can,
+read again, hold a record written after it was first read. Amounts held,
+charges, ceilings and the order of each account's own records do not change,
+since a step is dated no earlier than the account's last record. A guard
+that held would have to keep every moment a snapshot was taken at, which
+makes every report a write, or refuse the budget's steps while the clock is
+behind, which stops the router's work over a report. An operator who sets
+the clock back knows that a report of a moment before it may read
+differently afterwards.
+
+*Amended by TCD-108, 2026-12-12.* The raw log can also be read by when what
+each event records happened (`agent-router usage log --time occurred`): an
+answer turned down by when it was decided (`decided_at`), a run's end by when
+the run ended (`finished_at`), every other event, and one that says nothing
+of it, by when it was written. No event is placed later than it was written.
+The default stays the time each was written, which is what a snapshot goes by.
+
 Two facts about a run's end are kept apart. Its status is how it ended for the
 person. The gate's decision is about the patch. A patch the gate accepted is
 handed over only in a completed run; when opening the merge request failed or
@@ -544,7 +598,9 @@ the closings it made. Each is its own event with the operator's name.
   they pinned.
 * A usage store of another format stops the usage commands until the operator
   has dealt with it. There is no upgrade between formats yet, and a change to
-  how a contract is serialized is a change of format.
+  how a contract is serialized is a change of format. *Amended by TCD-108:*
+  format 4 is converted to 5 as it is opened, which adds an index and
+  changes no record; there is no other conversion.
 * The store reads a part of SQLite's file format itself: the first page, and
   where a log and a journal keep versions of it. It reads more states than
   SQLite would recover, never fewer, and it opens nothing on its own reading

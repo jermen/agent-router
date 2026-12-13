@@ -1095,11 +1095,19 @@ class Executor:
         return Path(repository.path)
 
     def _execute(self, run_id: str, cancel: threading.Event) -> None:
+        # The run's directories are this opening's to make only while it holds the store, and
+        # are made while it does: a later opening (``SqliteStore.open``) takes it over before
+        # they are made, and the run is that one's to carry or end, or after (ADR 0017).
+        directory = self._state / "runs" / run_id
+        try:
+            with self._ledger.held():
+                for place in (directory, directory / "private", directory / "questions"):
+                    place.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except LedgerTakenOver:
+            log.warning("run %s: another opening of the store holds it: nothing is set up", run_id)
+            return
         identity = self._ledger.identity(run_id)
         request = self._ledger.request(run_id)
-        directory = self._state / "runs" / run_id
-        for place in (directory, directory / "private", directory / "questions"):
-            place.mkdir(parents=True, exist_ok=True, mode=0o700)
         base = identity.workspace.base_revision
         recorded = GitDirectory.from_json(self._ledger.read_note(run_id, REPOSITORY_NOTE))
         try:

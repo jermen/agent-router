@@ -769,7 +769,13 @@ def _usage_log(args: argparse.Namespace) -> int:
         events = (
             []
             if store is None
-            else store.events(scope, run_id=args.run_id, since=args.since, until=args.until)
+            else store.events(
+                scope,
+                run_id=args.run_id,
+                since=args.since,
+                until=args.until,
+                occurred=args.time == "occurred",
+            )
         )
     except UsageStoreError as error:
         print(f"FAIL {error}", file=sys.stderr)
@@ -1588,6 +1594,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     log = reader("log", "the usage log, one JSON event per line", window="events")
     log.add_argument("--run", dest="run_id", metavar="RUN", help="only this run")
+    log.add_argument(
+        "--time",
+        choices=["written", "occurred"],
+        default="written",
+        help="the window is of when each event was written (the default), or of when what it "
+        "records happened: an answer turned down when it was decided, a run's end when the "
+        "run ended",
+    )
     log.set_defaults(run=_usage_log)
 
     def retention(name: str, text: str) -> argparse.ArgumentParser:

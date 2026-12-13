@@ -255,6 +255,16 @@ class SqliteLedger:
             row = db.execute("SELECT generation FROM holder WHERE one = 1").fetchone()
         return row is not None and row[0] == self._generation
 
+    @contextmanager
+    def held(self) -> Iterator[None]:
+        """While this opening holds the store: a later ``open`` waits until it ends to take it
+        over. It is the store's write transaction, for something short done outside it that is
+        this opening's only while it holds the store. Raises ``LedgerTakenOver`` if another
+        opening already took it over. What is done inside must not open the same store again
+        on this thread: that ``open`` joins the transaction, and takes the store over in it."""
+        with self._writing():
+            yield
+
     @staticmethod
     def _load(db: sqlite3.Connection, query: str, values: tuple[object, ...]) -> dict[str, str]:
         return {run_id: body for run_id, body in db.execute(query, values)}

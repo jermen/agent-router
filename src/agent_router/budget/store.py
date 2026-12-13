@@ -98,8 +98,10 @@ class UsageStore(Protocol):
         run_id: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
+        occurred: bool = False,
     ) -> list[UsageEvent]:
-        """The log as a reader may see it, oldest first: events by when they happened."""
+        """The log as a reader may see it, oldest first, in a window by when each event was
+        written; ``occurred``: by when what it records happened (``_occurred``)."""
         ...
 
     def histories(
@@ -137,7 +139,13 @@ class UsageStore(Protocol):
         ...
 
     def ended(self, scope: Scope, before: datetime) -> list[str]:
-        """The runs in a scope whose end was recorded before a moment, oldest first."""
+        """The runs in a scope whose end was recorded before a moment, oldest first.
+
+        In a file, a write: it brings the index of run ends up to the log. Made inside a write
+        of this thread through the same object it joins it; through another object it is
+        refused. A read this thread keeps open on the file, a snapshot or a cursor not read to
+        its end, delays it in a database without a write-ahead log: finish it first.
+        """
         ...
 
     def prune(self, scope: Scope, before: datetime) -> Pruned:
@@ -168,6 +176,15 @@ def _stamp(moment: datetime) -> str:
     return utc(moment).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _end_key(moment: datetime) -> str:
+    """A moment as text that sorts as time does in every year, for the index of run ends,
+    which only this release writes: its year in four digits also before 1000, which
+    ``strftime`` does not pad everywhere. The log keeps ``_stamp``, as the releases before
+    wrote it."""
+    moment = utc(moment)
+    return f"{moment.year:04d}" + moment.strftime("-%m-%dT%H:%M:%S.%fZ")
+
+
 def _instant(moment: datetime | None) -> datetime | None:
     """A moment a reader asked by, as an instant: every record is kept in UTC.
 
@@ -183,6 +200,16 @@ def _run_ended(event: UsageEvent) -> datetime:
     close-out go by it."""
     finished = getattr(event.event, "finished_at", None)
     return event.at if finished is None else min(utc(finished), event.at)
+
+
+def _occurred(event: UsageEvent) -> datetime:
+    """When what an event records happened, as its body says: an answer turned down when it
+    was (``decided_at``), a run's end when the run ended (``_run_ended``); any other, and one
+    that does not say, when it was written. Never after it was written (ADR 0029)."""
+    if event.event.kind == "run_finished":
+        return _run_ended(event)
+    decided = getattr(event.event, "decided_at", None)
+    return event.at if decided is None else min(utc(decided), event.at)
 
 
 def _cohort(
@@ -326,16 +353,18 @@ class MemoryUsageStore:
         run_id: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
+        occurred: bool = False,
     ) -> list[UsageEvent]:
         since, until = _instant(since), _instant(until)
+        when = _occurred if occurred else (lambda event: event.at)
         with self._lock:
             return [
                 event
                 for event in self._events
                 if scope.covers(event.tenant, event.project)
                 and (run_id is None or event.run_id == run_id)
-                and (since is None or event.at >= since)
-                and (until is None or event.at < until)
+                and (since is None or when(event) >= since)
+                and (until is None or when(event) < until)
             ]
 
     def histories(
@@ -404,7 +433,13 @@ USAGE_FILE = "usage.sqlite3"
 #: and the file states whose it is (``APPLICATION``).
 #: 4: the file also holds the ledger of runs (``agent_router.ledger``), so that a
 #: dispatch's place in the budget and its record in the ledger are one transaction.
-FORMAT = 4
+#: 5: when each run ended is kept apart, indexed (``run_ends``), so that a cutoff by age
+#: reads no more than it selects. A file of format 4 is brought to 5 as it is opened
+#: (``_ENDS``): nothing in it changes but the tables, indexes and trigger it is given.
+FORMAT = 5
+
+#: The format this release converts in place as it opens it (``_ENDS``).
+_CONVERTIBLE = 4
 
 #: What a usage store says it is, in SQLite's ``application_id``: "ARTU". A new
 #: file is given it with its format. A file that names another application is
@@ -451,6 +486,23 @@ _SCHEMA = (
     "INSERT INTO holder (one, generation) VALUES (1, 0)",
 )
 
+#: When each run ended (``_run_ended``), one row for each ``run_finished`` event of the log,
+#: under its ``seq``, and up to which event the log was read for them
+#: (``SqliteUsageStore._index_ends``). An event deleted takes its row with it, whichever
+#: process or release deletes it. Format 5; what a file of format 4 is given as it is
+#: opened, with nothing read yet.
+_ENDS = (
+    "CREATE TABLE run_ends ("
+    " seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL, tenant TEXT NOT NULL,"
+    " project TEXT NOT NULL, ended_at TEXT NOT NULL)",
+    "CREATE INDEX run_ends_by_tenant ON run_ends (tenant, ended_at)",
+    "CREATE INDEX run_ends_by_project ON run_ends (tenant, project, ended_at)",
+    "CREATE TABLE run_ends_read (one INTEGER PRIMARY KEY CHECK (one = 1), seq INTEGER NOT NULL)",
+    "INSERT INTO run_ends_read (one, seq) VALUES (1, 0)",
+    "CREATE TRIGGER run_ends_forgotten AFTER DELETE ON events WHEN old.kind = 'run_finished'"
+    " BEGIN DELETE FROM run_ends WHERE seq = old.seq; END",
+)
+
 
 #: The files each thread is writing, whichever store object it writes them through: a snapshot of
 #: one is not read inside its write (``histories``).
@@ -477,9 +529,11 @@ class SqliteUsageStore:
     file with nothing in it that names no application is given this release's.
     A usage store of another format, a file that holds anything without saying
     which format it is, and a file that says it is another application's are
-    refused and left as they are. Nothing is converted here and nothing is
+    refused and left as they are. Nothing else is converted here and nothing is
     guessed: the file holds money that is still open, and a release that
-    cannot read it must not write to it either.
+    cannot read it must not write to it either. A file of format 4 is brought
+    to 5 in the transaction that opens it, which only adds the index of run
+    ends (``_ENDS``); its records stay as they are.
     """
 
     def __init__(self, path: Path) -> None:
@@ -509,9 +563,15 @@ class SqliteUsageStore:
             (version,) = db.execute("PRAGMA user_version").fetchone()
             (objects,) = db.execute("SELECT count(*) FROM sqlite_master").fetchone()
             if self._judge(application, version, objects > 0):
-                for statement in _SCHEMA:
+                for statement in (*_SCHEMA, *_ENDS):
                     db.execute(statement)
                 db.execute(f"PRAGMA application_id = {APPLICATION}")
+                db.execute(f"PRAGMA user_version = {FORMAT}")
+            elif version == _CONVERTIBLE:
+                # Format 4 to 5, as the file is opened and in one transaction with the check:
+                # the index of run ends, read from the log at its first use (``_index_ends``).
+                for statement in _ENDS:
+                    db.execute(statement)
                 db.execute(f"PRAGMA user_version = {FORMAT}")
 
     @staticmethod
@@ -532,7 +592,7 @@ class SqliteUsageStore:
         """
         if (application, version, objects) == (0, 0, False):
             return True
-        if (application, version, objects) == (APPLICATION, FORMAT, True):
+        if (application, objects) == (APPLICATION, True) and version in (FORMAT, _CONVERTIBLE):
             return False
         if (application, version) != (APPLICATION, FORMAT) and (
             application == APPLICATION or (application == 0 and version < _IDENTIFIED)
@@ -765,19 +825,34 @@ class SqliteUsageStore:
         run_id: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
+        occurred: bool = False,
     ) -> list[UsageEvent]:
         clauses, values = self._scoped(scope)
+        # By when what it records happened, an event is in the window only if it was written
+        # at its start or after (``_occurred``): the end of the window is decided by its body,
+        # and so is its start when the time key of the log would not sort it (a year before
+        # 1000, which ``_stamp`` writes in fewer digits).
+        early = occurred and since is not None and utc(since).year < 1000
         for clause, value in (
             ("run_id = ?", run_id),
-            ("at >= ?", None if since is None else _stamp(since)),
-            ("at < ?", None if until is None else _stamp(until)),
+            ("at >= ?", None if since is None or early else _stamp(since)),
+            ("at < ?", None if until is None or occurred else _stamp(until)),
         ):
             if value is not None:
                 clauses.append(clause)
                 values.append(value)
         query = f"SELECT body FROM events WHERE {' AND '.join(clauses)} ORDER BY seq"  # noqa: S608
         with self._open() as db:
-            return [UsageEvent.parse(body) for (body,) in db.execute(query, values)]
+            found = [UsageEvent.parse(body) for (body,) in db.execute(query, values)]
+        if not occurred:
+            return found
+        since, until = _instant(since), _instant(until)
+        return [
+            event
+            for event in found
+            if (since is None or _occurred(event) >= since)
+            and (until is None or _occurred(event) < until)
+        ]
 
     def histories(
         self,
@@ -812,26 +887,59 @@ class SqliteUsageStore:
             ]
 
     @staticmethod
-    def _ended(db: sqlite3.Connection, scope: Scope, before: datetime) -> list[str]:
-        clauses, values = SqliteUsageStore._scoped(scope)
-        # By when each run ended (``_run_ended``), which its event says: the time of a record
-        # is when the log was written, and a run's end may be written days after it.
-        query = (
-            f"SELECT body FROM events WHERE {' AND '.join(clauses)} "  # noqa: S608
-            "AND kind = 'run_finished' AND run_id IS NOT NULL ORDER BY seq"
-        )
-        moment = utc(before)
-        found = (UsageEvent.parse(body) for (body,) in db.execute(query, values))
-        return list(
-            dict.fromkeys(
-                event.run_id
-                for event in found
-                if event.run_id is not None and _run_ended(event) < moment
+    def _index_ends(db: sqlite3.Connection) -> None:
+        """Bring the index of run ends up to the log: each ``run_finished`` event written
+        since it was last read, by whichever process or release, gives a row of its run's
+        end (``_run_ended``) under its place in the log. Only those events are read."""
+        (read,) = db.execute("SELECT seq FROM run_ends_read WHERE one = 1").fetchone()
+        rows = db.execute(
+            "SELECT seq, body FROM events WHERE seq > ? AND kind = 'run_finished' "
+            "AND run_id IS NOT NULL ORDER BY seq",
+            (read,),
+        ).fetchall()
+        for seq, body in rows:
+            event = UsageEvent.parse(body)
+            db.execute(
+                "INSERT INTO run_ends (seq, run_id, tenant, project, ended_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (seq, event.run_id, event.tenant, event.project, _end_key(_run_ended(event))),
             )
+        (last,) = db.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()
+        db.execute("UPDATE run_ends_read SET seq = max(seq, ?) WHERE one = 1", (last,))
+
+    @staticmethod
+    def _ends_before(scope: Scope) -> tuple[str, list[str]]:
+        """The query of the runs in a scope that ended before a moment, its last value.
+
+        By when each run ended (``_run_ended``), which its event says: the time of a record is
+        when the log was written, and a run's end may be written days after it. A run comes
+        where its first end before the moment is in the log, as the log itself was read.
+        """
+        clauses, values = SqliteUsageStore._scoped(scope)
+        # Each scope seeks its own ends by time, whatever the planner's statistics say.
+        index = "run_ends_by_tenant" if scope.projects is None else "run_ends_by_project"
+        query = (
+            f"SELECT run_id FROM run_ends INDEXED BY {index} "  # noqa: S608
+            f"WHERE {' AND '.join(clauses)} "
+            "AND ended_at < ? GROUP BY run_id ORDER BY min(seq)"
         )
+        return query, values
+
+    @staticmethod
+    def _ended(db: sqlite3.Connection, scope: Scope, before: datetime) -> list[str]:
+        query, values = SqliteUsageStore._ends_before(scope)
+        return [run_id for (run_id,) in db.execute(query, (*values, _end_key(before)))]
 
     def ended(self, scope: Scope, before: datetime) -> list[str]:
-        with self._open() as db:
+        # A write: the index is brought up to the log first (``_index_ends``), in the
+        # transaction this thread is in through this object, if it is in one. Through another
+        # object of the same file, it would wait for that write, which waits for it.
+        if getattr(self._active, "db", None) is None and (
+            os.path.realpath(self._path) in _written()
+        ):
+            raise UsageStoreError("a cutoff is not made inside a write of the same store")
+        with self.transaction() as db:
+            self._index_ends(db)
             return self._ended(db, scope, before)
 
     def prune(self, scope: Scope, before: datetime) -> Pruned:
@@ -839,6 +947,7 @@ class SqliteUsageStore:
         clauses, values = self._scoped(scope)
         inside = " AND ".join(clauses)
         with self._writing() as db:
+            self._index_ends(db)
             ended = self._ended(db, scope, before)
             kept_open = sorted(
                 run_id

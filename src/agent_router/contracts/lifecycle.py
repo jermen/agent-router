@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import copy
 import secrets
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -205,10 +205,14 @@ class _State:
     keys: dict[tuple[str, str, str], str] = field(default_factory=dict)
 
 
-def _holds(read: Callable[[Any], TaskResult], document: Mapping[str, Any]) -> bool:
-    """Whether a result is one without the answers it says were turned down."""
+def _holds(
+    read: Callable[[Any], TaskResult],
+    document: Mapping[str, Any],
+    rejected: Sequence[RejectedAnswer] = (),
+) -> bool:
+    """Whether a result is one with these answers turned down, and no other."""
     try:
-        read({**document, "rejected": []})
+        read({**document, "rejected": [one.model_dump(mode="json") for one in rejected]})
     except ValidationError:
         return False
     return True
@@ -536,11 +540,14 @@ class ReferenceLedger:
             except ValidationError as error:
                 if turned_down and _holds(read, document):
                     # Only what was kept beside the run contradicts it: an answer the result
-                    # took is noted as turned down. Offered again, it is refused again.
+                    # took is noted as turned down. Offered again, it is refused again. It
+                    # names the answers that contradict it each on its own, and all of them
+                    # only when none does alone.
+                    named = [one for one in turned_down if not _holds(read, document, (one,))]
                     raise LedgerRefused(
                         ErrorCode.INTERNAL,
                         "the result takes an answer the run noted as turned down ("
-                        + ", ".join(one.agent_run_id for one in turned_down)
+                        + ", ".join(one.agent_run_id for one in named or turned_down)
                         + ")",
                     ) from error
                 if not uncertain:
@@ -845,10 +852,13 @@ class ReferenceLedger:
         return run.result_expires_at is not None and now < run.result_expires_at
 
     def _progress(self, run: _Run, now: datetime, phase: Any, message: str) -> None:
+        """A line of the run's progress, at the moment it says. The run was last changed then
+        or later: a line written again with an earlier moment (an answer turned down, whose
+        note keeps when it was) does not move ``updated_at`` back."""
         run.progress.append(
             ProgressEvent(seq=len(run.progress) + 1, at=now, phase=phase, message=message)
         )
-        run.updated_at = now
+        run.updated_at = max(run.updated_at, now)
 
 
 class ReferenceStore:

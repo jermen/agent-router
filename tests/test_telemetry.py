@@ -977,6 +977,31 @@ def test_the_command_line_reads_what_this_installation_recorded(
     assert _usage(capsys, gateway, "ticket", "OPS-1240")[1].splitlines()[0].endswith(": 0")
 
 
+def test_the_log_is_read_by_when_what_it_records_happened_on_the_command_line(
+    gateway: Installation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``usage log --time occurred``: an answer turned down at NOW + 1 minute and logged two
+    days on is in a window of the day it was decided, not of the day it was logged. Without
+    the option the window is of when each event was written."""
+    from test_budget import _recorded_late
+
+    _recorded_late(SqliteUsageStore(gateway.state / USAGE_FILE))
+    day = ["--since", NOW.isoformat(), "--until", (NOW + timedelta(days=1)).isoformat()]
+
+    def kinds(*arguments: str) -> list[str]:
+        code, out, err = _usage(capsys, gateway, "log", *day, *arguments)
+        assert (code, err) == (0, "")
+        return [json.loads(line)["event"]["kind"] for line in out.splitlines()]
+
+    occurred = kinds("--time", "occurred")
+    assert "answer_rejected" in occurred and "run_finished" in occurred
+    assert "answer_rejected" not in kinds() and kinds() == kinds("--time", "written")
+    # A bound before the year 1000 is before every event.
+    every = _usage(capsys, gateway, "log")[1]
+    early = ("log", "--since", "0999-01-01", "--time", "occurred")
+    assert _usage(capsys, gateway, *early) == (0, every, "")
+
+
 def test_the_operators_write_off_that_waited_for_the_store_is_dated_when_it_was_made(
     gateway: Installation, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
