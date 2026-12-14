@@ -31,6 +31,12 @@ own words: a request that names a Jira issue is refused for now (ADR 0017). Mode
 run by subscription: a model paid by use is refused until a client can be held to a
 dispatch's token limits.
 
+## Installing
+
+On Linux, ask Claude Code or Codex on the machine to follow [install.md](install.md).
+It installs the router for your user, sets up its configuration, the logins, the
+`autoroute` command and the MCP entry, and covers upgrade, rollback and removal.
+
 ## Documentation
 
 * [Architecture](docs/architecture.md), with diagrams
@@ -134,3 +140,7 @@ repositories, so `git` must be installed.
 
 After changing a model, regenerate the schemas with `agent-router contracts export`;
 CI fails when they are out of date.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

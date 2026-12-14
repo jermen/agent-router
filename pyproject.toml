@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,6 +8,8 @@ version = "0.1.0"
 description = "Risk-aware multi-provider agent router for interactive coding and SRE sessions"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
   "pydantic>=2.11,<3",
   "pyyaml>=6,<7",
@@ -33,6 +35,9 @@ dev = [
 [project.scripts]
 agent-router = "agent_router.cli:main"
 agent-router-hook = "agent_router.client.hook:main"
+
+[project.urls]
+Repository = "https://github.com/jermen/agent-router"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_router"]

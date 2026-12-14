@@ -1,0 +1,36 @@
+# Lint, type-check and test the package, and run the contract harness
+# (fixtures, lifecycle scenarios, schema drift).
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: python:3.12-slim-bookworm
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      # git: the router reads a project's configuration from a commit, and so do
+      # the tests. Installed before the checkout, so that it is a clone.
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git > /dev/null
+      - uses: actions/checkout@v4
+      - name: Install
+        run: pip install --quiet -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy src
+      - run: pytest -q
+      - run: agent-router contracts check
+      # The evaluation corpus is the one its manifest pins, and every behaviour the
+      # regression index names still has its tests and fixtures (ADR 0013).
+      - run: agent-router eval corpus check evaluation/v1
+      - run: agent-router eval regressions
